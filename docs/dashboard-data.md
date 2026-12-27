@@ -130,7 +130,35 @@ in `session_events`. `/api/agents` and `/api/overview` are unchanged.
   after a start takes 30 to 34 ms and all 31 days 344 to 378 ms. No question reads more than 3.4 M rows or uses more than
   74 MB. Each later read takes 22 to 35 ms. Not measured on the live store.
 
-## Spend and the older reads
+## Spend by project
+
+`GET /api/spend-page` (`src/spend/answer.ts`) is all the Spend page (`spend.js`) reads. It answers where the tokens went:
+the total, its price, one bar per day, week or month, and the projects.
+
+- `?span=` is `week` (from Monday, one bar a day; the default), `30d` (a bar a day), `90d` (a bar a week) or `all` (a bar a
+  month). Thirty days are thirty calendar days in Israel, today included, and ninety are ninety. `?week=` with the date of a Monday
+  is that week, once it is over. Anything else is a 400, before the store is asked.
+- Counting, splits and prices are `spendAll`'s (`src/dashboard/spend.ts`), so this answer and `/api/spend` below give the
+  same totals, projects and prices. A test holds both to that for every range.
+- `late` names the Macs whose numbers may be missing in these days: those with no good status word for 20 minutes, or, for a week
+  that is over, none since it ended. `unchanged` says since when nothing has moved, once that is 6 hours.
+- Bars say what they are: `in_progress` is the one of today, `future` is still to come, `before_records` lies before the
+  first recorded day, and `uncovered` names agents whose own records start later. None of these is a zero.
+- A range is good for 20 seconds. A week that is over is kept and read again by the rule of Usage limits' closed days (`due` in
+  `src/limits/earlier.ts`): after 10 minutes in the three days after its end, when a Mac that slept may still send its
+  sessions, and once a day later on. `X-Tokenlayer-Refresh: 1` always reads again.
+- The questions for one range go one after the other, so an older answer never replaces a newer one. An answer is whole or
+  it is none. When a new read fails, the last good answer comes with `X-Tokenlayer-Old: 1` and the page marks its
+  "Updated" time; with no answer yet it is a 503.
+- The browser keeps the four ranges (`localStorage`, `tokenlayer.spend.1.` and a name for the login, which the page
+  carries in a `copies` tag) and draws them before it asks. Copies of another login are removed. One older than four days, or a
+  week that is not this one any more, is not drawn.
+- Cost on 85,000 invented rows (`docs/proof/spend-page/cost.ts`): under that login's limits a cold answer takes 16 to 72 ms with
+  three questions, and no question uses more than 13 MB. A kept week asks nothing. Not measured on the live store.
+- `/spend?source=hub` is the live hub half of the page before this one, still drawn by `overview.js`, until it moves to
+  Claude routing.
+
+## The older Spend reads
 
 `GET /api/overview?agents=7d&section=agents` and `GET /api/overview?spend=week&section=spend` return only
 `as_of` and the requested part of the overview. They skip the hub, routing state and forecasts.
@@ -231,7 +259,7 @@ Its response contains:
   Later folder changes never move earlier requests. Simultaneous context events use ingestion
   time, byte offset and content hash as a deterministic tie break.
 
-`GET /api/spend?span=week` is Spend by project across every app (the Spend page's default source, "Daily history"). It reads
+`GET /api/spend?span=week` is Spend by project across every app (the Spend page read it until `/api/spend-page`). It reads
 `tokenlayer.usage_daily` (durable daily totals, `docs/telemetry.md` § Durable daily usage) **with `FINAL`**: a
 `backfill-daily --replace` hides old rows behind newer all-zero rows, which a plain `sum()` would still count until
 ClickHouse merges (`tests/integration/dashboard-spend.it.test.ts` fails without it). `span` is `week` (Monday of the Israel

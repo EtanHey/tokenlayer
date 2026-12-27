@@ -1,0 +1,242 @@
+// The Spend page without a browser: its answer (src/spend/answer.ts) and the page's own reading of it (src/dashboard/spend.js).
+// The page in Chrome is tested in tools-render.test.ts, the SQL on a real ClickHouse in tests/integration/spend-page.it.test.ts.
+import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { createContext, runInContext } from "node:vm";
+import { addDays, mondayOf } from "../../src/dashboard/spend";
+import type { SpendPage } from "../../src/spend/answer";
+import { israelDay, israelDayStartUtcMs } from "../../src/usage-daily/types";
+import { CHANGES } from "./fixtures/agents";
+import { history, LONG_NAME, SATURDAY, spendDashboard, usage, type Options } from "./fixtures/spend";
+
+const MIN = 60_000, H = 60 * MIN, DAY = 24 * H, NOW = SATURDAY + 37 * MIN, TODAY = israelDay(NOW), MONDAY = mondayOf(TODAY), YEAR = +TODAY.slice(0, 4), M = 1e6;
+const context: any = createContext({ Intl });
+runInContext(readFileSync("src/dashboard/spend.js", "utf8"), context);
+const TL = context.TLSpend;
+const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
+const again = { headers: { "X-Tokenlayer-Refresh": "1" } };
+/** A dashboard whose own clock and store clock are one, and can be moved on. */
+function dashboard(o: Options = {}, at = NOW) {
+  const time = { now: at }, d = spendDashboard({ now: () => time.now, ...o });
+  setSystemTime(new Date(at));
+  return { ...d, later(ms: number) { time.now += ms; setSystemTime(new Date(time.now)); },
+    async get(query = "", init?: RequestInit) { const r = await d.ask("/api/spend-page" + query, init); return { status: r.status, old: r.headers.get("X-Tokenlayer-Old") === "1", a: await r.json() as SpendPage }; } };
+}
+afterEach(() => { setSystemTime(); });
+const week = (back: number, from = MONDAY) => addDays(from, -7 * back);
+
+// ---------- the answer ----------
+test("the same totals, projects, models and prices as /api/spend for every range", async () => {
+  const d = dashboard();
+  for (const [query, old] of [["", "week"], ["?span=week", "week"], ["?span=30d", "30d"], ["?span=90d", "90d"], ["?span=all", "all"], [`?week=${week(1)}`, "lastweek"]] as const) {
+    const { a, status } = await d.get(query), b = await (await d.ask("/api/spend?span=" + old)).json() as any;
+    expect([query, status, a.from, a.to, a.first_day]).toEqual([query, 200, b.from, b.to, b.first_day]);
+    expect(a.total.tokens).toBeGreaterThan(1000 * M);
+    expect(a.total).toEqual({ tokens: b.total.tokens, cost: b.total.cost, unpriced_tokens: b.total.unpriced_tokens });
+    expect(a.rows).toEqual(b.rows.map(({ project, tokens, cost, unpriced_tokens, agents, locations, families }: any) => ({ project, tokens, cost, unpriced_tokens, agents, locations, families })));
+    expect(a.models).toEqual(b.models.map(({ key, family, tokens, cost, unpriced_tokens }: any) => ({ key, family, tokens, cost, unpriced_tokens })));
+    expect(a.prices).toEqual(b.prices);
+    // Its bars add up to its total, however wide they are.
+    expect(a.periods.reduce((n, p) => n + p.tokens, 0)).toBe(b.total.tokens);
+    if (old !== "30d") expect(a.periods.map((p) => [p.start, p.tokens])).toEqual(b.periods.map((p: any) => [p.start, p.tokens]));
+  }
+});
+
+test("30 days are 30 calendar days in Israel, today included, one bar each; 90 are 90, by week", async () => {
+  const d = dashboard(), month = (await d.get("?span=30d")).a, quarter = (await d.get("?span=90d")).a, all = (await d.get("?span=all")).a;
+  expect([month.bucket, month.from, month.to]).toEqual(["day", addDays(TODAY, -29), TODAY]);
+  expect(month.periods.map((p) => p.start)).toEqual(Array.from({ length: 30 }, (_, i) => addDays(TODAY, i - 29)));
+  expect(month.periods.filter((p) => p.in_progress).map((p) => p.start)).toEqual([TODAY]);
+  expect([quarter.bucket, quarter.from, quarter.to, quarter.periods[0]!.from]).toEqual(["week", addDays(TODAY, -89), TODAY, addDays(TODAY, -89)]);
+  expect([all.bucket, all.from]).toEqual(["month", all.first_day!]);
+});
+
+for (const [name, change] of [["spring", CHANGES[0]], ["autumn", CHANGES[1]]] as const)
+  test(`the week of the ${name} clock change has its seven days, and 30 days over it are 30`, async () => {
+    const day = israelDay(change), monday = mondayOf(day), rows = Array.from({ length: 40 }, (_, i) => usage(addDays(monday, i - 5), "p", "claude-code", "claude-opus-5-5", 1000 + i));
+    // At the first and the last minute of a day: neither says another one.
+    for (const at of [israelDayStartUtcMs(addDays(monday, 8)), israelDayStartUtcMs(addDays(monday, 9)) - MIN]) {
+      const d = dashboard({ rows }, at), closed = (await d.get("?week=" + monday)).a, month = (await d.get("?span=30d")).a;
+      expect(closed.periods.map((p) => [p.start, p.tokens])).toEqual(Array.from({ length: 7 }, (_, i) => [addDays(monday, i), 1005 + i]));
+      expect([month.periods.length, month.periods.at(-1)!.start, month.periods.at(-1)!.tokens]).toEqual([30, addDays(monday, 8), 1013]);
+      expect((await d.get("?span=week")).a.from).toBe(addDays(monday, 7));
+    }
+  });
+
+test("only what the page draws leaves the server: no counts of messages, no sessions, no client", async () => {
+  const { a } = await dashboard().get();
+  expect(Object.keys(a).sort()).toEqual(["at", "bucket", "first_day", "from", "late", "models", "periods", "prices", "rows", "to", "total", "unchanged"]);
+  expect(Object.keys(a.rows[0]!).sort()).toEqual(["agents", "cost", "families", "locations", "project", "tokens", "unpriced_tokens"]);
+  expect(JSON.stringify(a)).not.toMatch(/messages|session|t3-stamped|codex-cli|machine/);
+});
+
+test("a question it does not know is refused before the store is asked", async () => {
+  const d = dashboard();
+  for (const query of ["?span=lastweek", "?span=48h", "?span=toString", "?span=week&span=all", `?span=week&week=${week(1)}`, "?week=", `?week=${MONDAY}`, `?week=${addDays(week(1), 1)}`, `?week=${week(-1)}`, `?week=${YEAR}-02-30`, `?week=${week(1500)}`, "?x=1"])
+    expect([query, (await d.get(query)).status]).toEqual([query, 400]);
+  expect(d.state.asked).toEqual([]);
+  expect((await d.ask("/api/spend-page", {}, "nobody")).status).toBe(403);
+});
+
+test("a closed week is read once and kept, and read again while late rows may still reach it", async () => {
+  // Monday 09:00: last week ended nine hours ago.
+  const at = israelDayStartUtcMs(addDays(MONDAY, 7)) + 9 * H, last = MONDAY, rows = [usage(addDays(last, 2), "p", "claude-code", "claude-opus-5-5", 1000)];
+  const d = dashboard({ rows }, at), reads = () => d.state.asked.splice(0).length, total = async (q = "?week=" + last, init?: RequestInit) => (await d.get(q, init)).a.total.tokens;
+  expect([await total(), reads()]).toEqual([1000, 3]);
+  rows.push(usage(addDays(last, 6), "p", "claude-code", "claude-opus-5-5", 500)); // a Mac woke up and sent its Sunday
+  d.later(9 * MIN);
+  expect([await total(), reads()]).toEqual([1000, 0]);
+  d.later(MIN);
+  expect([await total(), reads()]).toEqual([1500, 3]);
+  // Three days after its end nothing is on its way: once a day is enough. A Refresh always reads it.
+  d.later(3 * DAY);
+  expect([await total(), reads()]).toEqual([1500, 3]);
+  rows.push(usage(last, "p", "claude-code", "claude-opus-5-5", 7));
+  d.later(23 * H);
+  expect([await total(), reads()]).toEqual([1500, 0]);
+  expect([await total("?week=" + last, again), reads()]).toEqual([1507, 3]);
+});
+
+test("ranges are shared for twenty seconds, and a Refresh does not take a read that began before it", async () => {
+  let gate: ReturnType<typeof Promise.withResolvers<void>> | null = null;
+  const rows = [usage(TODAY, "p", "claude-code", "claude-opus-5-5", 1)], d = dashboard({ rows, before: () => gate?.promise });
+  await Promise.all([d.get(), d.get(), d.get("?span=week")]);
+  expect(d.state.asked.splice(0)).toHaveLength(3);
+  await d.get();
+  expect(d.state.asked).toEqual([]);
+  d.later(21_000);
+  gate = Promise.withResolvers<void>();
+  const minute = d.get(), refresh = d.get("", again), twice = d.get("", again);
+  await Bun.sleep(1);
+  expect(d.state.asked).toHaveLength(1); // one after the other: the Refresh waits
+  gate.resolve(); gate = null;
+  await minute;
+  rows[0]!.cache_read = 2;
+  expect([(await refresh).a.total.tokens, (await twice).a.total.tokens]).toEqual([2, 2]);
+  expect(d.state.asked).toHaveLength(6); // both Refreshes in one read
+  // What came last is what stays.
+  expect((await d.get()).a.total.tokens).toBe(2);
+});
+
+for (const [name, part] of [["the days", "HAVING"], ["the clock", "AS first_day"], ["the Macs' status words", "ship_heartbeat"]] as const)
+  test(`a read that fails at ${name} never replaces a good answer, and says so`, async () => {
+    let down = false;
+    const d = dashboard({ before: (sql) => { if (down && sql.includes(part)) throw Error("Store unavailable (test)"); } }), good = (await d.get()).a, last = (await d.get("?week=" + week(1))).a;
+    down = true;
+    d.later(MIN);
+    for (const init of [undefined, again]) expect(await d.get("", init)).toEqual({ status: 200, old: true, a: good });
+    expect(await d.get("?week=" + week(1))).toMatchObject({ status: 200, old: false }); // still good for itself
+    expect(await d.get("?week=" + week(1), again)).toEqual({ status: 200, old: true, a: last });
+    // Nothing was ever read of this one: no numbers, and no 200.
+    const none = await d.get("?span=all");
+    expect([none.status, none.a as unknown]).toEqual([503, { error: "Spend source unavailable" }]);
+    down = false;
+    const now = await d.get();
+    expect([now.old, now.a.at]).toEqual([false, NOW + MIN]);
+  });
+
+test("one failing range holds back no other", async () => {
+  const d = dashboard({ before: (sql) => { if (sql.includes("toStartOfMonth")) throw Error("Timeout exceeded"); } });
+  const [all, now, month] = await Promise.all([d.get("?span=all"), d.get(), d.get("?span=30d")]);
+  expect([all.status, now.status, month.status]).toEqual([503, 200, 200]);
+});
+
+test("a Mac that is silent is named where its numbers may be missing, and only there", async () => {
+  const quiet = NOW - 26 * H, d = dashboard({ heard: { m1: quiet, m4: NOW - 5000 } });
+  expect((await d.get()).a.late).toEqual([{ mac: "m1", heard: quiet }]);
+  expect((await d.get("?span=all")).a.late).toEqual([{ mac: "m1", heard: quiet }]);
+  expect((await d.get("?week=" + week(1))).a.late).toEqual([]); // that week was over before
+  // Silent since the Friday of last week: that week lacks its end.
+  const friday = israelDayStartUtcMs(addDays(week(1), 4)), e = dashboard({ heard: { m1: friday, m4: null } });
+  expect((await e.get("?week=" + week(1))).a.late).toEqual([{ mac: "m1", heard: friday }, { mac: "m4", heard: null }]);
+  expect((await e.get("?week=" + week(2))).a.late).toEqual([{ mac: "m4", heard: null }]); // no word kept for 30 days
+  expect((await e.get("?week=" + week(6))).a.late).toEqual([]);
+  expect((await dashboard({ heard: { m1: NOW - 19 * MIN, m4: NOW - 5000 } }).get()).a.late).toEqual([]); // the totals are made every 15 minutes
+});
+
+test("a day still running, days to come, and days before the first record are three things", async () => {
+  const now = SATURDAY - 3 * DAY, d = dashboard({ scene: "young" }, now), today = israelDay(now), monday = mondayOf(today); // a Wednesday, records from Monday
+  const { a } = await d.get();
+  expect(a.periods.map((p) => [p.in_progress, p.future])).toEqual([[false, false], [false, false], [true, false], ...Array(4).fill([false, true])]);
+  const before = (await d.get("?week=" + addDays(monday, -7))).a;
+  expect(before as unknown).toMatchObject({ first_day: monday, total: { tokens: 0, cost: null, unpriced_tokens: 0 }, rows: [] });
+  expect(before.periods.every((p) => p.before_records)).toBe(true);
+  expect((await dashboard({ scene: "none" }).get()).a).toMatchObject({ first_day: null, unchanged: null, rows: [] });
+  expect((await dashboard({ scene: "still" }).get()).a.unchanged).toBe(NOW - 9 * H);
+  expect((await dashboard({ scene: "still" }).get("?week=" + week(1))).a.unchanged).toBeNull(); // a closed week does not change
+});
+
+test("the page is Spend's own, without overview.js; the live hub's old address keeps the old one", async () => {
+  const d = dashboard(), html = async (path: string, login?: string) => (await d.ask(path, {}, login)).text(), scripts = (h: string) => [...h.matchAll(/src="(\/[a-z-]+\.js)/g)].map((m) => m[1]);
+  const now = await html("/spend"), hub = await html("/spend?source=hub&span=30d");
+  expect(scripts(now)).toEqual(["/shell.js", "/months.js", "/spend.js"]);
+  expect(now).toContain('<a href="/spend?source=hub">');
+  expect(scripts(hub)).toEqual(["/shell.js", "/span-picker.js", "/model-families.js", "/overview.js"]);
+  for (const id of ["spend", "spend-by", "spend-span", "spend-strip", "spend-rows"]) expect(hub).toContain(`id="${id}"`);
+  for (const h of [now, hub]) expect(h).toMatch(/<a href="\/spend" title="Spend by project" aria-current="page">/);
+  // What a login's copies are called: one name each, the same after a restart, and none of the login in it.
+  const name = (h: string) => /<meta name="copies" content="([0-9a-f]+)">/.exec(h)?.[1];
+  expect(name(now)).toMatch(/^[0-9a-f]{16}$/);
+  expect(name(await html("/spend", "other"))).not.toBe(name(now));
+  expect(name(await (await spendDashboard().ask("/spend")).text())).toBe(name(now));
+  expect([name(hub), name(await html("/")), name(await (await spendDashboard({ identityKey: null }).ask("/spend")).text())]).toEqual([undefined, undefined, undefined]);
+});
+
+// ---------- the page's reading ----------
+test("the page takes a whole answer and its own copy of it, and no part of a broken one", async () => {
+  const { a } = await dashboard().get(), copy = plain(TL.usable(a));
+  expect(copy).toEqual({ ...plain(a), models: a.models.map((m) => ({ ...m, family: m.key ? m.family : "other" })) }); // no model id: with the unknown models
+  expect(plain(TL.usable(copy))).toEqual(copy);
+  const broken: [string, (x: any) => void][] = [["no time", (x) => delete x.at], ["a day that is none", (x) => { x.from = `${YEAR}-02-30`; }], ["tokens as words", (x) => { x.total.tokens = "12"; }],
+    ["less than none", (x) => { x.rows[0].tokens = -1; }], ["no bars", (x) => { x.periods = []; }], ["bars out of order", (x) => x.periods.reverse()], ["no models", (x) => delete x.models],
+    ["a price page that is no web page", (x) => { x.prices[0].url = "javascript:alert(1)"; }], ["a Mac it does not know", (x) => { x.late = [{ mac: "x", heard: null }]; }], ["a project without a name", (x) => { x.rows[0].project = null; }]];
+  for (const [what, brk] of broken) { const x = plain(a); brk(x); expect([what, TL.usable(x)]).toEqual([what, null]); }
+  for (const x of [null, 1, "", [], { error: "Spend source unavailable" }]) expect(TL.usable(x)).toBeNull();
+  // Parts it has no name for are unknown ones, never a class of the answer's choosing.
+  const odd = plain(a);
+  odd.rows[0].agents = { claude: 5, '" onload=': 7, grok: 1 };
+  odd.rows[0].locations = { moon: 13 };
+  odd.periods[0].models = JSON.parse('{"__proto__": 3, "constructor": 4}');
+  const read = plain(TL.usable(odd));
+  expect([read.rows[0].agents, read.rows[0].locations]).toEqual([{ claude: 5, other: 8 }, { unknown: 13 }]);
+  expect(Object.entries(read.periods[0].models)).toEqual([["__proto__", 3], ["constructor", 4]]);
+});
+
+test("numbers: short, never rounded to nothing, and a plus where a price is not whole", () => {
+  expect([0, 7, 999, 1000, 45_400, 999_499, 999_500, 9_940_000, 9_960_000, 999.4 * M, 999.5 * M, 30_120 * M, 99_600 * M].map(TL.tok)).toEqual(
+    ["0", "7", "999", "1 K", "45 K", "999 K", "1.0 M", "9.9 M", "10 M", "999 M", "1.0 B", "30.1 B", "100 B"]);
+  expect([TL.usd(9727.4, 0), TL.usd(9727.4, 1), TL.usd(0.004, 0), TL.usd(0, 0), TL.usd(null, 5)]).toEqual(["$9,727", "$9,727+", "<$1", "<$1", "no price"]);
+  expect([[1, 1000], [10, 1000], [505, 1000], [999, 1000], [1000, 1000]].map(([n, all]) => TL.share(n, all))).toEqual(["<1%", "1%", "51%", ">99%", "100%"]);
+  expect([1, 7, 101, 1500 * M + 1].map(TL.nice)).toEqual([1, 8, 120, 1500 * M]);
+});
+
+test("words: titles, days, doubt, and what is not known is never a 0", async () => {
+  const say = (span: string, w: string | null, now: string, a?: unknown) => TL.title(span, w, a, now);
+  expect([say("week", null, TODAY), say("week", week(1), TODAY), say("week", `${YEAR}-11-30`, `${YEAR}-12-31`), say("week", `${YEAR}-12-28`, `${YEAR + 1}-01-20`), say("week", `${YEAR}-12-07`, `${YEAR + 1}-01-20`), say("30d", null, TODAY),
+    say("all", null, `${YEAR}-12-27`, { first_day: `${YEAR}-06-03` }), say("all", null, `${YEAR + 1}-01-02`, { first_day: `${YEAR}-06-03` })]).toEqual(
+    ["This week", "Last week", "30 Nov to 6 Dec", "28 Dec to 3 Jan", `7 to 13 Dec ${YEAR}`, "Last 30 days", "Since 3 Jun", `Since 3 Jun ${YEAR}`]);
+  const none = { tokens: 0, cost: null, unpriced_tokens: 0 }, facts = (a: object | null, failed = false) => plain(TL.facts(a, failed));
+  const known = { first_day: `${YEAR}-06-03`, to: `${YEAR}-12-27`, late: [], periods: [{ uncovered: [] }], total: none };
+  expect(facts(null)).toMatchObject({ big: "", none: true });
+  expect(facts(null, true)).toMatchObject({ big: "No reading", none: true });
+  expect(facts(known)).toMatchObject({ big: "0", unit: "tokens" });
+  expect(facts({ ...known, late: [{ mac: "m1", heard: 1 }] })).toMatchObject({ big: "None recorded", none: true });
+  expect(facts({ ...known, periods: [{ uncovered: ["codex"] }] })).toMatchObject({ big: "None recorded", none: true });
+  expect(facts({ ...known, to: `${YEAR}-06-01` })).toMatchObject({ big: "No record", note: `The first one is of 3 Jun ${YEAR}` });
+  expect(facts({ ...known, first_day: null })).toMatchObject({ big: "No record", note: "Nothing has been recorded yet" });
+  expect(facts({ ...known, total: { tokens: 5e9, cost: null, unpriced_tokens: 5e9 } })).toMatchObject({ big: "5.0 B", cost: "No price yet" });
+  expect(facts({ ...known, total: { tokens: 5e9, cost: 1200, unpriced_tokens: 5 } })).toMatchObject({ cost: "$1,200+ at API prices" });
+  const doubt = (late: unknown[], unchanged: number | null = null) => TL.doubt({ late, unchanged }, NOW);
+  expect(doubt([])).toBe("");
+  expect(doubt([{ mac: "m4", heard: NOW - H }])).toBe("No word from the M4 since 16:37");
+  expect(doubt([{ mac: "m1", heard: NOW - 26 * H }, { mac: "m4", heard: null }])).toBe("No word from the M1 since Fri 15:37, or from the M4 in the last 30 days");
+  expect(doubt([], NOW - 9 * H)).toBe("No change to these numbers since 08:37");
+  const bar = (o: object) => TL.without({ tokens: 0, ...o });
+  expect([bar({ future: true }), bar({ before_records: true }), bar({ unread: true }), bar({}), bar({ tokens: 1 })]).toEqual(["Still to come", "Before the first record", "Not read", "No tokens recorded", ""]);
+});
+
+test("small projects wait behind a button: those with a hundredth of the total stand, at least 8, at most 25", () => {
+  const shown = (tokens: number[]) => TL.shownRows({ rows: tokens.map((n) => ({ tokens: n })), total: { tokens: tokens.reduce((s, n) => s + n, 0) } });
+  expect([shown([5]), shown(Array(8).fill(1)), shown([1000, ...Array(20).fill(1)]), shown(Array(20).fill(5)), shown(Array(60).fill(5))]).toEqual([1, 8, 8, 20, 25]);
+  expect(history(TODAY, 1).some((r) => r.project === LONG_NAME)).toBe(true);
+});

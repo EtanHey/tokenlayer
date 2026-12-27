@@ -1049,6 +1049,101 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 }
 @media (prefers-reduced-motion: reduce) { .limits.agents .when button:active { transform: none; } }
 
+/* ---------- Spend by project (spend.js). It wears .limits and .agents too, for the ruler, the spans, the arrows and the
+   card; here is only what a total, its parts and a list of projects need. Everything is scoped under .spend. ---------- */
+#projects-view > .top { margin-bottom: 6px; }
+#spend-view .controls a { text-decoration: none; } /* the old page's way back here */
+#projects-view .updated.stale svg { color: inherit; }
+.spend .k-claude { --c: var(--claude); }
+.spend .k-codex { --c: var(--codex); }
+.spend .k-antigravity { --c: var(--antigravity); }
+.spend .k-other { --c: var(--app-other); }
+.spend .k-t3 { --c: var(--spend-t3); }
+.spend .k-t3-or-sdk { --c: #878da0; }
+.spend .k-terminal { --c: var(--spend-terminal); }
+.spend .k-desktop { --c: var(--spend-desktop); }
+.spend .k-headless { --c: var(--spend-headless); }
+.spend .k-cloud { --c: var(--spend-cloud); }
+.spend .k-unknown { --c: var(--app-other); }
+.spend .k-opus { --c: var(--opus); }
+.spend .k-gpt { --c: var(--gpt); }
+.spend .k-sonnet { --c: var(--sonnet); }
+.spend .k-haiku { --c: var(--haiku); }
+.spend .k-fable { --c: var(--fable); }
+.spend .part { fill: var(--c); }
+/* A day still running: its bar has not reached its height. */
+.spend .open { opacity: 0.72; }
+.spend .sw { width: 9px; height: 9px; background: var(--c); }
+.spend .quiet { color: var(--ink-3); }
+/* Each day stands under its own bar, today's too. */
+.limits.agents.spend .d.is-now { transform: translateX(-50%); }
+.spend .chartcol { min-width: 0; display: flex; flex-direction: column; }
+.spend .key { display: flex; flex-wrap: wrap; gap: 3px 18px; min-height: 24px; margin: 0 0 0 var(--gut); padding: 0; list-style: none; font-size: 13px; line-height: 20px; font-variant-numeric: tabular-nums; }
+.spend .key li { display: flex; align-items: center; gap: 7px; color: var(--ink-2); white-space: nowrap; }
+.spend .key b { font-weight: 500; color: var(--ink); }
+.spend .key li.quiet { color: var(--ink-3); }
+.spend .pool .left b small { font-size: 0.55em; letter-spacing: -0.02em; margin-left: -0.1em; }
+.spend .pool .accts { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.spend .pool .accts[aria-expanded="true"] { color: var(--ink); }
+.spend .pool .facts .seg { margin-top: auto; }
+.spend .pool .pop { width: 372px; }
+.spend .pop .models { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px 14px; }
+.spend .pop .models span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spend .pop .models span:not(:nth-child(3n+1)) { text-align: right; }
+.spend .pop .models span:nth-child(3n+2) { color: var(--ink-2); }
+.spend .pop .models span:nth-child(3n) { font-weight: 500; }
+.spend .pop .models span.quiet { color: var(--ink-3); font-weight: 400; }
+.spend .pop a { color: var(--ink); text-underline-offset: 2px; }
+/* What the hand, or the pointer on a project, reads: the number, and its parts. */
+.spend .val ul { list-style: none; margin: 1px 0 0; padding: 0; font-weight: 400; color: var(--ink-2); line-height: 20px; }
+.spend .val li { display: grid; grid-template-columns: 9px minmax(0, 1fr) auto; gap: 7px; align-items: center; }
+.spend .val li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spend .val li b { font-weight: 500; color: var(--ink); margin-left: 12px; text-align: right; }
+.spend .val li em { margin-left: 3px; font-style: normal; font-weight: 400; color: var(--ink-3); }
+.spend .pool .val { max-width: 100%; }
+/* The projects: names stand in the first card's facts column and bars start where its bars start, so both read as one. */
+.spend .projects { position: relative; margin-top: 10px; padding: 12px var(--pad) 10px; }
+.spend #list { position: relative; border-radius: 8px; }
+.spend .project { position: relative; display: grid; grid-template-columns: calc(var(--facts) + var(--gut)) minmax(0, 1fr) 76px 84px; align-items: center; min-height: 38px; font-variant-numeric: tabular-nums; }
+.spend .project .name { min-width: 0; padding-right: 20px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spend .project .track { display: flex; gap: 2px; height: 12px; min-width: 0; }
+.spend .project .track i { height: 100%; min-width: 2px; border-radius: 2px; background: var(--c); }
+.spend .project .track i:last-child { border-radius: 2px 4px 4px 2px; }
+.spend .project .n, .spend .project .c { text-align: right; white-space: nowrap; }
+.spend .project .n { font-weight: 600; }
+.spend .project .c { color: var(--ink-2); }
+.spend .project .c.quiet { color: var(--ink-3); }
+.spend .project.on::before { content: ""; position: absolute; inset: 0 -10px; border-radius: 8px; background: rgba(255, 255, 255, 0.045); pointer-events: none; }
+/* Projects on their way: where their names will stand. */
+.spend .project .blank { width: 120px; height: 10px; border-radius: 3px; background: var(--ink); opacity: 0.035; animation: wait 900ms ease-in-out infinite alternate; }
+.spend .projects .empty { margin: 9px 0; }
+.spend .projects .val { position: absolute; z-index: 3; width: max-content; max-width: min(360px, calc(100% - 16px)); padding: 4px 10px 6px; border-radius: 7px; pointer-events: none; background: #242424; font-size: 13px;
+  font-weight: 600; line-height: 20px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; box-shadow: 0 0 0 1px var(--hair-strong), 0 10px 28px rgba(0, 0, 0, 0.45); }
+.spend .projects .val small { display: block; font-size: 13px; font-weight: 400; color: var(--ink-2); }
+.spend .more { min-height: 34px; padding: 0 8px; margin: 2px -8px 0; border: 0; border-radius: 7px; background: none; color: var(--ink-2); font-size: 13.5px; font-variant-numeric: tabular-nums; cursor: pointer; transition: color 120ms ease, transform 140ms var(--ease-out); }
+.spend .more:active { transform: scale(0.98); }
+.spend .elsewhere { margin: 14px 0 0 var(--pad); font-size: 13px; }
+.spend .elsewhere a { color: var(--ink-3); text-decoration: none; transition: color 120ms ease; }
+@media (hover: hover) and (pointer: fine) { .spend .more:hover, .spend .elsewhere a:hover { color: var(--ink); } }
+@media (max-width: 1100px) {
+  .spend .chartcol { margin-top: 16px; }
+  .spend .chartcol .plot { margin-top: 4px; }
+  .spend .pool .pop { width: auto; }
+  .spend .pool .facts .seg { margin-top: 12px; }
+  /* A project takes two lines: its name and numbers, and its bar below them. */
+  .spend .project { grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 14px; row-gap: 5px; padding: 7px 0; }
+  .spend .project .name { padding: 0; }
+  .spend .project .track { grid-column: 1 / -1; grid-row: 2; height: 8px; }
+  .spend .project .c { min-width: 58px; }
+}
+/* Four ranges, Now and two arrows on one line, down to the narrowest phone. */
+@media (max-width: 420px) { .limits.agents.spend .when .seg button { padding: 0 9px; } .limits.agents.spend .when .weeks .btn { padding: 0 8px; } }
+@media (pointer: coarse) {
+  #projects-view .btn.refresh, .spend .more { min-height: 44px; }
+  .spend .elsewhere a { display: inline-flex; align-items: center; min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) { .spend .more:active { transform: none; } .spend .project .blank { animation: none; } }
+
 /* ---------- Usage limits (limits.js). Scoped under .limits, so no other page changes. ---------- */
 #usage-view > .top { margin-bottom: 6px; }
 .limits { --facts: 268px; --pad: 24px; --gut: 48px; position: relative; }

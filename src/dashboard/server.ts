@@ -2,6 +2,7 @@ import { authBlocked } from "../lib/credential-serving";
 import { limitsAnswer, type Who } from "../limits/answer";
 import { isBefore } from "../limits/earlier";
 import { agentsAnswer } from "../agents/answer";
+import { PAGE_SPANS, closedWeek, spendAnswer, type PageSpan } from "../spend/answer";
 import { isHandle, readVendorIdentity, type IdentityProvider } from "./identity";
 import { accountHandle, accountKey } from "../lib/account-handle";
 import { readHandReading } from "./hand-reading";
@@ -164,7 +165,7 @@ export function createHandler(o: {
   fableAccount?: string;
   path?: string;
   events?: string;
-  page?: (token: string, view: View) => string;
+  page?: (token: string, view: View, copies: string) => string;
   /** The M4's usage.json, cached (tests inject a fixture reader). */
   m4?: () => Promise<M4Snapshot>;
   vendors?: typeof readVendorSnapshot;
@@ -201,6 +202,7 @@ export function createHandler(o: {
     ranks: selectorRanks, quota, model: FABLE_MODEL, snapshot: o.vendorSnapshot ?? o.vendors,
     events: o.events || (o.warmLimits && !o.path) ? () => history().events : undefined }, o.warmLimits);
   const agentsPage = agentsAnswer(o.ch, o.warmAgents);
+  const spendPage = spendAnswer(o.ch);
   let usageLast: { at: number; body: string } | null = null;
   /** The shared read, tagged with the refresh generation it started in. A Refresh usage bumps the generation: an older read
    * still answers its own callers, but no longer publishes usageLast or takes on callers that arrive after the refresh. */
@@ -247,6 +249,9 @@ export function createHandler(o: {
     return createHmac("sha256", o.secret).update(login).digest("hex");
   }
   const maskKey = o.identityKey === undefined ? o.secret : o.identityKey;
+  /** What the Spend page calls this login's copies in the browser's store: the same after a restart, and it says nothing
+   * of the login. Empty without the key kept on disk; the page then keeps no copy. */
+  const copyName = (login: string) => maskKey ? createHmac("sha256", maskKey).update("page copies\0" + login).digest("hex").slice(0, 16) : "";
   function claudeHandle(c: Observation, now = Date.now()) {
     const signedIn = !authBlocked(c, now) && ["active", "error", "pending", "refreshing"].includes(c.status ?? "");
     if (!maskKey || !c.auth_index || c.disabled || !signedIn) return null;
@@ -381,9 +386,9 @@ export function createHandler(o: {
         const asset = assetResponse(r, u);
         if (asset) return asset;
         // Each view has its own document and login-bound CSRF token.
-        const view = u.pathname.startsWith("/api/") ? null : viewFor(u.pathname) ?? "missing";
+        const view = u.pathname.startsWith("/api/") ? null : viewFor(u.pathname, u.searchParams) ?? "missing";
         if (view) {
-          const html = o.page?.(token(login), view) ??
+          const html = o.page?.(token(login), view, copyName(login)) ??
             `<meta name="csrf-token" content="${token(login)}"><h1>Fable dashboard API</h1>`;
           const headers = new Headers({ "Content-Type": "text/html", "Cache-Control": "no-store",
             "Content-Security-Policy":
@@ -414,6 +419,20 @@ export function createHandler(o: {
           if (agentsPage.working()) response.headers.set("X-Tokenlayer-Pending", "1");
           if (agentsPage.old()) response.headers.set("X-Tokenlayer-Old", "1");
           return response;
+        }
+        if (u.pathname === "/api/spend-page") {
+          server?.timeout(r, 30);
+          const asked = [...u.searchParams], again = r.headers.get("X-Tokenlayer-Refresh") === "1";
+          const [key, value] = asked.length === 1 ? asked[0]! : asked.length ? ["", ""] : ["span", "week"];
+          const week = key === "week" ? closedWeek(value, Date.now()) : null;
+          if (!week && !(key === "span" && Object.hasOwn(PAGE_SPANS, value)))
+            return json({ error: key === "week" ? "Invalid week" : "Invalid span" }, 400);
+          try {
+            const { answer, old } = await (week ? spendPage.week(week, again) : spendPage.span(value as PageSpan, again));
+            const response = json(answer);
+            if (old) response.headers.set("X-Tokenlayer-Old", "1");
+            return response;
+          } catch { return json({ error: "Spend source unavailable" }, 503); }
         }
         if (u.pathname === "/api/metrics") {
           const window = u.searchParams.get("window") ?? "48h";
@@ -895,7 +914,7 @@ export function dashboardServer(client: ClickHouse, env: Record<string, string |
   return { ch, fetch: createHandler({ ...options, ch, hub: routingHub(env, ch) }) };
 }
 
-export function start(page?: (token: string, view: View) => string) {
+export function start(page?: (token: string, view: View, copies: string) => string) {
   const env = loadEnvFiles(["~/.config/tokenlayer/hub.env", "~/.config/tokenlayer/clickhouse.env"]);
   if (!env.TOKENLAYER_DASHBOARD_LOGINS?.trim() || !env.TOKENLAYER_DASHBOARD_ORIGIN) {
     writeErr("Dashboard requires allowlist and origin; local processes can forge identity headers");

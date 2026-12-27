@@ -1,7 +1,7 @@
-// The Usage limits page as it was until PR w181 and the Agents page as it was until PR w243, so the browser tests of their
-// script (overview.js) keep running while that script is still here. The pages themselves are served from
-// src/dashboard/page.ts and draw GET /api/limits (limits.js) and GET /api/agents-page (agents.js); this file, those tests
-// and the old usage and agents code in overview.js go together in the clean-up PR.
+// The Usage limits page as it was until PR w181, the Agents page as it was until PR w243 and the Spend page as it was until
+// PR w247, so the browser tests of their script (overview.js) keep running while that script is still here. The pages
+// themselves are served from src/dashboard/page.ts and draw GET /api/limits (limits.js), GET /api/agents-page (agents.js)
+// and GET /api/spend-page (spend.js); this file, those tests and the old code in overview.js go together in the clean-up PR.
 import { assetURL } from "../../../src/dashboard/http-text";
 import { page as current, type View } from "../../../src/dashboard/page";
 
@@ -40,7 +40,13 @@ const AGENTS_BODY = `</header>
 <section id="agents" aria-label="Agents per Mac">${spanFeedback("agents")}<div id="macs"></div></section>
 </div>`;
 
+/** Spend by project as it was until PR w247: today's page of the live hub, with the switch where its way back is. */
+const spend = (token: string) => current(token, "hub").replace('<a class="btn ghost" href="/spend">Back to all spend</a>',
+  '<div class="seg" role="group" aria-label="Source" id="spend-source"><button type="button" data-value="apps" aria-pressed="true">Daily history</button><button type="button" data-value="hub" aria-pressed="false">Live hub</button></div>')
+  .replace("All spend has 90d and All.", "Switch to Daily history for 90d and All.");
+
 export function page(token: string, view: View = "usage") {
+  if (view === "spend" || view === "hub") return spend(token);
   const html = current(token, view);
   if (view === "agents") {
     const body = html.indexOf("</header>"), end = html.indexOf("\n</main>", body);

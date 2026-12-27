@@ -24,7 +24,7 @@ const KEEP_DAYS = 120;
  * the latest after a weekend: for three days after its end a day is read again after ten minutes, the time a reading may
  * be late anyway. After that nothing is on its way; once a day is enough to let go of the vendors' rows, which expire. */
 const SETTLED = 3 * DAY, GOOD = { fresh: LATE, settled: DAY };
-const due = (day: number, read: number, now: number) => now - read >= (now - (day + DAY) < SETTLED ? GOOD.fresh : GOOD.settled);
+export const due = (day: number, read: number, now: number) => now - read >= (now - (day + DAY) < SETTLED ? GOOD.fresh : GOOD.settled);
 
 /** Whether an earlier answer can end here: a day's start, with the day after it closed too (a line is read across its end). */
 export const isBefore = (t: number, now: number) => Number.isSafeInteger(t) && t >= 0 && t % DAY === 0 && t + DAY + LATE <= now;

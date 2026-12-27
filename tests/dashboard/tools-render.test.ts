@@ -24,6 +24,7 @@ import { offGapEvents, offGapNow } from "./fixtures/routing-off-gap";
 import { meter as seasonalMeter } from "../forecast/fixtures";
 import { limitsDashboard, SATURDAY, type SceneName } from "./fixtures/limits";
 import { agentsDashboard, type SceneName as AgentScene } from "./fixtures/agents";
+import { LONG_NAME, spendDashboard, type SceneName as SpendScene } from "./fixtures/spend";
 import { matchedCodexRefresh } from "./fixtures/vendor-mac-refresh";
 import { leavePage, serve, test, until } from "./fixtures/wait";
 import { replay as replayRecordedClaude } from "../forecast/recorded-claude";
@@ -5003,6 +5004,361 @@ agentsTest("other days slide in for a pointer, and are just there by keyboard an
   await agentsView((m) => m.both.left.startsWith("9"));
   const moving = async (detail: number, id = "earlier") => JSON.parse(await shared.evaluate(`document.getElementById("${id}").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: ${detail} })); JSON.stringify(document.querySelectorAll("#days, .plot .data").values().toArray().flatMap((e) => e.getAnimations()).length)`));
   expect(await moving(1)).toBe(4);
+  expect(await moving(0, "to-now")).toBe(0);
+  await shared.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  try { expect(await moving(1)).toBe(0); } finally { await shared.send("Emulation.setEmulatedMedia", { features: [] }); }
+});
+
+// ---------- the Spend page of today (spend.js), over an invented history (fixtures/spend.ts) ----------
+const SPEND_NOW = SATURDAY - 2 * 864e5 + 37 * 60_000, spendToday = israelDay(SPEND_NOW), spendWeek = spendMonday(spendToday); // a Thursday, 17:37
+function serveSpend(scene: SpendScene = "usual") {
+  type Gate = ReturnType<typeof Promise.withResolvers<void>>;
+  const state = { paths: [] as string[], asked: [] as string[], anew: 0, fail: false, old: false, gates: new Map<string, Gate>(), login: "fixture" };
+  let at = SPEND_NOW;
+  const server = serve(async (r) => {
+    const { pathname, search } = new URL(r.url), mine = pathname === "/api/spend-page";
+    state.paths.push(pathname);
+    if (mine) {
+      state.asked.push(search);
+      if (r.headers.get("X-Tokenlayer-Refresh") === "1") state.anew++;
+      const gate = state.gates.get(search), fail = state.fail;
+      const headers = new Headers(r.headers);
+      headers.set("Tailscale-User-Login", state.login);
+      const answer = fail ? Response.json({ error: "Spend source unavailable" }, { status: 503 }) : await dashboard.handler(new Request(r, { headers }));
+      if (state.old) answer.headers.set("X-Tokenlayer-Old", "1");
+      await gate?.promise; // the answer is made, and late
+      return answer;
+    }
+    const headers = new Headers(r.headers);
+    headers.set("Tailscale-User-Login", state.login);
+    return dashboard.handler(new Request(r, { headers }));
+  });
+  const make = (name: SpendScene) => spendDashboard({ scene: name, origin: server.url.origin, now: () => at });
+  let dashboard = make(scene);
+  const release = () => { for (const g of state.gates.values()) g.resolve(); state.gates.clear(); };
+  return { url: server.url.origin + "/spend", state, stop: () => { release(); server.stop(true); }, swap: (name: SpendScene, later = 0) => { at += later; dashboard = make(name); },
+    hold: (search: string) => { state.gates.set(search, Promise.withResolvers<void>()); }, release };
+}
+type SpendView = { title: string; big: string; none: boolean; cost: string; note: string; doubt: string; key: string[]; labels: string[]; bars: number; open: number; soft: string | null; wait: number; still: number; unread: number; rows: string[][]; empty: string | null; blank: number; more: string | null;
+  val: string | null; row: string | null; at: string | null; ruler: string[]; days: string; updated: string; stale: boolean; busy: boolean; wide: number; now: boolean; earlier: boolean; later: boolean; span: string; by: string; search: string; focus: string; panel: string | null; said: string };
+const SPEND_VIEW = `JSON.stringify((() => { const $ = (id) => document.getElementById(id), words = (e) => e ? e.innerText.replace(/\\s+/g, " ").trim() : "", shown = (e) => e && !e.hidden ? words(e) : null, on = (id) => $(id).getAttribute("aria-disabled") === "false"; if (!$("card-total")) return {};
+  return { title: words($("h-total")), big: words(document.querySelector(".left")), none: $("big").classList.contains("none"), cost: shown($("money")) ?? "", note: words($("note")), doubt: shown($("doubt")) ?? "", key: [...document.querySelectorAll("#key li")].map(words),
+    labels: [...document.querySelectorAll("#plot :is(.peak, .soft)")].map((t) => t.textContent), bars: document.querySelectorAll("#plot g:has(> .part)").length, open: document.querySelectorAll("#plot .open").length, soft: document.querySelector("#plot .soft")?.textContent ?? null,
+    wait: document.querySelectorAll("#plot .wait:not(.still)").length, still: document.querySelectorAll("#plot .wait.still").length, unread: document.querySelectorAll("#plot .unread").length,
+    rows: [...document.querySelectorAll("#list [data-i]")].map((r) => [...r.children].filter((c) => !c.matches(".track")).map(words)), empty: words(document.querySelector("#list .empty")) || null, blank: document.querySelectorAll("#list .blank").length, more: shown($("more")),
+    val: document.querySelector("#plot .val")?.innerText ?? null, row: $("row-val").hidden ? null : $("row-val").innerText, at: $("at").hidden ? null : $("at").textContent, ruler: [...document.querySelectorAll(".limits .d")].map(words), days: $("shown").textContent,
+    updated: words($("updated")), stale: $("updated").classList.contains("stale"), busy: $("refresh-now").getAttribute("aria-busy") === "true", wide: document.documentElement.scrollWidth - innerWidth, now: !$("to-now").hidden, earlier: on("earlier"), later: on("later"),
+    span: $("span").querySelector("[aria-pressed=true]").textContent, by: $("by").querySelector("[aria-pressed=true]").textContent, search: location.search, focus: document.activeElement?.id ?? "", panel: getComputedStyle($("prices")).visibility === "visible" ? words($("prices")) : null, said: $("plot").getAttribute("aria-valuetext") }; })())`;
+const spendSees = (ok: (m: SpendView) => boolean) => until(shared, SPEND_VIEW, (m) => !!m.title && ok(m)) as Promise<SpendView>;
+const spendRead = async () => JSON.parse(await shared.evaluate(SPEND_VIEW)) as SpendView;
+const spendKey = (id: string, key: string) => shared.evaluate(`document.getElementById("${id}").dispatchEvent(new KeyboardEvent("keydown", { key: "${key}", bubbles: true, cancelable: true })); true`);
+const spendDay = (back: number) => spendAddDays(spendWeek, back);
+function spendTest(name: string, body: (s: ReturnType<typeof serveSpend>) => Promise<void>, o: { scene?: SpendScene; width?: number; ms?: number } = {}) {
+  test.skipIf(!chrome)("Spend by project: " + name, async () => {
+    const s = serveSpend(o.scene), width = o.width ?? 1440;
+    // The page's clock, its minute, and every handler it puts on.
+    const { identifier } = await shared.send("Page.addScriptToEvaluateOnNewDocument", { source: `Date.now = () => ${SPEND_NOW};
+      { const every = setInterval; window.setInterval = (f, ms) => { if (ms === 60e3) window.minute = f; return every(f, ms); }; }
+      { window.handlers = 0; const add = EventTarget.prototype.addEventListener; EventTarget.prototype.addEventListener = function (...a) { window.handlers++; return add.apply(this, a); }; }` });
+    try {
+      await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+      await body(s);
+    } finally {
+      s.release();
+      await shared.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+      await shared.send("Page.navigate", { url: "about:blank" });
+      s.stop();
+    }
+  }, o.ms ?? 30_000);
+}
+
+spendTest("the total, its price, a bar a day and the projects, from one small answer and without overview.js", async (s) => {
+  await shared.goto(s.url);
+  const m = await spendSees((x) => x.rows.length > 0);
+  expect(m).toMatchObject({ title: "This week", big: expect.stringMatching(/^\d+\.\d B tokens$/), cost: expect.stringMatching(/^\$\d,\d{3}\+ at API prices$/), bars: 4, open: 1, updated: "Updated 17:37", stale: false, span: "Week", by: "Agent", now: false, earlier: true, later: false, doubt: "" });
+  expect(m.ruler).toEqual(Array.from({ length: 7 }, (_, i) => new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", timeZone: "UTC" }).format(Date.parse(spendDay(i))).replace(",", "").replace(/^(\d+) (\w+)$/, "$2 $1")));
+  expect(m.key[0]).toMatch(/^Claude \d+\.\d B \d+%$/);
+  expect(m.rows[0]).toEqual(["harbour", expect.stringMatching(/^\d+\.\d B$/), expect.stringMatching(/^\$[\d,]+$/)]);
+  expect(m.rows.find(([n]) => n === "orchard")![2]).toEndWith("+"); // it also ran a model without a price
+  expect(m.more).toMatch(/^Show \d+ smaller projects \d+ M$/);
+  expect(s.state.paths.filter((p) => p.startsWith("/api/") || p.endsWith(".js")).sort()).toEqual(["/api/spend-page", "/months.js", "/shell.js", "/spend.js"]);
+  await press("#more");
+  const all = await spendSees((x) => x.rows.length > m.rows.length);
+  expect([all.more, all.rows.length - m.rows.length]).toEqual(["Show fewer", Number(/\d+/.exec(m.more!)![0])]);
+});
+
+spendTest("the kept copy is drawn while the next answer is on its way, and is this login's own", async (s) => {
+  await shared.goto(s.url);
+  const first = await spendSees((m) => m.rows.length > 0);
+  s.swap("one");
+  s.hold("?span=week");
+  await shared.goto(s.url);
+  const kept = await spendRead(); // no waiting: what the page holds at its load event, with the request still open
+  expect([kept.big, kept.rows, kept.updated]).toEqual([first.big, first.rows, "Updated 17:37"]);
+  await shared.evaluate(`window.first = document.getElementById("plot"); window.first.focus(); true`);
+  s.release();
+  const m = await spendSees((x) => x.rows.length === 1);
+  expect([m.focus, m.more, await shared.evaluate(`window.first === document.getElementById("plot")`)]).toEqual(["plot", null, true]);
+  // Another login on this browser sees nothing of it, and it is gone from the store.
+  s.state.login = "other";
+  s.hold("?span=week");
+  await shared.goto(s.url);
+  expect(await spendRead()).toMatchObject({ big: "", rows: [], blank: 6, wait: 1, updated: "Reading…", busy: true });
+  expect(await shared.evaluate(`Object.keys(localStorage).filter((k) => k.startsWith("tokenlayer.spend")).length`)).toBe(0);
+});
+
+spendTest("last Monday's copy is not drawn as this week", async (s) => {
+  await shared.goto(s.url);
+  await spendSees((m) => m.rows.length > 0);
+  s.hold("?span=week");
+  const { identifier } = await shared.send("Page.addScriptToEvaluateOnNewDocument", { source: `{ const real = Date.now; Date.now = () => real() + ${3.5 * 864e5}; }` }); // Monday
+  try {
+    await shared.goto(s.url);
+    expect(await spendRead()).toMatchObject({ title: "This week", big: "", rows: [], wait: 1 });
+  } finally { await shared.send("Page.removeScriptToEvaluateOnNewDocument", { identifier }); }
+});
+
+spendTest("earlier weeks: the arrows, the way back to now, the old address, and off for the longer ranges", async (s) => {
+  await shared.goto(s.url);
+  const today = await spendSees((m) => m.rows.length > 0);
+  await press("#earlier");
+  const last = await spendSees((m) => m.title === "Last week" && m.rows.length > 0);
+  expect(last).toMatchObject({ bars: 7, open: 0, now: true, later: true, earlier: true, search: "" });
+  expect(last.big).not.toBe(today.big);
+  expect(last.ruler[0]).toMatch(/^\d+ [A-Z][a-z]+$/); // the first day says its month
+  await press("#earlier");
+  const second = await spendSees((m) => /^\d+ (\w+ )?to \d+ \w+$/.test(m.title) && m.rows.length > 0);
+  expect(second.days).toBe(second.title);
+  expect(s.state.asked).toEqual(["?span=week", `?week=${spendDay(-7)}`, `?week=${spendDay(-14)}`]);
+  await press("#later");
+  expect((await spendSees((m) => m.title === "Last week")).big).toBe(last.big);
+  await shared.evaluate(`document.getElementById("to-now").focus(); true`);
+  await press("#to-now");
+  expect(await spendSees((m) => !m.now)).toMatchObject({ big: today.big, focus: "earlier", days: "Now" });
+  expect(s.state.asked).toHaveLength(3); // every week was already here
+  await press("#earlier");
+  for (const [value, title, bars] of [["30d", "Last 30 days", 30], ["90d", "Last 90 days", 14], ["all", "Since", 7]] as const) {
+    await press(`#span [data-value="${value}"]`);
+    const m = await spendSees((x) => x.title.startsWith(title) && x.rows.length > 0);
+    expect([value, m.earlier, m.later, m.now, m.search, Math.abs(m.bars - bars) <= 1, m.open]).toEqual([value, false, false, false, "?span=" + value, true, 1]);
+    await press("#earlier");
+    expect((await spendRead()).title).toBe(m.title);
+  }
+  for (const old of ["?spend=lastweek", "?span=lastweek"]) {
+    await shared.goto(s.url + old);
+    expect(await spendSees((m) => m.rows.length > 0)).toMatchObject({ title: "Last week", big: last.big, span: "Week", now: true });
+  }
+  await shared.goto(s.url + "?span=90d&by=model"); // a saved link opens the same range and split
+  expect(await spendSees((m) => m.rows.length > 0)).toMatchObject({ span: "90d", by: "Model" });
+});
+
+spendTest("the first week on record is where the arrows stop, and a week before it says so", async (s) => {
+  await shared.goto(s.url);
+  expect(await spendSees((m) => m.rows.length > 0)).toMatchObject({ earlier: false, unread: 1, bars: 3 }); // Monday is before the first record
+  await shared.goto(s.url + "?spend=lastweek");
+  expect(await spendSees((m) => m.big === "No record")).toMatchObject({ note: expect.stringMatching(/^The first one is of \d+ \w+ \d{4}$/), cost: "", soft: "Before the first record", empty: "No project on record.", earlier: false, later: true, bars: 0 });
+}, { scene: "young" });
+
+spendTest("one hand reads the chart and the days; the split changes bars, legend and projects together", async (s) => {
+  await shared.goto(s.url);
+  const m = await spendSees((x) => x.rows.length > 0), box = JSON.parse(await shared.evaluate(`JSON.stringify((() => { const r = document.getElementById("plot").getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width }; })())`));
+  const move = (x: number, y: number) => shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+  const over = (i: number) => move(box.x + 48 + (box.w - 48) * (i + 0.5) / 7, box.y + 70);
+  await over(1);
+  const tuesday = await spendSees((x) => x.val !== null);
+  expect([tuesday.at, tuesday.val!.split("\n")[0]]).toEqual([m.ruler[1]!, expect.stringMatching(/^\d+\.\d B tokens$/)]);
+  expect(tuesday.val).toMatch(/Codex[^]*Claude/); // the top part first, as the bar stands
+  await over(3);
+  expect((await spendSees((x) => x.at !== tuesday.at)).at).toBe(m.ruler[3] + " so far");
+  await over(5);
+  expect((await spendSees((x) => x.val === "Still to come")).at).toBe(m.ruler[5]!);
+  await move(2, 2);
+  await spendSees((x) => x.at === null && x.val === null);
+  await press('#by [data-by="location"]');
+  const where = await spendSees((x) => x.by === "Where");
+  expect([where.search, where.key.some((k) => k.startsWith("In T3 ")), where.big]).toEqual(["?by=location", true, m.big]);
+  await press('#by [data-by="model"]');
+  expect((await spendSees((x) => x.by === "Model")).key.map((k) => k.split(" ")[0])).toEqual(expect.arrayContaining(["Opus", "GPT"]));
+  await over(1);
+  expect((await spendSees((x) => x.val !== null)).val).toMatch(/claude-opus-5-5\n/); // exact versions
+  await move(2, 2);
+  // A project: its whole name, its parts and what has no price.
+  const at = (i: number) => shared.evaluate(`JSON.stringify(document.getElementById("p-${i}").getBoundingClientRect())`).then((x: string) => JSON.parse(x));
+  const long = m.rows.findIndex(([n]) => n === LONG_NAME), orchard = m.rows.findIndex(([n]) => n === "orchard");
+  let r = await at(long); await move(r.x + 400, r.y + 15);
+  expect((await spendSees((x) => x.row !== null)).row).toContain(LONG_NAME);
+  r = await at(orchard); await move(r.x + 400, r.y + 15);
+  expect((await spendSees((x) => !!x.row?.startsWith("orchard"))).row).toMatch(/Opus\n[\d.]+ [BM] \d+%[^]*\d+ M have no price yet$/);
+  await move(2, 2);
+  await spendSees((x) => x.row === null);
+});
+
+spendTest("every handler is put on once: regrouping, a refresh and a step back add none", async (s) => {
+  await shared.goto(s.url);
+  const m = await spendSees((x) => x.rows.length > 0), handlers = () => shared.evaluate("window.handlers") as Promise<number>, before = await handlers();
+  expect(before).toBeGreaterThan(20);
+  for (const by of ["location", "model", "agent"]) await press(`#by [data-by="${by}"]`);
+  await press("#refresh-now");
+  await until(shared, `"{}"`, () => s.state.anew === 1);
+  await spendSees((x) => !x.busy);
+  await press("#earlier");
+  await spendSees((x) => x.title === "Last week" && x.rows.length > 0);
+  await press("#to-now");
+  await press('#span [data-value="30d"]');
+  await spendSees((x) => x.bars === 30);
+  await press("#more");
+  await press('#span [data-value="week"]');
+  await shared.evaluate("window.minute(); true");
+  await spendKey("plot", "Home"); await spendKey("list", "ArrowDown");
+  const now = await spendRead();
+  expect([await handlers(), now.title, now.at !== null, now.row!.split("\n")[0]]).toEqual([before, m.title, true, m.rows[0]![0]!]);
+});
+
+spendTest("a refresh that fails keeps the numbers and never looks fine; a range that was never read has none", async (s) => {
+  await shared.goto(s.url);
+  const good = await spendSees((m) => m.rows.length > 0);
+  s.state.fail = true;
+  await press("#refresh-now");
+  expect(await spendSees((m) => m.stale)).toMatchObject({ big: good.big, rows: good.rows, updated: "Updated 17:37", busy: false });
+  await press('#span [data-value="90d"]');
+  expect(await spendSees((m) => m.still === 1)).toMatchObject({ big: "No reading", cost: "", updated: "No reading", stale: true, key: [], rows: [], empty: "The projects could not be read.", blank: 0 });
+  await press('#span [data-value="week"]');
+  expect(await spendSees((m) => m.title === "This week")).toMatchObject({ big: good.big, stale: true }); // still not renewed
+  s.state.fail = false;
+  await press("#refresh-now");
+  await spendSees((m) => !m.stale && !m.busy);
+  // The server has only an older count: its numbers, with the mark.
+  s.state.old = true;
+  await press("#refresh-now");
+  expect((await spendSees((m) => m.stale)).big).toBe(good.big);
+});
+
+spendTest("a late answer changes nothing: not over a newer one, and not on another range", async (s) => {
+  s.hold("?span=week");
+  await shared.goto(s.url);
+  await until(shared, `"{}"`, () => s.state.asked.length === 1);
+  const slow = s.state.gates.get("?span=week")!;
+  s.state.gates.clear();
+  s.swap("one", 60_000);
+  await press("#refresh-now");
+  expect((await spendSees((m) => m.rows.length > 0)).rows).toHaveLength(1);
+  slow.resolve(); // the first question's answer, of a minute ago
+  await Bun.sleep(80);
+  expect((await spendRead()).rows).toHaveLength(1);
+  // A range left before its answer came: the one on the page stays, and the other is there when it is looked at again.
+  s.hold("?span=all");
+  await press('#span [data-value="all"]');
+  expect(await spendSees((m) => m.span === "All")).toMatchObject({ wait: 1, rows: [], big: "" });
+  await press('#span [data-value="week"]');
+  s.release();
+  await until(shared, `localStorage.getItem(Object.keys(localStorage).find((k) => k.startsWith("tokenlayer.spend")))`, (k) => !!k.all);
+  expect((await spendRead()).title).toBe("This week");
+  await press('#span [data-value="all"]');
+  expect((await spendRead()).rows).toHaveLength(1);
+});
+
+for (const [scene, want] of [
+  ["none", { big: "No record", note: "Nothing has been recorded yet", cost: "", bars: 0, rows: [], empty: "No project on record.", more: null, earlier: false }],
+  ["idle", { big: "0 tokens", cost: "", bars: 0, soft: "No tokens recorded", rows: [], empty: "No project with tokens in these days.", earlier: true }],
+  ["one", { rows: [["harbour", expect.any(String), expect.any(String)]], more: null, bars: 4 }],
+  ["late", { doubt: "No word from the M1 since Wed 15:37", stale: false, bars: 4 }],
+  ["still", { doubt: "No change to these numbers since 08:37", stale: false }],
+] as const) spendTest(`the state "${scene}"`, async (s) => {
+  await shared.goto(s.url);
+  expect(await spendSees((m) => m.updated === "Updated 17:37")).toMatchObject(want as object);
+}, { scene });
+
+spendTest("by keyboard: the hand, the projects, and the prices, which Escape closes", async (s) => {
+  await shared.goto(s.url);
+  const m = await spendSees((x) => x.rows.length > 0);
+  await spendKey("plot", "ArrowLeft"); // from today
+  expect(await spendRead()).toMatchObject({ at: m.ruler[2], said: expect.stringMatching(/^\w+ \d+: [\d.]+ B tokens, .*Claude/) });
+  await spendKey("plot", "Escape");
+  expect(await spendRead()).toMatchObject({ at: null, said: expect.stringMatching(/^This week, [\d.]+ B tokens, most on /) });
+  await spendKey("list", "End");
+  expect((await spendRead()).row!.split("\n")[0]).toBe(m.rows.at(-1)![0]!);
+  await spendKey("list", "Escape");
+  expect((await spendRead()).row).toBeNull();
+  await shared.evaluate(`document.getElementById("money").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 })); true`);
+  const { panel } = await spendSees((x) => x.panel !== null);
+  expect(panel).toMatch(/claude-opus-5-5 [\d.]+ B \$[\d,]+.*gpt-reserve \d+ M no price.*The \+ means \d+ M tokens have no price yet\. Not what you pay: the plans are flat\. Prices from Anthropic, \d+ \w+ and OpenAI, \d+ \w+\.$/);
+  await shared.evaluate(`document.querySelector("#prices a").focus(); true`);
+  expect((await spendRead()).panel).not.toBeNull();
+  await shared.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); true`);
+  expect(await spendSees((x) => x.panel === null)).toMatchObject({ focus: "money" });
+});
+
+spendTest("the live hub is one link away, drawn by the old page, with a way back", async (s) => {
+  await shared.goto(s.url);
+  await spendSees((m) => m.rows.length > 0);
+  await press(".elsewhere a");
+  await until(shared, `JSON.stringify({ sub: document.getElementById("spend-sub")?.textContent ?? "" })`, (x) => x.sub.startsWith("Claude through the hub"));
+  await press('#spend-span [data-value="30d"]');
+  await until(shared, `JSON.stringify({ q: location.search, back: document.querySelector('a[href="/spend"].btn')?.textContent })`, (x) => x.q === "?source=hub&span=30d" && x.back === "Back to all spend");
+  await press('a[href="/spend"].btn');
+  await spendSees((m) => m.rows.length > 0);
+});
+
+// Any two words on the page that touch, and any that leave their card or the window.
+const SPEND_TOUCH = AGENTS_TOUCH.replace("#agents-span", "#span").replace(".plot text, .val", ".seg, .accts, .key li, .plot text, .plot .val, #row-val, .project .name, .project .n, .project .c, .more, .elsewhere a, .empty");
+spendTest("no words touch and nothing moves sideways, from 360 to 1920 px, in every state", async (s) => {
+  expect(SPEND_TOUCH).toContain("#row-val");
+  const wrong: string[] = [];
+  const check = async (what: string, over = false) => {
+    // The readouts lie over what they read: those are looked at for the window's edges only.
+    for (const t of JSON.parse(await shared.evaluate(SPEND_TOUCH)) as string[]) if (!over || t.endsWith("leaves the window")) wrong.push(`${what}: ${t}`);
+    if ((await spendRead()).wide > 0) wrong.push(what + ": sideways");
+  };
+  for (const scene of ["usual", "late", "young", "none"] as const) {
+    s.swap(scene);
+    await shared.evaluate("localStorage.clear(); true").catch(() => {}); // about:blank has no store
+    await shared.goto(s.url);
+    await spendSees((m) => m.updated === "Updated 17:37");
+    for (const span of ["30d", "90d", "all", "week"]) { await press(`#span [data-value="${span}"]`); await spendSees((m) => m.updated === "Updated 17:37" && m.blank === 0); }
+    for (const width of [360, 375, 390, 412, 430, 560, 600, 768, 900, 1024, 1100, 1280, 1440, 1920]) {
+      await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await shared.send("Runtime.evaluate", { expression: "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))", awaitPromise: true });
+      for (const by of ["agent", "location", "model"]) for (const span of ["30d", "90d", "all", "week"]) {
+        await shared.evaluate(`document.querySelector('#by [data-by="${by}"]').click(); document.querySelector('#span [data-value="${span}"]').click(); true`);
+        await check(`${scene} ${width} ${span} by ${by}`);
+        for (const key of ["Home", "End"]) { await spendKey("plot", key); await check(`${scene} ${width} ${span} by ${by} ${key}`, true); }
+        await spendKey("plot", "Escape");
+      }
+      for (const key of ["ArrowDown", "End"]) { await spendKey("list", key); await check(`${scene} ${width} project ${key}`, true); }
+      await spendKey("list", "Escape");
+      await shared.evaluate("scrollTo(0, 0); true"); // the last project was scrolled to; the ruler lies over what scrolls under it
+      if ((await spendRead()).earlier) { await press("#earlier"); await spendSees((m) => m.now && m.blank === 0); await check(`${scene} ${width} a week back`); await press("#to-now"); }
+    }
+  }
+  expect([...new Set(wrong)]).toEqual([]);
+}, { ms: 120_000 });
+
+spendTest("a finger: a tap reads, scrolling reads nothing; every button is 44 px", async (s) => {
+  await shared.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 2 });
+  try {
+    await shared.goto(s.url);
+    const m = await spendSees((x) => x.rows.length > 0);
+    const box = JSON.parse(await shared.evaluate(`JSON.stringify(document.getElementById("plot").getBoundingClientRect())`)), x = box.x + box.width * 1.5 / 7, y = box.y + 70;
+    const touch = (type: string, px?: number, py = y) => shared.send("Input.dispatchTouchEvent", { type, touchPoints: px === undefined ? [] : [{ x: px, y: py }] });
+    await touch("touchStart", x); await touch("touchEnd");
+    expect((await spendSees((v) => v.at !== null)).at).toBe(m.ruler[1]!);
+    await touch("touchStart", x); await touch("touchMove", x + 20); await touch("touchMove", x + box.width / 7); await touch("touchEnd");
+    expect((await spendSees((v) => v.at !== m.ruler[1])).at).toBe(m.ruler[2]!);
+    await shared.evaluate(`document.querySelector("h1").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); true`);
+    await touch("touchStart", x); await touch("touchMove", x, y - 30); await touch("touchMove", x, y - 80); await touch("touchEnd");
+    expect((await spendRead()).at).toBeNull();
+    await press("#earlier");
+    await spendSees((v) => v.now);
+    expect(JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll("#projects-view :is(button, .elsewhere a)")].filter((b) => !b.closest("[hidden]")).map((b) => [b.id || b.textContent, b.getBoundingClientRect()]).filter(([, r]) => r.height < 44 || r.width < 44).map(([n]) => n))`))).toEqual([]);
+  } finally { await shared.send("Emulation.setTouchEmulationEnabled", { enabled: false }); }
+}, { width: 390 });
+
+spendTest("other days slide in for a pointer, and are just there by keyboard and with less motion", async (s) => {
+  await shared.goto(s.url);
+  await spendSees((m) => m.rows.length > 0);
+  const moving = async (detail: number, id = "earlier") => JSON.parse(await shared.evaluate(`document.getElementById("${id}").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: ${detail} })); JSON.stringify([document.getElementById("days"), document.querySelector("#plot .data")].flatMap((e) => e.getAnimations()).length)`));
+  expect(await moving(1)).toBe(2);
   expect(await moving(0, "to-now")).toBe(0);
   await shared.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
   try { expect(await moving(1)).toBe(0); } finally { await shared.send("Emulation.setEmulatedMedia", { features: [] }); }
