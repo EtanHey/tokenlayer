@@ -3,7 +3,7 @@
 (function tokenlayerMonths(root) {
   "use strict";
   const fmt = (o) => { const f = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", ...o }); return (t) => f.format(t); };
-  const dn = fmt({ day: "numeric" }), mon = fmt({ month: "short" });
+  const dn = fmt({ day: "numeric" }), month = fmt({ month: "long" }), mon = (t) => month(t).slice(0, 3); // "Sep", where en-GB's own short form is "Sept"
   /** `row`: the days in their order, each with its time in `at`. A day that touches a month gives way. Where a month would
    * touch "Now", which lies between `a` and `b`, the next day says it. */
   root.TLMonths = function months(row, [a, b], small) {

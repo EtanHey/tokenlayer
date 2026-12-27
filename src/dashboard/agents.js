@@ -11,7 +11,7 @@
   const SPANS = { "7d": { key: "hours", bars: 168, back: true }, "30d": { key: "six", bars: 120, back: false } };
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   const fmt = (o) => { const f = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", hourCycle: "h23", ...o }); return (t) => f.format(t); };
-  const hm = fmt({ hour: "2-digit", minute: "2-digit" }), wd = fmt({ weekday: "short" }), dn = fmt({ day: "numeric" }), mon = fmt({ month: "short" });
+  const hm = fmt({ hour: "2-digit", minute: "2-digit" }), wd = fmt({ weekday: "short" }), dn = fmt({ day: "numeric" }), month = fmt({ month: "long" }), mon = (t) => month(t).slice(0, 3); // "Sep", as months.js
   const ymd = fmt({ year: "numeric", month: "numeric", day: "numeric" }), date = (t) => `${dn(t)} ${mon(t)}`;
   /** "16:09" today, "Tue 16:09" this week; six days or more away the date comes with it. */
   const clock = (t, now) => ymd(t) === ymd(now) ? hm(t) : Math.abs(t - now) > 6 * DAY ? `${wd(t)} ${date(t)}, ${hm(t)}` : `${wd(t)} ${hm(t)}`;
