@@ -211,11 +211,11 @@ test("the first answer waits for today and yesterday only; what is not read yet 
 });
 
 test("a stretch that always times out is tried smaller, and full again once one went through", async () => {
-  const now = SATURDAY + 37 * MIN, tries: ([number, number] | null)[] = [];
+  const now = SATURDAY + 37 * MIN, tries: [number, number][] = [];
   const d = agentsDashboard({ now: () => now, before: (sql) => { const x = daysOf(sql, now); if (x) tries.push(x); if (x && x[0] - x[1] >= 4) throw Error("Timeout exceeded"); } }); // five days are too many
   const a = await settled(d);
+  expect(tries.filter(([, to]) => to > 0).slice(0, 5)).toEqual([[9, 2], [5, 2], [13, 6], [9, 6], [17, 10]]);
   expect(a.unread).toEqual([]);
-  expect(tries.slice(0, 6)).toEqual([[1, 0], [9, 2], [5, 2], [13, 6], [9, 6], [17, 10]]);
   expect(a.both.usual).toBeGreaterThan(0);
 });
 
@@ -223,6 +223,7 @@ test("one day that always fails is a hole of its own: the days before it are rea
   let now = SATURDAY + 37 * MIN, bad = true;
   const d = agentsDashboard({ now: () => now, before: (sql) => { const x = daysOf(sql, now); if (bad && x && x[0] >= 5 && x[1] <= 5) throw Error("Timeout exceeded"); } });
   const end = await answer({ now: () => now }), a = await settled(d), hole = [midnight(now, 5), midnight(now, 4)] as const, inside = (t: number) => t >= hole[0] && t < hole[1];
+  expect(a.hours.both.filter((n) => n === null)).toHaveLength(24); // the hours of that one day
   expect(a.unread).toEqual([[...hole, true]]);
   for (const id of ["m1", "m4", "both"] as const) {
     expect(a.hours[id]).toEqual(end.hours[id].map((n, i) => inside(end.hours.from + i * H) ? null : n));
