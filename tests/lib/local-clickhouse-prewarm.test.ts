@@ -2,7 +2,7 @@ import { processGone } from "../support/process-gone";
 import { isOwnedServerDirectory } from "../support/local-clickhouse-path";
 import { traceFileTiming } from "../support/file-timing";
 import { afterEach, expect, spyOn, test as syntheticTest } from 'bun:test';
-import { existsSync, readdirSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from '../support/clickhouse-gate';
 import type { ClickHouse } from '../../src/lib/clickhouse';
@@ -121,10 +121,11 @@ const newServerDirs = (before: Set<string>) => [...serverDirs()].filter(name => 
  * with a reason and through the pool's own exit cleanup, not with this test's time limit.
  */
 type Role = 'first' | 'spare1' | 'spare2' | 'second';
-const askTwice = (exits: Partial<Record<Role, number>>, hold: boolean) => `
+const library = join(import.meta.dir, '../../src/lib');
+const askTwice = (exits: Partial<Record<Role, number>>, hold: boolean, lib = library) => `
   const { existsSync } = await import('node:fs');
   const { resolve } = await import('node:path');
-  const { prewarmLocalClickHouse, startLocalClickHouse } = await import(${JSON.stringify(join(import.meta.dir, '../../src/lib/local-clickhouse.ts'))});
+  const { prewarmLocalClickHouse, startLocalClickHouse } = await import(${JSON.stringify(join(lib, 'local-clickhouse.ts'))});
   const exits = ${JSON.stringify(exits)}, starts = {}, prepared = new Set(), failed = new Map();
   const spawn = Bun.spawn;
   let servers = [], fresh = [];
@@ -307,9 +308,16 @@ test('a spare that uses up its three starts ends the wait with its name, not wit
 for (const signal of ['SIGINT', 'SIGTERM'] as const) for (const state of ['ready', 'preparing'] as const) {
   test(`real pool ${state} spares disappear after runner ${signal}`, async () => {
     stopPrewarmedLocalClickHouse();
-    const before = serverDirs();
+    // The helper resolves .local relative to its own module, independent of cwd.
+    mkdirSync(root, { recursive: true });
+    const sandbox = mkdtempSync(join(root, 'pool-'));
+    using cleanup = { [Symbol.dispose]() { rmSync(sandbox, { recursive: true, force: true }); } };
+    const lib = join(sandbox, 'src/lib');
+    mkdirSync(lib, { recursive: true });
+    copyFileSync(join(library, 'local-clickhouse.ts'), join(lib, 'local-clickhouse.ts'));
+    for (const file of ['clickhouse.ts', 'egress.ts']) symlinkSync(join(library, file), join(lib, file));
     // Reproduce the hosted early exit of the second cold start while both spares are preparing.
-    const child = Bun.spawn([process.execPath, '-e', `${askTwice(state === 'preparing' && signal === 'SIGINT' ? { second: 1 } : {}, state === 'preparing')}
+    const child = Bun.spawn([process.execPath, '-e', `${askTwice(state === 'preparing' && signal === 'SIGINT' ? { second: 1 } : {}, state === 'preparing', lib)}
       console.log('armed');
       setInterval(() => {}, 1000);
     `], { env: process.env, stdout: 'pipe', stderr: 'pipe' });
@@ -328,7 +336,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) for (const state of ['ready
       for (const pid of pids) {
         expect(processGone(pid)).toBe(true);
       }
-      expect(newServerDirs(before)).toEqual([]);
+      expect(readdirSync(join(sandbox, '.local'))).toEqual([]);
     } finally { child.kill('SIGKILL'); await child.exited; }
   }, 60000);
 }
