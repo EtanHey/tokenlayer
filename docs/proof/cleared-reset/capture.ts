@@ -1,8 +1,8 @@
 // Routing after a cleared early reset, before and after this change. Both sides get the same invented
 // hub list and the same controller state, written by the real `reconcile`; only the source that serves the page differs.
 // From the repo root, first unpack the base source into the git-ignored .local folder:
-//   mkdir -p .local/proof-base && git archive 3ad5e77b162d377f24c8cc1941196d81ec849ab3 src ratchet package.json | tar -x -C .local/proof-base
-// then: bun docs/proof/cleared-reset/capture.ts <path of an installed playwright module> [before|after, for one side only]
+//   mkdir -p .local/proof-base .local/home && git archive e57eab9e1da7a0404cab4ca77a454e46ed37ba80 src ratchet package.json | tar -x -C .local/proof-base
+//   HOME=$PWD/.local/home PLAYWRIGHT_BROWSERS_PATH=<browsers> bun docs/proof/cleared-reset/capture.ts <installed playwright module>
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -12,7 +12,9 @@ import { labelHash } from "../../../src/lib/hash";
 import { models, observed, state } from "../../../tests/fable/fixtures";
 
 const { chromium } = await import(resolve(process.argv[2] || "node_modules/playwright", "index.mjs"));
-const dir = import.meta.dir, now = Date.now(), H = 3_600_000;
+assert.equal(process.env.HOME, resolve(".local/home"));
+const dir = import.meta.dir, now = Date.UTC(2026, 11, 27, 7, 5), H = 3_600_000;
+Date.now = () => now;
 const iso = (at: number) => new Date(at).toISOString();
 const reset = Math.floor((now + 50 * H) / H) * H, FABLE = models[0]!;
 const header = (window: string, used: number, at: number) => ({ observed_at: iso(at), signals: {
@@ -50,32 +52,53 @@ const ch = { queryJSON: async (sql: string) => sql.includes(" AS available") ? h
 
 const browser = await chromium.launch(); // Headless, its own.
 try {
-  for (const side of process.argv[3] ? [process.argv[3]] : ["before", "after"]) {
+  for (const side of ["before", "after"]) {
     const root = resolve(side === "before" ? ".local/proof-base" : ".", "src/dashboard");
     const { createHandler } = await import(root + "/server.ts");
     const { page } = await import(root + "/page.ts");
     const handler = createHandler({ page, path: statePath, events: resolve(".local/no-events.jsonl"), ch, origin: "https://dash.test", logins: ["fixture"],
       secret: "fixture", identityKey: null, hub: { observations: async () => structuredClone(obs), catalog: async () => [...models] },
       m4: async () => ({ state: "missing", usage: null, fetched_at: null }), vendorSnapshot: async () => ({ error: "none" }),
-      handReading: () => null, agyQuota: () => null, forecastScores: () => ({ error: "none" }), t3Threads: () => null, m4Threads: () => null });
+      handReading: () => null, agyQuota: () => null, forecastScores: () => ({ error: "none" }), t3Threads: () => new Map(), m4Threads: () => null });
+    // Resolve concurrent reads in a fixed order, then replay the same responses at both widths.
+    const ask = (url: URL) => handler(new Request(url, { headers: { "Tailscale-User-Login": "fixture" } }));
+    const answers = new Map<string, Response>();
+    for (const path of ["state", "accounts", "sessions?window=3h", "metrics?window=48h"]) {
+      const url = new URL("https://dash.test/api/" + path);
+      const res = await ask(url);
+      assert.equal(res.status, 200, path);
+      answers.set(url.href, res);
+    }
     for (const width of [1440, 390]) {
-      const context = await browser.newContext({ viewport: { width, height: 1000 }, reducedMotion: "reduce", colorScheme: "dark" });
+      const context = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: "reduce", colorScheme: "dark" });
       try {
         const tab = await context.newPage();
+        await tab.clock.setFixedTime(new Date(now));
+        const faults: string[] = [];
+        tab.on("pageerror", (e: Error) => faults.push(e.message));
         await tab.route("**/*", async (route: any) => {
           const url = new URL(route.request().url());
           if (url.origin !== "https://dash.test") return route.abort();
-          const res = await handler(new Request(url, { headers: { "Tailscale-User-Login": "fixture" } }));
+          const res = answers.get(url.href)?.clone() ?? await ask(url);
           await route.fulfill({ status: res.status, headers: Object.fromEntries(res.headers), body: Buffer.from(await res.arrayBuffer()) });
         });
         await tab.goto("https://dash.test/routing");
         const lanes = tab.locator(".lane").first().locator("xpath=..");
         await lanes.waitFor({ timeout: 8000 });
-        await tab.waitForTimeout(500);
-        await lanes.screenshot({ animations: "disabled", path: `${dir}/routing-${width}-${side}.png` });
-        console.log(`--- routing ${width} ${side}\n${await lanes.innerText()}\n${await lanes.locator("[title]").evaluateAll((all: any[]) => all.map(e => e.title).join(" | "))}`);
+        await tab.waitForLoadState("networkidle");
+        await tab.evaluate(() => document.fonts.ready);
+        assert.equal((await lanes.innerText()).includes("Nothing used yet"), side === "after");
+        await tab.screenshot({ animations: "disabled", fullPage: true, path: `${dir}/routing-${width}-${side}.png` });
+        assert.deepEqual(faults, []);
         assert(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       } finally { await context.close(); }
     }
   }
 } finally { await browser.close(); }
+
+for (const width of [1440, 390]) for (const fuzz of [0, 5]) {
+  const base = `${dir}/routing-${width}`;
+  const r = Bun.spawnSync(["magick", "compare", "-metric", "AE", "-fuzz", fuzz + "%", base + "-before.png", base + "-after.png", `${base}-diff-${fuzz}.png`]);
+  console.log(`${width} px, ${fuzz}%: ${r.stderr.toString().trim()} pixels differ`);
+  assert.equal(r.exitCode, 1, "the meters must change");
+}
