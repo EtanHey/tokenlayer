@@ -572,6 +572,37 @@ test("another vendor's cut thread does not wait for the hub; a Claude one does w
 });
 
 const parked = (id: string): Fixture => ({ id, runs: [{ status: "failed", at: now - hour, ...shown[401]() }] });
+
+for (const key of ["woken", "continued", "posted"]) test(`damaged wake memory: an array cannot guard ${key}`, async () => {
+  t3State(state, [parked("waiting")]);
+  const file = join(dir, "wake-memory.json");
+  const damaged = JSON.stringify({ woken: {}, continued: {}, posted: {}, [key]: [] });
+  writeFileSync(file, damaged);
+  expect((await pass(deps())).status.problem).toBe("wake memory unreadable");
+  expect(sent).toEqual([]);
+  expect(readFileSync(file, "utf8")).toBe(damaged);
+});
+
+for (const kind of ["truncated", "unknown version"]) test(`damaged relaunch record: ${kind} waits for repair`, async () => {
+  await relaunched([interrupted()]);
+  const file = join(dir, "wake-relaunch.json"), intact = readFileSync(file, "utf8");
+  const damaged = kind === "truncated" ? intact.slice(0, -2) : JSON.stringify({ ...JSON.parse(intact), version: 2 });
+  const open = json("wake-memory.json").open;
+  expect(open.work).toBeDefined();
+  writeFileSync(file, damaged);
+  now = start + WAIT_MS;
+  t3State(state, [interrupted(), parked("waiting")]);
+  const problems = [];
+  for (let i = 0; i < 3; i++, now += minute) problems.push((await pass(deps())).status.problem);
+  expect(problems).toEqual(Array(3).fill("relaunch record unreadable"));
+  expect(readFileSync(file, "utf8")).toBe(damaged);
+  expect(json("wake-memory.json").open).toEqual(open);
+  expect(sent).toEqual(["waiting"]);
+  writeFileSync(file, intact);
+  expect((await pass(deps())).status.problem).toBeNull();
+  now += minute; await pass(deps());
+  expect(sent).toEqual(["waiting", "work"]);
+});
 /** T3 settles a delegated child by itself as soon as its parent has the result, also when that result is "failed". */
 const lead: Fixture = { id: "lead", runs: [{ status: "completed", at: start - 5 * hour }] };
 test("a delegated child that T3 itself settled after the refusal is woken; one that somebody settled is not", async () => {
