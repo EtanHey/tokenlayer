@@ -6,6 +6,7 @@ import fixture from "../fixtures/usage-queue.json";
 import { drainOnce } from "../../src/drain/drain";
 import { Spool } from "../../src/drain/spool";
 import { ClickHouse } from "../../src/lib/clickhouse";
+import { redactDeep } from "../../src/lib/redact";
 
 type Insert = { query: string; token: string | null; rows: unknown[]; user: string | null };
 
@@ -53,7 +54,43 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 const ch = (port: number | undefined) =>
   new ClickHouse({ url: `http://127.0.0.1:${port}`, user: "tl", password: "pw", database: "tokenlayer" });
 
+// Build the wire text directly so the fake hub never has to stringify it.
+function deepItem(): string {
+  for (let depth = 1024; depth <= 1 << 20; depth *= 2) {
+    const text = "[".repeat(depth) + '"private evidence"' + "]".repeat(depth);
+    const item = JSON.parse(text);
+    try { redactDeep(item); } catch (error) {
+      if (error instanceof RangeError) return text;
+      throw error;
+    }
+  }
+  throw new Error("could not reproduce redaction overflow");
+}
+
 describe("drainOnce", () => {
+  const deep = deepItem();
+  for (const [position, index, count] of [["last", 1, 1], ["first", 0, 1], ["middle", 1, 2]] as const) {
+    test(`keeps good rows when a deeply nested reject comes ${position}`, async () => {
+      const page = fixture.slice(0, count).map(row => JSON.stringify(row));
+      page.splice(index, 0, deep);
+      const hub = Bun.serve({ port: 0, fetch: () => new Response("[" + page.join(",") + "]") });
+      const db = fakeClickHouse(0);
+      const spool = new Spool(dir);
+      try {
+        const result = await drainOnce({ hubUrl: String(hub.url), mgmtKey: "k", hub: "test", clickhouse: ch(db.server.port), spool })
+          .catch(error => error.name);
+        expect({ result, sent: db.inserts.flatMap(i => i.rows).length, disk: existsSync(spool.file), reject: existsSync(spool.rejectsFile) })
+          .toEqual({ result: { drained: count + 1, inserted: count, spooled: 0, rejected: 1 }, sent: count, disk: true, reject: true });
+        expect(JSON.parse(readFileSync(spool.rejectsFile, "utf8"))).toEqual({
+          at: expect.any(String), reason: "could not prepare usage reject", index,
+        });
+      } finally {
+        hub.stop(true);
+        db.server.stop(true);
+      }
+    });
+  }
+
   test("pops the queue with a bearer key and inserts mapped rows", async () => {
     const hub = fakeHub([fixture]);
     const db = fakeClickHouse(0);
@@ -158,7 +195,9 @@ describe("drainOnce", () => {
     expect(result).toEqual({ drained: 2, inserted: 1, spooled: 0, rejected: 1 });
     const rejects = join(dir, "rejects.ndjson");
     expect(existsSync(rejects)).toBe(true);
-    expect(readFileSync(rejects, "utf8")).toContain("not-an-object");
+    expect(JSON.parse(readFileSync(rejects, "utf8"))).toEqual({
+      at: expect.any(String), reason: "usage record is not a JSON object", item: "not-an-object",
+    });
   });
 });
 
@@ -221,6 +260,15 @@ describe("drainOnce secret hygiene", () => {
 });
 
 describe("Spool", () => {
+  test("keeps only the page index and fixed reason when reject serialization fails", () => {
+    const spool = new Spool(dir);
+    // BigInt passes both redactions and forces JSON.stringify to throw.
+    spool.reject({ reason: "private evidence", item: 1n }, { index: 4, extraKeys: [] });
+    expect(JSON.parse(readFileSync(spool.rejectsFile, "utf8"))).toEqual({
+      at: expect.any(String), reason: "could not prepare usage reject", index: 4,
+    });
+  });
+
   test("flush stops at the first failing batch and keeps it and everything after", async () => {
     const spool = new Spool(dir);
     spool.append([{ a: 1 }]);

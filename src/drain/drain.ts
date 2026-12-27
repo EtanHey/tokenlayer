@@ -1,5 +1,5 @@
 import { fixed, type ClickHouse } from "../lib/clickhouse";
-import { redactDeep, redactText } from "../lib/redact";
+import { redactDeep } from "../lib/redact";
 import { sha256Hex } from "../lib/hash";
 import { mapUsageRecord } from "./record";
 import type { Spool } from "./spool";
@@ -44,19 +44,25 @@ async function fetchPage(opts: DrainOptions, count: number): Promise<unknown[]> 
   return body;
 }
 
+type UsageReject = { index: number; reason: string; item: unknown };
+
 /**
  * The hub has already given this page away, so one write that fails must not cost the rest of it: the good rows go
  * first, then each reject on its own. Throws at the end when something could not be written.
  */
-function keepPage(spool: Spool, rows: unknown[], rejects: Record<string, unknown>[]): void {
+function keepPage(spool: Spool, rows: unknown[], rejects: UsageReject[]): void {
   const failed: string[] = [];
   const why = (err: unknown) => (err as Error).message;
   if (rows.length) {
     try { spool.append(rows); } catch (err) { failed.push(`spool write failed for ${rows.length} usage rows: ${why(err)}`); }
   }
   let unrecorded = 0, first = "";
-  for (const reject of rejects) {
-    try { spool.reject(reject); } catch (err) { if (!unrecorded++) first = why(err); }
+  for (const { index, reason, item } of rejects) {
+    try {
+      spool.reject({ reason, item }, { index, extraKeys: SECRET_FIELDS });
+    } catch (err) {
+      if (!unrecorded++) first = why(err);
+    }
   }
   if (unrecorded) failed.push(`rejects write failed for ${unrecorded} of ${rejects.length} items: ${first}`);
   if (failed.length) throw new Error(failed.join("; "));
@@ -86,13 +92,13 @@ export async function drainOnce(opts: DrainOptions): Promise<DrainResult> {
     const items = await fetchPage(opts, pageSize);
     result.drained += items.length;
     const rows: unknown[] = [];
-    const rejects: Record<string, unknown>[] = [];
-    for (const item of items) {
+    const rejects: UsageReject[] = [];
+    for (const [index, item] of items.entries()) {
       try {
         rows.push(mapUsageRecord(item, { hub: opts.hub }));
       } catch (err) {
         result.rejected++;
-        rejects.push({ reason: redactText((err as Error).message), item: redactDeep(item, { extraKeys: SECRET_FIELDS }) });
+        rejects.push({ index, reason: (err as Error).message, item });
       }
     }
     keepPage(opts.spool, rows, rejects);
