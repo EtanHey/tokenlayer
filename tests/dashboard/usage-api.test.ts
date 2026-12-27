@@ -58,6 +58,24 @@ test("resets: a confirmed count is a fact; unconfirmed is null, never a guess; e
   ]);
 });
 
+const later = at(now + 2 * H);
+for (const [first, second, expected] of [
+  [null, later, later], [later, null, later], [null, null, null], [at(now + H), later, later],
+] as const) {
+  test(`tied limits after reset: ${first} and ${second}`, () => {
+    const reading = { pct: 90, resets_at: at(now), observed_at: at(now - 1000), stale: false,
+      windows: [first, second].map((resets_at, i) => ({ id: String(i), pct: 70, resets_at })) };
+    const { labs } = usageSummary(base({ vendors: { codex: reading, cursor: reading } }));
+    for (const lab of labs.slice(0, 2)) expect(lab).toMatchObject({ used_pct: 70, resets_at: expected, stale: false });
+  });
+}
+
+test("tied limits in a pool keep the known reset", () => {
+  const hand = { read_at: at(now), pools: { gemini: { weekly_left: 30, five_hour_left: 30, weekly_resets_at: later },
+    other: { weekly_left: 90, five_hour_left: 90 } } };
+  expect(usageSummary(base({ hand })).labs[2]).toMatchObject({ used_pct: 70, resets_at: later });
+});
+
 test("labs: live readings with fixed pool ids; a missing or stale reading is null, never 0", () => {
   const u = usageSummary(base({ vendors: {
     codex: { pct: 97, resets_at: at(now + 60 * H), observed_at: at(now - 120_000), stale: false },
