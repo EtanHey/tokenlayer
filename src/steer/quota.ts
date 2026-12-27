@@ -1,4 +1,5 @@
 import type { Credential } from "./types";
+import type { Observation } from "../fable/core";
 
 const PREFIX = "anthropic-ratelimit-unified-";
 
@@ -23,7 +24,21 @@ export function fableStatus(q: Credential["quota"], now: number) {
   const scoped = representsFable(s);
   const status = s.get(PREFIX + "7d_oi-status") ?? (scoped ? s.get(PREFIX + "status") : undefined);
   const reset = num(s.get(PREFIX + "7d_oi-reset")) ?? (scoped ? num(s.get(PREFIX + "reset")) : null);
-  return reset !== null && reset * 1000 <= now ? undefined : status;
+  return { q, status: reset !== null && reset * 1000 <= now ? undefined : status,
+    resetMs: reset === null ? null : reset * 1000, at: Date.parse(q?.observed_at ?? "") };
+}
+
+export function fableQuota(c: Observation) {
+  return Object.entries(c.model_quotas ?? {}).filter(([m]) => m.startsWith("claude-fable-"))
+    .map(([, q]) => q).sort((a, b) => Date.parse(b.observed_at ?? "") - Date.parse(a.observed_at ?? ""))[0];
+}
+
+// The account wins ties. A percentage alone cannot rescind the other snapshot's refusal.
+export function fableRefusal(c: Observation, now: number) {
+  const latest = [c.quota, fableQuota(c)].map(q => fableStatus(q, now))
+    .filter(q => q.status && q.at >= now - 300000 && q.at <= now + 60000)
+    .sort((a, b) => b.at - a.at)[0];
+  return latest?.status === "rejected" ? latest : undefined;
 }
 
 function num(v: string | undefined): number | null {
@@ -77,3 +92,25 @@ export function quotaFacts(c: Credential, now: number, check = true, checkWeekly
     : checkWeekly && d7.exhausted ? 5 : h5.exhausted ? 6 : unified.exhausted && !representsFable(s) ? 7 : 0;
   return { reset5hMs: h5.resetMs, reset7dMs: d7.resetMs, util5h: h5.util, util7d: d7.util, block };
 }
+
+export function weekRefused(q: Credential["quota"], now: number) {
+  const s = signalsOf(q), claim = s.get(PREFIX + "representative-claim");
+  const direct = window(s, "7d", now), main = window(s, "", now);
+  return direct.exhausted ? direct : (claim === "7d" || claim === "seven_day") && main.exhausted ? main : undefined;
+}
+
+/** A representative amount belongs only to the named window. Discard readings from a past reset. */
+export function windowMeasurement(q: Credential["quota"], scoped: boolean, now: number) {
+  const at = Date.parse(q?.observed_at ?? "");
+  if (!(at > 0 && at <= now)) return;
+  const s = signalsOf(q), claim = s.get(PREFIX + "representative-claim");
+  const direct = window(s, scoped ? "7d_oi" : "7d", now);
+  const matches = scoped ? representsFable(s) : claim === "7d" || claim === "seven_day";
+  const { util, resetMs } = direct.util === null && matches ? window(s, "", now) : direct;
+  if (util !== null && util >= 0 && util <= 1) return { utilization: util, observedAt: at, reset: resetMs };
+}
+
+/** The usage writer runs these readers on the hub. */
+export const headerReaders = () =>
+  [`const PREFIX=${JSON.stringify(PREFIX)}`, signalsOf, representsFable, fableStatus, fableQuota, fableRefusal,
+    num, isFuture, window, quotaFacts, weekRefused, windowMeasurement].join("\n");

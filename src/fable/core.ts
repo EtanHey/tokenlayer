@@ -1,12 +1,9 @@
 import { compareWeekly, weeklyRank } from "../steer/weekly-order";
-import { fableStatus } from "../steer/quota";
+import { fableQuota, fableRefusal } from "../steer/quota";
 import { resetLeft, type ResetEntry, type ResetMeters, type ResetUsedEvent } from "./reset-ledger";
 import type { Credential } from "../steer/types";
-import { createHash } from "node:crypto";
-export const quotaKey = (q: Observation["quota"]) =>
-  createHash("sha256").update(JSON.stringify([q?.observed_at,
-    Object.entries(q?.signals ?? {}).map(([k, v]) => [k.toLowerCase(), v]).sort(),
-  ])).digest("hex");
+import { currentReadings } from "./current-readings";
+export { quotaKey } from "./current-readings";
 export type RecoveryCheck = {
   index: string;
   checkedAt: number;
@@ -25,7 +22,8 @@ export type RecoveryCheck = {
   // Set only by a usage read with an idle window in it (0% used, no reset time), which the fields above cannot hold: how full
   // each window was. Used by servedNow and cooldown recovery; it also sets answeredAt for the model check. Idle percentages
   // cannot debit a reset.
-  idle?: { at: number; five: number; weekly: number; fable: number };
+  // `unused`: the weekly windows it showed that way. Absent on state saved before this was noted.
+  idle?: { at: number; five: number; weekly: number; fable: number; unused?: ("weekly" | "fable")[] };
   // When the provider answered the last finished usage read, idle windows included. Absent when that read failed, and on state
   // saved before this was noted. A read still out, or cut off, leaves it as it was. The model check alone reads it.
   answeredAt?: number;
@@ -275,23 +273,6 @@ function weeklyWindow(s: State, c: Observation, now: number) {
     return { u: h.u, rejected: h.status === "rejected", reset: h.reset, estimated: "exhausted" as const };
   return null;
 }
-function fableQuota(c: Observation) {
-  return Object.entries(c.model_quotas ?? {})
-    .filter(([m]) => isFable(m))
-    .map(([, q]) => q)
-    .sort(
-      (a, b) =>
-        Date.parse(b.observed_at ?? "") - Date.parse(a.observed_at ?? ""),
-    )[0];
-}
-// The hub replaces the account snapshot on ordinary traffic but keeps each model's last response.
-function fableRefused(c: Observation, now: number) {
-  const snapshots = [c.quota, fableQuota(c)]
-    .map(q => ({ at: Date.parse(q?.observed_at ?? ""), status: fableStatus(q, now) }))
-    .filter(q => q.status && q.at >= now - 300000 && q.at <= now + 60000)
-    .sort((a, b) => b.at - a.at);
-  return snapshots[0]?.status === "rejected";
-}
 /**
  * The Fable reading is only refreshed by a Fable request, so after a weekly reset an idle
  * account keeps the old window's reading. A reading whose reset has passed is expired (zero
@@ -374,7 +355,7 @@ export function plan(s: State, obs: Observation[], now = Date.now()): Plan {
     const modelCapped = (c: Observation, model: string) => {
       if (cooldown(c, model, now)) return true;
       if (!isFable(model)) return false;
-      if (timed) return fableRefused(c, now);
+      if (timed) return !!fableRefusal(c, now);
       const fable = fableWindow(c, now);
       return !!fable && (fable.rejected || fable.u >= s.thresholds.fableCapAt);
     };
@@ -559,16 +540,9 @@ export function plan(s: State, obs: Observation[], now = Date.now()): Plan {
   return p;
 }
 
-/** A local cache clear cannot certify allowance. Old passive snapshots become UNKNOWN. */
+// The hub's entry without the readings a clear superseded. The page and the usage file go by the same rule.
 export function currentQuota(s: State, c: Observation, now: number): Observation {
-  const r = s.recovery?.[c.id];
-  if (r?.index !== c.auth_index || !r?.superseded) return c;
-  if (c.cooldowns?.some(x => x.reason === "quota" &&
-      (Date.parse(x.retry_at ?? "") > now || (x.remaining_seconds ?? 0) > 0))) return c;
-  const fresh = (q: Observation["quota"]) => r.superseded!.includes(quotaKey(q)) ? undefined : q;
-  return { ...c, quota: fresh(c.quota), last_weekly: undefined, model_quotas: Object.fromEntries(
-    Object.entries(c.model_quotas ?? {}).filter(([, q]) => fresh(q)),
-  ) };
+  return currentReadings(s.recovery?.[c.id], c, now).account;
 }
 
 export function drainRank(s: State, c: Observation, now = Date.now()) {

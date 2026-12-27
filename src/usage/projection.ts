@@ -57,7 +57,9 @@ export function enrich(input: unknown, previous: Sample[], now = Date.now()) {
       const rows = history.filter(s => s.label === account.label && s.window === window);
       if (value.basis === 'measured' && value.at >= now - (window === 'weekly' ? CLAUDE_LOOKBACK : 2)*HOUR
         && !rows.some(s => s.observed_at === observed_at)) {
-        const sample = {label:account.label, window, observed_at:observed_at!, pct:value.pct!, resets_at};
+        const measured = c.measured?.[window];
+        const sample = {label:account.label, window, observed_at:observed_at!,
+          pct:measured ? round(measured.utilization * 100) : value.pct!, resets_at:measured ? timestamp(measured.reset) : resets_at};
         history.push(sample);
         rows.push(sample);
       }

@@ -17,10 +17,10 @@ beforeEach(() => { setSystemTime(NOW); });
 afterEach(() => { setSystemTime(); });
 
 /** A dashboard over the readings given. It answers with the rows of the asked time only and notes every question. */
-function dashboard(rows: Read[], accounts = ["one"]) {
+function dashboard(rows: Read[], accounts = ["one"], held: string[] = []) {
   const asked: { table: string; from: number; until: number }[] = [], state = { fail: "" };
   const handler = createHandler({ logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
-    hub: { observations: async () => accounts.map((id) => ({ id, auth_index: id })) } as any,
+    hub: { observations: async () => accounts.map((id) => ({ id, auth_index: id, ...held.includes(id) ? { quota_blocked: true } : {} })) } as any,
     ch: { async queryJSON<T>(sql: string): Promise<T[]> {
       const table = ["proxy_usage", "vendor_usage", "session_events"].find((t) => sql.includes(t))!, claude = table === "proxy_usage";
       if (state.fail && sql.includes(state.fail)) throw Error("offline");
@@ -155,6 +155,22 @@ test("an account that is known but was not read leaves its days open, not at 0",
   const line = d.card(await d.earlier(TODAY - 9 * DAY), "claude");
   expect(line.past.filter((s: any) => s.kind === "read")).toEqual([]);
   expect(line.past.flatMap((s: any) => s.pts).every((p: number[]) => p[1]! > 0)).toBe(true);
+});
+
+test("an account whose reading is withheld now keeps its stored line in the weeks before; its card today stays unknown", async () => {
+  const rows = [...weeks("one", TODAY - 40 * DAY, NOW, TODAY + DAY), ...weeks("two", TODAY - 40 * DAY, NOW, TODAY + 3 * DAY)];
+  const free = dashboard(rows, ["one", "two"]), pair = dashboard(rows, ["one", "two"], ["one"]), alone = dashboard(rows, ["one"], ["one"]);
+  const today = async (d: typeof free) => d.card(await (await d.get()).json(), "claude");
+  // The control: the same rows give a level today where the hub does not hold the account.
+  expect((await today(free)).left).toBeGreaterThan(0);
+  expect((await today(pair)).left).toBeNull();
+  expect((await today(alone)).left).toBeNull();
+  for (const before of [TODAY - DAY, TODAY - 7 * DAY, TODAY - 21 * DAY]) {
+    const line = free.card(await free.earlier(before), "claude");
+    expect(line.past.length).toBeGreaterThan(0);
+    expect(pair.card(await pair.earlier(before), "claude")).toEqual(line);
+    expect(at(alone.card(await alone.earlier(before), "claude"), before - DAY)).toBeGreaterThan(0);
+  }
 });
 
 test("the week the clocks change is as long as any other: its stretches meet without a gap or an overlap", async () => {
