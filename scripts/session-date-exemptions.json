@@ -31,13 +31,13 @@
   },
   {
     "path": "ratchet/live.ts",
-    "sha256": "bb2dd67b3761a7803dd04ec5b4f3e4b9b9e351a9be6f33cebd023d95a3dbfb87",
+    "sha256": "ad797d5cdd24ec5285da0c5eeb3d12e8f070179198195901c24879142cd7d195",
     "classification": "audited numeric/date candidate",
     "reason": "The divisor converts disk bytes to decimal GB; no literal event timestamp. Probe SQL clocks are relative to now."
   },
   {
     "path": "ratchet/r1.ts",
-    "sha256": "a5116441279b526461089fb9742dcf6057f260639241fa28e22f61c3d131892f",
+    "sha256": "ace792fce3d190829fa522767fe808f2453bc3a1b6afabcf52ad2ecf5883eb9e",
     "classification": "TTL-exempt fixture",
     "reason": "Frozen corpus and golden query dates are preserved with their pinned fixture hash. measure() owns a throwaway ClickHouse, applies production schema, then removes only that local session_events TTL before inserting; its runtime receipt test checks all 50000 rows through OPTIMIZE FINAL."
   },
