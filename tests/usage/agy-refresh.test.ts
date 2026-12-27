@@ -1,6 +1,6 @@
 // Refresh usage for Antigravity: one requested read through the scheduled collector (src/usage/agy-quota.ts).
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readAgyFile, refreshAgy, runOnce, withLock } from "../../src/usage/agy-quota";
@@ -12,7 +12,7 @@ function setup() {
   const dir = mkdtempSync(join(tmpdir(), "tl-agy-refresh-"));
   dirs.push(dir);
   const count = join(dir, "spawns");
-  const agy = (mode: "full" | "exit", delayMs = 0) => ({ dir, bin: process.execPath, args: [FAKE, mode, count, String(delayMs)] });
+  const agy = (mode: "full" | "exit", release = "") => ({ dir, bin: process.execPath, args: [FAKE, mode, count, release] });
   const spawns = () => existsSync(count) ? readFileSync(count, "utf8").trim().split("\n").length : 0;
   return { dir, agy, spawns };
 }
@@ -43,9 +43,20 @@ test("a failed refresh dates the attempt and keeps the earlier reading", async (
 
 test("a refresh during the scheduled read waits for it and reports that read, without a second agy run", async () => {
   const { dir, agy, spawns } = setup();
-  const scheduled = runOnce(agy("full", 700));
+  const release = join(dir, "release");
+  const scheduled = runOnce(agy("full", release));
   while (!existsSync(join(dir, "agy-quota.lock")) || spawns() === 0) await Bun.sleep(20);
-  const r = await refreshAgy({ ...agy("full"), pollMs: 25 });
+  let observedBusy = false;
+  const r = await refreshAgy({
+    ...agy("full"),
+    // The polling interval is read only after runOnce reports busy and the lock still exists.
+    get pollMs() {
+      observedBusy = true;
+      writeFileSync(release, "");
+      return 25;
+    },
+  });
+  expect(observedBusy).toBe(true);
   expect((await scheduled).error).toBeNull();
   expect(r).toMatchObject({ outcome: "read", joined: "scheduled", error: null });
   expect(spawns()).toBe(1);
