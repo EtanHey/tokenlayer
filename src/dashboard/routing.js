@@ -928,9 +928,10 @@ function routingPage() {
     drawLog();
   }
   /* ---------------- Fable split ---------------- */
-  function meterCell(label, value, quiet, title) {
+  function meterCell(label, value, quiet, title, unused) {
     return `<div class="meter" role="cell" data-label="${label}"${title ? ` title="${esc(title)}"` : ""}>` + (value === null
-      ? `<b class="quiet">${esc(quiet)}</b>` : `<b${quiet ? ' class="quiet"' : ""}>${value}%</b><span class="bar"><i data-w="${value}"></i></span>`) + "</div>";
+      ? `<b class="quiet">${esc(quiet)}</b>` : `<b${quiet ? ' class="quiet"' : ""}>${value}%</b><span class="bar"><i data-w="${value}"></i></span>`) +
+      (unused && !quiet ? "<small>Nothing used yet</small>" : "") + "</div>";
   }
   function cooldownWords(list) {
     if (!Array.isArray(list) || !list.length) return { text: "None", title: "" };
@@ -944,7 +945,8 @@ function routingPage() {
   function laneRow(groups, a, fableHere) {
     const w = left(a.weekly?.utilization), f = left(a.fable?.utilization);
     const read = (m) => (m && Number.isFinite(toMs(m.observed_at)) ? "Read " + readWhen(toMs(m.observed_at)) +
-      (m.held ? "; unchanged since, as nothing has gone through this account since" : m.stale ? "; may be out of date" : "") : "No reading yet");
+      (m.held ? "; unchanged since, as nothing has gone through this account since" : m.stale ? "; may be out of date"
+        : m.idle ? "; nothing used yet" + (a.weekly?.idle ? ", the week starts with the next request" : "") : "") : "No reading yet");
     const rs = resetFact(state?.state?.resets?.[a.email] ?? a.resets, Date.now());
     const cool = cooldownWords(a.cooldowns);
     // A name wraps inside its own mark (a long unknown id breaks at its hyphens, or anywhere), never past the column.
@@ -963,8 +965,8 @@ function routingPage() {
 <div class="models" role="cell">${models}</div>
 <div class="wire" role="cell" aria-hidden="true">${wires}</div>
 <div class="acct" role="cell" title="${esc(a.label)}"><span>${esc(a.label)}</span></div>
-${meterCell("Weekly left", w, w === null ? "No reading" : a.weekly?.stale, read(a.weekly))}
-${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.stale, read(a.fable)) : meterCell("Fable left", null, "Not used here")}
+${meterCell("Weekly left", w, w === null ? "No reading" : a.weekly?.stale, read(a.weekly), a.weekly?.idle)}
+${fableHere ? meterCell("Fable left", f, f === null ? "No reading" : a.fable?.stale, read(a.fable), a.fable?.idle) : meterCell("Fable left", null, "Not used here")}
 <div class="resets" role="cell" data-label="Resets"${rs.title ? ` title="${esc(rs.title)}"` : ""}><b>${esc(rs.text)}</b><small>${esc(rs.sub)}</small></div>
 <div class="cool" role="cell" data-label="Hub cooldown"${cool.title ? ` title="${esc(cool.title)}"` : ""}>${esc(cool.text)}</div>
 </div>`;

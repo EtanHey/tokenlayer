@@ -1,5 +1,7 @@
 import { afterAll, expect, setSystemTime, test } from "bun:test";
 import { labelHash } from "../../src/lib/hash";
+import { quota } from "../../src/dashboard/server";
+import { models, observed, state } from "../fable/fixtures";
 import { limitsAnswer } from "../../src/limits/answer";
 import { H, project, type Point } from "../../src/limits/project";
 
@@ -33,6 +35,28 @@ type Limit = Awaited<ReturnType<typeof limits>>["fable"];
 const line = (l: Limit, until: number) => l.future.filter(([t]) => t <= at(until)).map(([t, v]) => [+hours(t).toFixed(6), +v.toFixed(6)]);
 const gains = (l: Limit) => l.resets.map(r => [hours(r.t), +r.gain.toFixed(6)]);
 const emptyAt = (l: Limit) => l.empty_at === null ? null : +hours(l.empty_at).toFixed(6);
+
+for (const measured of [false, true]) test("weekly refusal starts both forecasts with measured=" + measured, async () => {
+  setSystemTime(now);
+  const a = observed("a", .2, .2), signals = a.quota!.signals!;
+  signals["Anthropic-Ratelimit-Unified-7d-Status"] = "rejected";
+  signals["Anthropic-Ratelimit-Unified-7d-Reset"] = String(at(12) / 1000);
+  signals["Anthropic-Ratelimit-Unified-7d_oi-Reset"] = String(at(100) / 1000);
+  if (!measured) delete signals["Anthropic-Ratelimit-Unified-7d-Utilization"];
+  const rows = [{ credential: labelHash("a"), meter: "weekly", at: at(-10), reset: at(12), u: 0 }];
+  const read = limitsAnswer({ queryJSON: async <T>(sql: string) => (sql.includes("proxy_usage") ? rows : []) as T[] },
+    { observations: async () => [a], quota, model: models[0]!, ranks: () => new Map([["a", 0]]), state });
+  const [all, fable] = (await read()).cards[0]!.limits;
+  for (const l of [all!, fable!]) {
+    expect(l.left).toBe(measured ? 0 : null);
+    expect(l).not.toHaveProperty("outages");
+    if (!measured) expect(l.future).toEqual([]);
+  }
+  if (!measured) return;
+  // The actual 20 points used in ten hours exhaust the refilled week after another 50 hours.
+  expect(line(all!, 62)).toEqual([[0, 0], [12, 0], [12, 100], [62, 0]]);
+  expect(line(fable!, 62)).toEqual([[0, 0], [12, 0], [12, 80], [62, 80], [62, 0]]);
+});
 
 test("one account: Fable is 0 from the hour All models runs out until both weeks reset", async () => {
   const { all, fable } = await limits({ mode: "partition", accounts: [{ all: m(10, 12, 100 / 10 * 6), fable: m(80, 12, 10) }] });
