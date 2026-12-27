@@ -1,11 +1,11 @@
-import { allowed, currentQuota, drainRank, inventory, plan, quotaWindow, same, usesResetOrder, type State, type Observation, type Plan } from './core';
+import { allowed, currentQuota, drainRank, inventory, isFable, plan, quotaWindow, same, usesResetOrder, type State, type Observation, type Plan } from './core';
 import type { ExecutorHub } from './io';
 import { reloadHolds } from './reload';
 
 /** A reload is deferred until another account has fresh weekly allowance. */
 function covers(c: Observation, now: number) {
   const week=quotaWindow(c.quota,'7d',now);
-  if (!week || week.rejected || c.disabled || c.unavailable || c.status !== 'active' ||
+  if (!week || week.rejected || week.u >= 1 || c.disabled || c.unavailable || c.status !== 'active' ||
       Date.parse(c.next_retry_after ?? '') > now ||
       c.cooldowns?.some(x=>x.scope==='credential' && (Date.parse(x.retry_at ?? '')>now || (x.remaining_seconds ?? 0)>0))) return false;
   return true;
@@ -79,11 +79,12 @@ export async function executeDrain(s: State, hub: ExecutorHub, persist: (s:State
       persist(s);
     }
   }
-  // Reset order can move bindings either way. The legacy split releases on A recovery
-  // only, so a cap cannot consume the five-minute gate before recovery.
+  // The fixed split releases on A recovery. Without Fable on A, a priority
+  // handover to B replaces a catalog shrink and must also release bindings.
   if(s.mode==='partition' && old && old!==top && !s.reload) {
     const ranks=obs.map(c=>drainRank(s,c,now));
-    if(usesResetOrder(s,ranks) || ranks.some((r,i)=>r.fable && obs[i].id===top)) {
+    if(usesResetOrder(s,ranks) || ranks.some((r,i)=>r.fable &&
+      (obs[i].id===top || !s.baseline[obs[i].id].models.some(isFable)))) {
       s.reload={from:old,to:top,retryAt:0,failures:0}; persist(s);
     }
   }

@@ -505,14 +505,21 @@ await check({ ...given, now: new Date(now), log: () => {}, latest: () => { throw
 
 test("a run that was killed leaves no lock behind", async () => {
   using j = jobs();
-  const entered = j.dir + "/entered";
-  expect(Bun.spawnSync(["/usr/bin/mkfifo", entered]).exitCode).toBe(0);
-  const first = j.start("echo in > '" + entered + "'; exec /bin/sleep 3");
-  expect(await j.read(entered, first)).toBe("in\n");
-  first.run.kill("SIGKILL");
-  await first.run.exited;
-  // Its git is still running here and must not hold the lock either.
-  expect((await j.start("exit 128").done).log).toContain(TAGS + "exit code 128");
+  const entered = j.dir + "/entered", gate = j.dir + "/gate";
+  expect(Bun.spawnSync(["/usr/bin/mkfifo", entered, gate]).exitCode).toBe(0);
+  const first = j.start("echo in > '" + entered + "'; read go < '" + gate + "'; exit 128");
+  let released;
+  try {
+    expect(await j.read(entered, first)).toBe("in\n");
+    first.run.kill("SIGKILL");
+    await first.run.exited;
+    expect(first.run.signalCode).toBe("SIGKILL");
+    // Its git must not keep the lock while the next run starts.
+    expect((await j.start("exit 128").done).log).toContain(TAGS + "exit code 128");
+  } finally {
+    released = await j.open(gate, first);
+  }
+  expect(released).toBe(0);
 }, 60_000);
 
 test("a lock that cannot be used is not a run at work: the check goes on and alarms", async () => {

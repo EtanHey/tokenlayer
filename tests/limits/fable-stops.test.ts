@@ -172,12 +172,13 @@ function levels(future: Point[], minutes: number) {
   return found;
 }
 
-test("300 invented states agree with a plain minute-by-minute replay", async () => {
-  let seed = 216;
+// Three tests of a hundred: a busy GitHub machine needed 6 s for all 300, past the 5 s a test may take.
+for (const [part, first] of [216, 217, 218].entries()) test(`300 invented states agree with a plain minute-by-minute replay, part ${part + 1}`, async () => {
+  let seed = first;
   const below = (n: number) => Math.floor((seed = (Math.imul(1664525, seed) + 12345) >>> 0) / 2 ** 32 * n);
   const pick = <T>(...xs: T[]) => xs[below(xs.length)]!;
   const minutes = 240 * 60, seen = { closedLater: 0, closedNow: 0, resetWhileClosed: 0, tie: 0 };
-  for (let i = 0; i < 300; i++) {
+  for (let i = 0; i < 100; i++) {
     // Paces that divide an hour, so every meter runs out on a full minute.
     const accounts = Array.from({ length: pick(1, 2, 2, 3) }, (_, k) => {
       const reset = pick(6, 12, 30, 80, 150);
@@ -198,5 +199,5 @@ test("300 invented states agree with a plain minute-by-minute replay", async () 
     if (plain.fable.gains.some(([, gain]) => gain === 0)) seen.resetWhileClosed++;
     if (accounts.some(a => a.all.reset === a.fable.reset)) seen.tie++;
   }
-  for (const n of Object.values(seen)) expect(n).toBeGreaterThan(30);
+  for (const n of Object.values(seen)) expect(n).toBeGreaterThan(10);
 });

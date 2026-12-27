@@ -369,10 +369,12 @@ export function plan(s: State, obs: Observation[], now = Date.now()): Plan {
           !!week && (week.rejected || week.u >= s.thresholds.weeklyExhaustedAt);
       };
       const models = s.baseline[a.id].models;
-      const exclusions = models.filter(m => !isFable(m) && s.baseline[b.id].models.includes(m) &&
+      let exclusions = models.filter(m => !isFable(m) && s.baseline[b.id].models.includes(m) &&
         !(s.nonFableSpill && capped(b, m)));
       const fables = models.filter(isFable);
-      const aCapped = fables.length > 0 && fables.every(m => capped(a, m));
+      const full = exclusions.length === models.length;
+      const aCapped = full ? models.every(m => !capped(b, m)) : fables.length > 0 && fables.every(m => capped(a, m));
+      if (full) exclusions = aCapped ? [] : models.filter(m => !capped(b, m));
       desired[a.id] = { priority: aCapped ? 50 : 100, excluded_models: exclusions.length ? exclusions : null };
       desired[b.id].priority = aCapped ? 100 : 50;
       return { ...p, applied: "ON", reason: "partition: Fable prefers A; non-Fable prefers B; unknown quota neutral" };
@@ -387,6 +389,11 @@ export function plan(s: State, obs: Observation[], now = Date.now()): Plan {
         modelCapped(top, model) && s.baseline[other.id].models.includes(model) &&
         // A clockless alternate can still serve at low balance (rank 1). Only rank 2 is blocked.
         otherRank.rank < 2 && !modelCapped(other, model));
+      if (exclusions.length === s.baseline[top.id].models.length) {
+        desired[top.id].priority = 50;
+        desired[other.id].priority = 100;
+        return { ...p, applied: "ON", reason: "partition: alternate covers every capped model" };
+      }
       if (exclusions.length) desired[top.id].excluded_models = exclusions;
     }
     return { ...p, applied: "ON", reason: timed ? "earliest weekly reset, then 5h reset" : "no known reset; default account preference" };

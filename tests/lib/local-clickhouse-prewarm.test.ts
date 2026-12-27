@@ -2,7 +2,7 @@ import { processGone } from "../support/process-gone";
 import { isOwnedServerDirectory } from "../support/local-clickhouse-path";
 import { traceFileTiming } from "../support/file-timing";
 import { afterEach, expect, spyOn, test as syntheticTest } from 'bun:test';
-import { existsSync, readdirSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from '../support/clickhouse-gate';
 import type { ClickHouse } from '../../src/lib/clickhouse';
@@ -121,20 +121,23 @@ const newServerDirs = (before: Set<string>) => [...serverDirs()].filter(name => 
  * with a reason and through the pool's own exit cleanup, not with this test's time limit.
  */
 type Role = 'first' | 'spare1' | 'spare2' | 'second';
-const askTwice = (exits: Partial<Record<Role, number>>, hold: boolean) => `
+const library = join(import.meta.dir, '../../src/lib');
+const askTwice = (exits: Partial<Record<Role, number>>, hold: boolean, lib = library) => `
   const { existsSync } = await import('node:fs');
   const { resolve } = await import('node:path');
-  const { prewarmLocalClickHouse, startLocalClickHouse } = await import(${JSON.stringify(join(import.meta.dir, '../../src/lib/local-clickhouse.ts'))});
+  const { prewarmLocalClickHouse, startLocalClickHouse } = await import(${JSON.stringify(join(lib, 'local-clickhouse.ts'))});
   const exits = ${JSON.stringify(exits)}, starts = {}, prepared = new Set(), failed = new Map();
   const spawn = Bun.spawn;
   let servers = [], fresh = [];
   const spares = () => servers.filter(s => s.role.startsWith('spare'));
   const settled = Promise.withResolvers();
   const settle = () => { if (prepared.size + failed.size === 2) settled.resolve(); };
+  const { serverLogs } = await import(${JSON.stringify(join(import.meta.dir, '../support/server-logs.ts'))});
   const leave = why => {
     const kept = spares().filter(s => failed.has(s.role)).map(s => s.dir);
     for (const { role, dir, proc } of servers) {
-      console.error(role + ' attempt=' + starts[role] + ' dir=' + dir + ' exit=' + proc.exitCode + ' signal=' + proc.signalCode);
+      console.error(role + ' attempt=' + starts[role] + ' dir=' + dir + ' exit=' + proc.exitCode + ' signal=' + proc.signalCode
+        + ' pid=' + proc.pid + ' prepared=' + prepared.has(role) + ' ' + serverLogs(dir));
     }
     console.error('only ' + prepared.size + ' of 2 spares prepared: ' + why + '; logs in ' + kept.join(', '));
     process.exit(1);
@@ -239,6 +242,34 @@ syntheticTest('a later losing bind cannot take credit for preparing spare2', asy
   expect(output.trim().split('\n').sort()).toEqual(['spare:900004', 'spare:900006']);
 }, 60_000);
 
+syntheticTest('the outer deadline reports both spare logs while one preparation is still pending', async () => {
+  const child = Bun.spawn([process.execPath, '-e', forceStarts(false) + `
+    const timer = setTimeout, request = fetch;
+    let expire;
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      if (ms === 50_000) { expire = fn; return; }
+      return timer(fn, ms, ...args);
+    };
+    globalThis.fetch = async (url, options) => {
+      const port = new URL(url).port;
+      if (options.body && port === '20202') {
+        fs.appendFileSync(owners.get(port) + '../server.log', 'discard-me' + 'x'.repeat(4096) + 'pending-tail');
+        return new Promise(() => {});
+      }
+      if (options.body && port === '20203') {
+        fs.writeFileSync(owners.get(port) + '../server.err.log', 'prepared-tail');
+        setImmediate(expire);
+      }
+      return request(url, options);
+    };` + askTwice({}, true)], { stdout: 'pipe', stderr: 'pipe' });
+  const errors = await new Response(child.stderr).text();
+  expect(await child.exited).toBe(1);
+  expect(errors).toContain('only 1 of 2 spares prepared: no answer within 50 s');
+  expect(errors).toMatch(/spare1 attempt=1 .*pid=900002.*pending-tail/);
+  expect(errors).toMatch(/spare2 attempt=1 .*pid=900003.*prepared-tail/);
+  expect(errors).not.toContain('discard-me');
+});
+
 syntheticTest('a first-attempt readiness timeout names the spare, directory and exit', async () => {
   const before = serverDirs();
   const child = Bun.spawn([process.execPath, '-e', forceStarts(true) + askTwice({}, true)], { stdout: 'pipe', stderr: 'pipe' });
@@ -307,9 +338,16 @@ test('a spare that uses up its three starts ends the wait with its name, not wit
 for (const signal of ['SIGINT', 'SIGTERM'] as const) for (const state of ['ready', 'preparing'] as const) {
   test(`real pool ${state} spares disappear after runner ${signal}`, async () => {
     stopPrewarmedLocalClickHouse();
-    const before = serverDirs();
+    // The helper resolves .local relative to its own module, independent of cwd.
+    mkdirSync(root, { recursive: true });
+    const sandbox = mkdtempSync(join(root, 'pool-'));
+    using cleanup = { [Symbol.dispose]() { rmSync(sandbox, { recursive: true, force: true }); } };
+    const lib = join(sandbox, 'src/lib');
+    mkdirSync(lib, { recursive: true });
+    copyFileSync(join(library, 'local-clickhouse.ts'), join(lib, 'local-clickhouse.ts'));
+    for (const file of ['clickhouse.ts', 'egress.ts']) symlinkSync(join(library, file), join(lib, file));
     // Reproduce the hosted early exit of the second cold start while both spares are preparing.
-    const child = Bun.spawn([process.execPath, '-e', `${askTwice(state === 'preparing' && signal === 'SIGINT' ? { second: 1 } : {}, state === 'preparing')}
+    const child = Bun.spawn([process.execPath, '-e', `${askTwice(state === 'preparing' && signal === 'SIGINT' ? { second: 1 } : {}, state === 'preparing', lib)}
       console.log('armed');
       setInterval(() => {}, 1000);
     `], { env: process.env, stdout: 'pipe', stderr: 'pipe' });
@@ -328,7 +366,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) for (const state of ['ready
       for (const pid of pids) {
         expect(processGone(pid)).toBe(true);
       }
-      expect(newServerDirs(before)).toEqual([]);
+      expect(readdirSync(join(sandbox, '.local'))).toEqual([]);
     } finally { child.kill('SIGKILL'); await child.exited; }
   }, 60000);
 }

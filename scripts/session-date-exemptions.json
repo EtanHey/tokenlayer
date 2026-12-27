@@ -31,13 +31,13 @@
   },
   {
     "path": "ratchet/live.ts",
-    "sha256": "bb2dd67b3761a7803dd04ec5b4f3e4b9b9e351a9be6f33cebd023d95a3dbfb87",
+    "sha256": "ad797d5cdd24ec5285da0c5eeb3d12e8f070179198195901c24879142cd7d195",
     "classification": "audited numeric/date candidate",
     "reason": "The divisor converts disk bytes to decimal GB; no literal event timestamp. Probe SQL clocks are relative to now."
   },
   {
     "path": "ratchet/r1.ts",
-    "sha256": "a5116441279b526461089fb9742dcf6057f260639241fa28e22f61c3d131892f",
+    "sha256": "ace792fce3d190829fa522767fe808f2453bc3a1b6afabcf52ad2ecf5883eb9e",
     "classification": "TTL-exempt fixture",
     "reason": "Frozen corpus and golden query dates are preserved with their pinned fixture hash. measure() owns a throwaway ClickHouse, applies production schema, then removes only that local session_events TTL before inserting; its runtime receipt test checks all 50000 rows through OPTIMIZE FINAL."
   },
@@ -259,7 +259,7 @@
   },
   {
     "path": "tests/history-large-record.test.ts",
-    "sha256": "25ad2bb0b36bb6fc17748b4291ebfabc93ef14291da4d2b02bd43342a674812e",
+    "sha256": "0b3f353c8d00690e8e23e449a70b4b9ada63dff0a2a5b5b3384b9b81aa194ae9",
     "classification": "TTL-exempt fixture",
     "reason": "Acquisition evidence or metadata-projection fixture; fixed date is not a shipped session timestamp."
   },
@@ -367,7 +367,7 @@
   },
   {
     "path": "tests/ratchet/live-schedule.test.ts",
-    "sha256": "bc1b177d5a146e2126b504ea00e7199ec924c3564b0b758c1f1c2716cfa92186",
+    "sha256": "a4c40e6991e3bfc34d65b43dd5250679e92c6dc9a4177afee16ba47aeaa38a26",
     "classification": "TTL-exempt fixture",
     "reason": "Alert or age calculations use an explicit injected clock and fake query/probe output; no fixed session events inserted."
   },

@@ -13,7 +13,7 @@ const CODE = "SECRETCODE";
 const callback = (state: string, port = 54545) => "http://localhost:" + port + "/callback?code=" + CODE + "&state=" + state;
 
 /** Runs the screen in this process against a stand-in hub. `act` plays the owner once the Claude page is up. */
-async function screen(mode: Mode, act: (s: { state: string; port: number; type: (line: string) => void; close: () => void; abort: () => void }) => unknown,
+async function screen(mode: Mode, act: (s: { state: string; port: number; type: (line: string) => void; close: () => void; abort: () => void; interruptAt: Promise<void> }) => unknown,
   name = EMAIL, extra: Partial<Options> = {}) {
   const hub = signinHub(mode), input = new PassThrough(), stop = new AbortController();
   const said: string[] = [], opened: string[] = [];
@@ -21,7 +21,7 @@ async function screen(mode: Mode, act: (s: { state: string; port: number; type: 
   try {
     const code = await signin(name, { ...TIMES, hub: { base: "http://127.0.0.1:" + hub.port, key: "trial" }, input, terminal: true, port: 0,
       onPort: p => { port = p; }, say: t => said.push(t), link: () => {}, signal: stop.signal, pollMs: 5, giveUpMs: 2000, checkMs: 300, serveMs: 100,
-      open: url => { opened.push(url); void act({ state: hub.state, port, type: l => input.write(l + "\n"), close: () => input.end(), abort: () => stop.abort() }); },
+      open: url => { opened.push(url); void act({ state: hub.state, port, type: l => input.write(l + "\n"), close: () => input.end(), interruptAt: hub.interruptAt, abort: () => stop.abort() }); },
       ...extra });
     return { code, text: said.join("\n"), opened, calls: hub.calls, auth: hub.auth, late: hub.late };
   } finally { hub.stop(); }
@@ -97,7 +97,7 @@ test.each<[string, Mode, string]>([
   ["after confirming it", "gone", "The hub took the sign-in, but the window was closed before I could check it."],
 ])("Control-C ends the screen at once when the hub stops answering %s", async (_name, mode, why) => {
   let pressed = 0;
-  const s = await screen(mode, async o => { await browser(o); await Bun.sleep(100); pressed = Date.now(); o.abort(); }, EMAIL, { checkMs: 60_000 });
+  const s = await screen(mode, async o => { await browser(o); await o.interruptAt; pressed = Date.now(); o.abort(); }, EMAIL, { checkMs: 60_000 });
   expect(Date.now() - pressed).toBeLessThan(1000);
   expect(s.code).toBe(1);
   expect(s.text).toContain("I DON'T KNOW WHETHER IT WORKED. " + why);
@@ -126,8 +126,9 @@ test.each<[string, Mode, string]>([
 
 test.each<[string, Mode, boolean]>([["is already saving", "saving", false], ["confirms it cancelled", "waiting", true]])(
   "Control-C after the address was sent, when the hub %s", async (_name, mode, known) => {
-    const s = await screen(mode, async o => { await browser(o); await Bun.sleep(30); o.abort(); });
+    const s = await screen(mode, async o => { await browser(o); await o.interruptAt; o.abort(); });
     expect(s.code).toBe(1);
+    expect(s.text).toContain("The window was closed");
     expect(s.text.includes("NOT SIGNED IN")).toBe(known);
     expect(s.text.includes("I DON'T KNOW WHETHER IT WORKED")).toBe(!known);
     expect(s.text.includes("run ~/Gits/tokenlayer/scripts/signin without a name")).toBe(!known);
@@ -223,9 +224,18 @@ async function real(args: string[], act?: (text: string, terminal: Bun.Terminal,
       return { text: await new Response(p.stdout).text(), code: await p.exited };
     }
     let text = "";
-    const p = Bun.spawn(command, { env, terminal: { cols: 200, data: (t, bytes) => { text += Buffer.from(bytes).toString(); act?.(text, t, signal => p.kill(signal)); } } });
+    const eof = Promise.withResolvers<void>();
+    const p = Bun.spawn(command, { env, terminal: {
+      cols: 200,
+      exit: () => eof.resolve(),
+      data: (t, bytes) => {
+        text += Buffer.from(bytes).toString();
+        act?.(text, t, signal => p.kill(signal));
+        if (t.closed) eof.resolve(); // The owner closed the window.
+      },
+    } });
     const code = await p.exited;
-    await Bun.sleep(50);
+    await eof.promise;
     p.terminal?.close();
     return { text: text.replaceAll("\r\n", "\n"), code };
   } finally { rmSync(home, { recursive: true }); }

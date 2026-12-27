@@ -4,7 +4,7 @@ import type { Serving } from "../fable/serving";
 import { parseServing } from "../fable/serving";
 import { backLine, heldOf, byHandOf, needsPerson, newestReturn, NOBODY, parseBack, SAME_MS, wokenFor, type Back } from "./back";
 import { BATCH, EXCLUDE, judge, type Exclude, type Source, type Stopped, type Verdict, type Woken } from "./filter";
-import { judgeCut, line, notice, parseSeen, tally, type Continued, type Cut, type CutVerdict, type Interval, type OpenCuts, type Relaunch, type Seen, type Server } from "./relaunch";
+import { judgeCut, line, notice, parseSeen, sameServer, tally, type Continued, type Cut, type CutVerdict, type Interval, type OpenCuts, type Relaunch, type Seen, type Server } from "./relaunch";
 
 export type Machine = "m1" | "m4";
 /**
@@ -109,14 +109,16 @@ function readMemory(path: string): Memory {
   const { woken, continued, posted, warned, back, open } = v ?? {}, next = back?.next;
   const validAttempt = (w: Continued[string] | Woken[string]) => w.outcome === undefined ||
     Number.isInteger(w.run) && (w.outcome === "unconfirmed" || w.outcome === "ended");
-  if (!woken || !continued || !posted || back !== undefined && !((back.told === null || time(back.told)) &&
+  const isMap = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === "object" && !Array.isArray(value);
+  if (!isMap(woken) || !isMap(continued) || !isMap(posted) || back !== undefined && !((back.told === null || time(back.told)) &&
     (next === null || !!next && time(next.since) && time(next.first) && time(next.seen))) || !Object.values(woken).every(w => time(w?.at) && time(w?.since) && Number.isInteger(w.run)) ||
     !Object.values(continued).every(c => time(c?.at) && time(c?.relaunch) && (c.run === undefined || Number.isInteger(c.run))) ||
     !Object.values(woken).every(w => w.refusedAt === undefined || Number.isFinite(w.refusedAt)) ||
     !Object.values(continued).every(c => c.cutAt === undefined || Number.isFinite(c.cutAt)) ||
     ![...Object.values(woken), ...Object.values(continued)].every(validAttempt) || !Object.values(posted).every(p => p === null || time(p)) ||
-    warned !== undefined && (!warned || typeof warned !== "object" || Array.isArray(warned) || !Object.values(warned).every(time)) ||
-    open !== undefined && (!open || typeof open !== "object" || Array.isArray(open) ||
+    warned !== undefined && (!isMap(warned) || !Object.values(warned).every(time)) ||
+    open !== undefined && (!isMap(open) ||
       !Object.values(open).every(c => time(c?.relaunch) && Number.isInteger(c.run) && Number.isFinite(c.cutAt))))
     throw Error("wake memory unreadable");
   return { woken, continued, posted, warned, back, open };
@@ -232,14 +234,21 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     const active = [...candidates.values()].filter(t => d.now() - t.cutAt < RELAUNCH_MS);
     return { open, verdicts: judgeCut(active, r.at, serving, memory.continued, exclude, d.now(), open) };
   };
+  let server: Server | "off" = "off";
   try {
-    const server = d.server();
+    server = d.server();
     off = server === "off"; status.t3 = !off; if (off) status.upSince = null;
-    let before: Seen | undefined;
-    try { before = existsSync(path("relaunch")) ? parseSeen(readFileSync(path("relaunch"), "utf8")) : undefined; }
-    catch (error) { trouble(Error("relaunch record unreadable"), ""); }
+    let before: Seen | undefined, unreadable = false;
+    try { before = parseSeen(readFileSync(path("relaunch"), "utf8")); }
+    catch (error) {
+      // Only a missing record is a first look. Keep a damaged record and its open turns for repair.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        unreadable = true;
+        trouble(Error("relaunch record unreadable"), "");
+      }
+    }
     let seen = before;
-    if (server !== "off") seen = notice(before, server).seen;
+    if (!unreadable && server !== "off") seen = notice(before, server).seen;
     relaunch = seen?.relaunch ?? null; known = seen !== undefined;
     if (status.t3) {
       // A failed scan (or an upgrade without an open list) leaves the old interval to replay.
@@ -337,6 +346,16 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     return finish();
   }
 
+  // A send can take long enough for T3 to restart. Leave the new server to the next pass.
+  const stillRunning = () => {
+    try {
+      const current = d.server();
+      return server !== "off" && current !== "off" && sameServer(server, current);
+    } catch (error) {
+      trouble(error, "T3 server file unreadable");
+      return false;
+    }
+  };
   /** Save the uncertainty first so even process death after delivery cannot trigger a duplicate. */
   const send = async (id: string, remember: () => Continued[string] | Woken[string]) => {
     const woken = { ...memory.woken }, continued = { ...memory.continued };
@@ -361,8 +380,10 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     // Each thread is looked at once more right before its message: somebody may have opened, snoozed or settled it.
     if (!d.dryRun) for (const { wake, thread } of cuts) if (wake && relaunch) {
       const again = look(relaunch, thread.id).verdicts.find(v => v.thread.id === thread.id);
-      if (again?.wake && again.thread.run === thread.run && again.thread.cutAt === thread.cutAt)
+      if (again?.wake && again.thread.run === thread.run && again.thread.cutAt === thread.cutAt) {
+        if (!stillRunning()) return finish();
         await send(thread.id, () => memory.continued[thread.id] = { at: iso(), relaunch: again.relaunch, run: thread.run, cutAt: thread.cutAt });
+      }
     }
     if (!serving) return finish();
     const stopped = (only?: string, room?: number) => judge(d.threads(d.now() - LOOK_BACK_MS, only), serving, memory.woken, exclude, d.now(), room);
@@ -377,8 +398,10 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     status.byHand = verdicts.filter(v => needsPerson(v.thread, d.now())).length;
     if (!d.dryRun) for (const { wake, thread, since } of verdicts) if (wake) {
       const again = stopped(thread.id).find(v => v.thread.id === thread.id);
-      if (again?.wake && again.since === since && again.thread.refusedAt === thread.refusedAt)
+      if (again?.wake && again.since === since && again.thread.refusedAt === thread.refusedAt) {
+        if (!stillRunning()) return finish();
         await send(thread.id, () => memory.woken[thread.id] = { at: iso(), since: since!, run: thread.run, refusedAt: thread.refusedAt });
+      }
     }
     // `waiting` is from before the messages, so what a message did shows at the next look.
     leave({ t3: true, ready: !status.waiting, woke: wokenFor(since!, memory.woken), waiting: status.waiting, ...held, unsure, byHand });

@@ -68,9 +68,10 @@ export function sessionsSQL(hours: number) {
  WHERE ts > now() - INTERVAL ${hours} HOUR AND provider = 'claude'
  GROUP BY session_id ORDER BY tokens DESC LIMIT 10
  ), s AS (
- SELECT session_id, any(machine) AS machine, any(harness) AS harness,
- anyIf(project, project != '') AS project, anyIf(cwd, cwd != '') AS cwd
- FROM tokenlayer.session_events
+ WITH (ts, e.machine, e.harness, e.project, e.cwd) AS event_order
+ SELECT session_id, argMax(e.machine, event_order) AS machine, argMax(e.harness, event_order) AS harness,
+ argMaxIf(e.project, event_order, e.project != '') AS project, argMaxIf(e.cwd, event_order, e.cwd != '') AS cwd
+ FROM tokenlayer.session_events AS e
  WHERE ts > now() - INTERVAL 1 DAY AND session_id IN (SELECT session_id FROM u)
  GROUP BY session_id
  ) SELECT u.*, s.machine, s.harness, s.project, s.cwd,

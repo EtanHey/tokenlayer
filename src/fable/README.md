@@ -20,7 +20,9 @@ Both accounts normally stay eligible. On a quota refusal the hub uses
 `request-retry` and rebinds session affinity to try the other eligible account
 within the same request, without waiting for a controller tick. A model cooldown
 or Fable rejection excludes the affected model on the top account only when
-the other account can take it. A transient refresh or a past 429 message
+the other account can take it and at least one model stays on the top account.
+If every model would move, the other account takes first priority for all
+models and both catalogs stay open. A transient refresh or a past 429 message
 alone leaves priority unchanged.
 
 The unified status represents one quota window. A Fable claim or a rejected
@@ -42,6 +44,8 @@ The controller checks `TOKENLAYER_FABLE_ACCOUNT` first, then the saved
 `fableAccount`. Without either, it requires exactly one baseline credential
 with an `@heyman.net` email before applying policy.
 
+If an older version left an account without any models, turn routing OFF
+(`tokenlayer fable off`), then ON (`tokenlayer fable partition`).
 Requested OFF survives restart and restores both credentials to normal. The
 old `drain` CLI name is an alias for enabling partition. The next ON
 tick replaces saved manual and drain preferences. The CLI accepts legacy
@@ -61,7 +65,8 @@ one account, partition updates its peer first if needed and confirms the peer
 lists every model being removed. Priorities can briefly tie during a swap.
 Both catalogs can stay open
 while a session remains bound to the old top. With no reset times or with
-`--fable-on-a`, a priority change still triggers release only when A recovers.
+`--fable-on-a`, a priority change triggers release when A recovers or when
+A has no Fable model and B takes over the entire catalog.
 An unchanged top and unchanged catalogs create no new obligation. A pending
 release survives failed readback and restart, and the usage check that follows a
 failed pass: that check starts from the state the pass saved. If the file cannot

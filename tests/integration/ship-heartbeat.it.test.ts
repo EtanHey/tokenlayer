@@ -1,6 +1,6 @@
 import { traceFileTiming } from "../support/file-timing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { childEnv } from "../support/child-process";
 import { applySchema } from "../../src/lib/schema";
@@ -34,23 +34,42 @@ describe.skipIf(!clickhouseBinary())("ship heartbeat â†’ real local ClickHouse â
     });
     return { exit: run.exitCode, out: run.stdout.toString().trim().split("\n").pop() ?? "" };
   };
-  /** The real ship daemon on empty session roots, stopped with SIGTERM once its first heartbeat landed. */
+  /** A later pass must finish its heartbeat decision before we signal the real daemon. */
   const runDaemon = async (machine: string) => {
     const before = (await beats()).length;
+    const root = mkdtempSync(join(dir, "projects-"));
     const proc = Bun.spawn([process.execPath, join(repo, "src/ship/main.ts")], {
       env: {
         PATH: process.env.PATH, HOME: dir, TOKENLAYER_ENV_FILES: join(dir, "missing.env"), TOKENLAYER_MACHINE: machine,
         TOKENLAYER_SHIP_INTERVAL_MS: "200", TOKENLAYER_SHIP_STATE: join(dir, `${machine}.state`),
-        TOKENLAYER_CLAUDE_DIR: join(dir, "empty"), TOKENLAYER_CODEX_DIR: join(dir, "empty"), TOKENLAYER_KIRO_DIR: join(dir, "empty"),
+        TOKENLAYER_CLAUDE_DIR: root, TOKENLAYER_CODEX_DIR: join(dir, "empty"), TOKENLAYER_KIRO_DIR: join(dir, "empty"),
         TOKENLAYER_ANTIGRAVITY_CLI_DIR: join(dir, "empty"), TOKENLAYER_T3_ANTIGRAVITY_DIR: join(dir, "empty"), TOKENLAYER_KIRO_T3_STATE: join(dir, "none.sqlite"),
         ...chEnv(),
       }, stdout: "pipe", stderr: "pipe",
     });
-    for (let i = 0; i < 100 && (await beats()).length === before; i++) await Bun.sleep(100);
-    proc.kill("SIGTERM");
-    expect(await proc.exited).toBe(0);
+    const deadline = performance.now() + 10_000;
+    try {
+      while (performance.now() < deadline && (await beats()).length === before) await Bun.sleep(100);
+      expect((await beats()).length - before).toBe(1);
+      // The next file appears only after the previous insert. Discovering it requires
+      // another directory scan, so even the first marker's pass has finished beating.
+      for (let i = 0; i < 2; i++) {
+        const id = crypto.randomUUID();
+        writeFileSync(join(root, `${id}.jsonl`), JSON.stringify({
+          type: "user", timestamp: new Date().toISOString(), sessionId: id, message: { role: "user", content: "marker" },
+        }) + "\n");
+        const seen = async () => (await ch.client.queryJSON(`SELECT 1 FROM tokenlayer.session_events WHERE session_id = '${id}' LIMIT 1`)).length;
+        while (performance.now() < deadline && !(await seen())) await Bun.sleep(100);
+        expect(await seen()).toBe(1);
+      }
+      expect(performance.now()).toBeLessThan(deadline);
+      expect((await beats()).length - before).toBe(1);
+    } finally {
+      proc.kill("SIGTERM");
+      await proc.exited;
+    }
+    expect(proc.exitCode).toBe(0);
     expect(await new Response(proc.stderr).text()).toBe("");
-    // 200 ms passes for a few seconds still write one row: the next is due a minute later.
     return (await beats()).length - before;
   };
 

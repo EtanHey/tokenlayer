@@ -60,12 +60,18 @@ function timeline({ rows, saved = [], selected }: Pick<Series, "rows" | "saved" 
   const events: (Sample & { step?: boolean; saved?: boolean; gap?: Segment["kind"] })[] = [];
   let previous: Sample | undefined;
   const unused = new Set(saved);
+  const seenAtTime = new Set<string>();
   for (const row of [...rows].filter(r => r.at <= now && r.left >= 0 && r.left <= 100 &&
     (r.reset === null || r.reset >= r.at)).sort(byTime)) {
-    if (previous?.reset && previous.reset <= row.at) {
+    if (previous?.at !== row.at) seenAtTime.clear();
+    const key = `${row.left}:${row.reset}`;
+    if (seenAtTime.has(key)) continue;
+    seenAtTime.add(key);
+    // A reading stamped with its own deadline still belongs to the ending week.
+    if (previous?.reset && previous.reset <= row.at && previous.reset !== row.reset) {
       events.push({ at: previous.reset, reset: null, left: 100, step: true,
         gap: previous.left === 0 ? "same" : row.at - previous.at > 2 * H ? "unknown" : "read" });
-    } else if (previous && earlyReset(previous, row)) {
+    } else if (previous && row.reset !== row.at && earlyReset(previous, row)) {
       // Like the ledger's minimum drop. Detection can lag the first refilled reading.
       const proof = [...unused].find(t => t > previous!.at && t <= Math.min(now, row.at + H));
       if (proof !== undefined) unused.delete(proof);
@@ -137,6 +143,7 @@ export function history(series: Series[], now: number, short: Sample[] = []) {
     if (segment?.kind === kind) segment.pts.push(p);
     else past.push({ kind, pts: last && last[0] >= now - 96 * H ? [last, p] : [p] });
   };
+  let poolStart: number | undefined;
   for (const e of events) {
     if (e.at > through) break;
     const old = levels.get(e.account);
@@ -153,13 +160,15 @@ export function history(series: Series[], now: number, short: Sample[] = []) {
       past_resets.push({ t: e.at, gain: 100 - old, account: e.account, used_saved: !!e.saved });
     levels.set(e.account, e.left);
     if (levels.size !== series.length) continue;
+    poolStart ??= e.at;
     const sum = [...levels.values()].reduce((a,b) => a + b, 0);
     const before = sum - e.left + (old ?? e.left);
     if (last) {
       for (const [bucket, span] of [[day, 24 * H], [week, WEEK]] as const) {
         // Another account's intervening reads do not shorten this account's sample interval.
         if (!e.step && e.at > now - span) {
-          const fraction = e.since < now - span ? (e.at - now + span) / (e.at - e.since) : 1;
+          const start = Math.max(poolStart, now - span);
+          const fraction = e.since < start ? (e.at - start) / (e.at - e.since) : 1;
           bucket.used += Math.max(0, priorLow - e.left) * fraction;
         }
       }
