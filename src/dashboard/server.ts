@@ -47,6 +47,7 @@ import { loadEnvFiles } from "../lib/env";
 import { labelHash } from "../lib/hash";
 import { writeErr } from "../lib/egress";
 import { ClickHouse } from "../lib/clickhouse";
+import { ReadQueue } from "../lib/read-queue";
 import { m4Usage, toolRows, claudeUseSQL, type M4Snapshot } from "./tools";
 import { m4ThreadSource } from "./m4-threads";
 import { t3ThreadSource, threadName, type T3Thread } from "./threads";
@@ -890,21 +891,22 @@ export function createHandler(o: {
     };
   }
 }
+export function dashboardServer(client: ClickHouse, env: Record<string, string | undefined>,
+  options: Omit<Parameters<typeof createHandler>[0], "ch" | "hub">) {
+  const ch = new ReadQueue(client);
+  return { ch, fetch: createHandler({ ...options, ch, hub: routingHub(env, ch) }) };
+}
+
 export function start(page?: (token: string, view: View) => string) {
   const env = loadEnvFiles(["~/.config/tokenlayer/hub.env", "~/.config/tokenlayer/clickhouse.env"]);
   if (!env.TOKENLAYER_DASHBOARD_LOGINS?.trim() || !env.TOKENLAYER_DASHBOARD_ORIGIN) {
     writeErr("Dashboard requires allowlist and origin; local processes can forge identity headers");
     throw Error("Dashboard identity configuration required");
   }
-  const ch = ClickHouse.fromEnv(env);
   const config = join(homedir(), ".config/tokenlayer");
   const local = localVendorSource();
   let current: Awaited<ReturnType<typeof readVendorSnapshot>> | undefined;
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    maxRequestBodySize: 8192,
-    port: Number(env.TOKENLAYER_DASHBOARD_PORT ?? 8448),
-    fetch: createHandler({
+  const { ch, fetch } = dashboardServer(ClickHouse.fromEnv(env), env, {
       warmLimits: true,
       warmAgents: true,
       logins: (env.TOKENLAYER_DASHBOARD_LOGINS ?? "")
@@ -919,11 +921,14 @@ export function start(page?: (token: string, view: View) => string) {
       identityKey: accountKey(config),
       vendorSnapshot: async () => current ?? readVendorSnapshot(),
       collectVendors: () => stopCollection.fresh(),
-      hub: routingHub(env, ch),
       fableAccount: env.TOKENLAYER_FABLE_ACCOUNT,
-      ch,
       page,
-    }),
+  });
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    maxRequestBodySize: 8192,
+    port: Number(env.TOKENLAYER_DASHBOARD_PORT ?? 8448),
+    fetch,
   });
   const stopCollection = startVendorCollection(ch, readVendorSnapshot, writeErr, readAgyFile, {
     local:local.read, match:local.match, inbox:() => readVendorInbox(config),
