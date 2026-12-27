@@ -1,4 +1,5 @@
-import { recoveryMeter } from "../usage/claude-meter";
+import { recoveryMeter, type RecoveryMeter } from "../usage/claude-meter";
+import type { RecoveryCheck } from "../fable/core";
 import { quotaFacts } from "./quota";
 import type { Credential } from "./types";
 
@@ -9,30 +10,55 @@ type Account = Credential & {
   last_weekly?: { u: number; reset: number; status: string; observed_at: string };
 };
 
+const FRESH_MS = 300_000;
+
+// Only edit the rank's private copy. A general refusal can cover either shared window.
+function reconcileRefusals(fields: Record<string, string>, refusedAt: number, now: number,
+  reading: RecoveryCheck, recovery: RecoveryMeter | null) {
+  const later = (t: number) => t > refusedAt && t >= now - FRESH_MS && t <= now;
+  const usage = recovery?.source === "usage" ? recovery : undefined;
+  const weekOpen = usage && later(usage.observedAt) && usage.reset && usage.reset > now && usage.utilization < 1;
+  const answered = reading.answeredAt ?? usage?.observedAt;
+  const fiveOpen = answered && later(answered) && reading.five !== null && (reading.five || reading.session) &&
+    [reading.five, reading.session].every(m => !m || (Number.isFinite(m.reset) && m.reset > now &&
+      Number.isFinite(m.utilization) && m.utilization >= 0 && m.utilization < 1));
+  function clearUndated(key: string) {
+    if (!fields[key + "reset"] && fields[key + "status"] === "rejected") {
+      delete fields[key + "status"];
+      delete fields[key + "utilization"];
+    }
+  }
+  if (fiveOpen) clearUndated(prefix + "5h-");
+  if (weekOpen && fiveOpen && answered === usage.observedAt) clearUndated(prefix);
+  if (weekOpen) clearUndated(prefix + "7d-");
+}
+
 /** A past reset projects the next window, but its usage and rejection expire. */
-export function weeklyRank(c: Account, meter: unknown, now: number, limit = 0.95, retainRejection = true) {
+export function weeklyRank(c: Account, reading: RecoveryCheck | undefined, now: number, limit = 0.95, retainRejection = true) {
   const fields = Object.fromEntries(Object.entries(c.quota?.signals ?? {})
     .map(([k, v]) => [k.toLowerCase(), v.trim().toLowerCase()]));
   const week = prefix + "7d-";
   const hubReset = Number(fields[week + "reset"]) * 1000;
   const history = Object.keys(fields).some(k => k.startsWith(week)) ? undefined : c.last_weekly;
   const at = Date.parse(history?.observed_at ?? c.quota?.observed_at ?? "");
-  const fresh = at >= now - 300000 && at <= now + 60000;
-  const recovery = recoveryMeter(meter, now);
-  const useMeter = recovery && (!Number.isFinite(at) || recovery.observedAt > at ||
-    (!fields[week + "utilization"] && !history));
+  const fresh = at >= now - FRESH_MS && at <= now + 60000;
+  const recovery = recoveryMeter(reading?.meters?.weekly, now);
+  if (reading) reconcileRefusals(fields, Date.parse(c.quota?.observed_at ?? ""), now, reading, recovery);
   const headerReset = Number.isFinite(hubReset) && hubReset > 0 ? hubReset : history?.reset;
+  const missing = !fields[week + "utilization"] && !history;
+  const useMeter = recovery && (!Number.isFinite(at) || recovery.observedAt > at || (missing && !headerReset));
   const reset = useMeter ? recovery.reset : headerReset ?? recovery?.reset;
   const projected = reset && Number.isFinite(reset) && reset > 0
     ? reset + Math.max(0, Math.floor((now - reset) / WEEK) + 1) * WEEK : Infinity;
-  const used = useMeter ? recovery.utilization : history?.u ?? Number(fields[week + "utilization"]);
+  const used = recovery && (useMeter || (missing && recovery.reset === headerReset))
+    ? recovery.utilization : history?.u ?? Number(fields[week + "utilization"]);
   const status = history?.status ?? fields[week + "status"];
   const current = reset ? reset > now : fresh || !Number.isFinite(at);
   const rejected = !(headerReset && headerReset <= now) && status &&
     !["allowed", "allowed_warning", "unknown"].includes(status) &&
-    (fresh || !Number.isFinite(at) || (retainRejection && !useMeter && headerReset && status === "rejected"));
+    (fresh || !Number.isFinite(at) || (status === "rejected" && (!headerReset || (retainRejection && !useMeter))));
   // A Fable-only cooldown must not sideline Opus or Sonnet.
-  const credential = { ...c, cooldowns: c.cooldowns?.filter(cd => cd.scope !== "model") };
+  const credential = { ...c, quota: { signals: fields }, cooldowns: c.cooldowns?.filter(cd => cd.scope !== "model") };
   const facts = quotaFacts(credential, now, true, false); // Weekly evidence was reconciled above.
   // A past 429 can outlive its retry window. Only live retry evidence blocks.
   const blocked = c.quota_blocked || rejected ||
