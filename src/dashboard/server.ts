@@ -394,12 +394,12 @@ export function createHandler(o: {
         if (u.pathname === "/api/accounts") return json(await accounts(true));
         if (u.pathname === "/api/limits") {
           server?.timeout(r, 20);
-          const asked = u.searchParams.getAll("before");
+          const asked = u.searchParams.getAll("before"), again = r.headers.get("X-Tokenlayer-Refresh") === "1";
           if (asked.length) {
             const before = asked.length === 1 && /^\d{1,15}$/.test(asked[0]!) ? Number(asked[0]) : NaN;
-            return isBefore(before, Date.now()) ? json(await limits.earlier(before)) : json({ error: "Invalid before" }, 400);
+            return isBefore(before, Date.now()) ? json(await limits.earlier(before, again)) : json({ error: "Invalid before" }, 400);
           }
-          const response = json(await limits(r.headers.get("X-Tokenlayer-Refresh") === "1"));
+          const response = json(await limits(again));
           if (limits.working()) response.headers.set("X-Tokenlayer-Pending", "1");
           return response;
         }

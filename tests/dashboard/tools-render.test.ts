@@ -4702,12 +4702,13 @@ test.skipIf(!chrome)(`Claude keeps its own rough forecast when the shared estima
 function serveLimits(scene: SceneName = "usual") {
   const posted: string[] = [], state = { asked: 0, fail: false, gate: null as null | ReturnType<typeof Promise.withResolvers<void>>,
     reply: null as null | ((body: any) => Response | Promise<Response>), // gets the real answer and sends its own
-    earlier: [] as number[], away: false, slow: null as null | Promise<void> }; // the earlier days: asked up to, failing, held back
+    earlier: [] as number[], anew: [] as number[], away: false, slow: null as null | Promise<void> }; // the earlier days: asked up to, those a Refresh wants anew, failing, held back
   const server = serve(async (r) => {
     const { pathname, searchParams } = new URL(r.url), before = searchParams.get("before");
     if (r.method === "POST") posted.push(pathname);
     if (before) {
       state.earlier.push(Number(before));
+      if (r.headers.get("X-Tokenlayer-Refresh") === "1") state.anew.push(Number(before));
       await state.slow;
       if (state.away) return Response.json({ error: "Hub unavailable (render test)" }, { status: 503 });
     } else if (pathname === "/api/limits") {
@@ -5433,6 +5434,11 @@ const BACK = `JSON.stringify({ days: [...document.querySelectorAll(".limits .d[d
       words: [...c.querySelectorAll(".plot .data text")].map((t) => t.textContent), val: c.querySelector(".val")?.innerText ?? null }]; })) })`;
 const backView = (ok: (m: Back) => boolean) => until(shared, BACK, (m) => !!m.cards.claude && ok(m)) as Promise<Back>;
 const step = (id: "earlier" | "later" | "to-now") => shared.evaluate(`document.getElementById("${id}").click(); true`);
+/** Waits for what the page has asked the server, whatever it shows meanwhile. */
+const asksFor = async (ok: () => boolean) => {
+  for (const end = performance.now() + 5000; !ok() && performance.now() < end;) await Bun.sleep(5);
+  expect(ok()).toBe(true);
+};
 const readWith = (m: Back) => m.bands === 0 && m.shown !== "";
 const dayOf = (t: number) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jerusalem" }).format(t), WEEK_MS = 7 * 864e5;
 const open66 = async (s: ReturnType<typeof serveLimits>) => { await shared.goto(s.url); await limitsView((m) => m.claude.left.startsWith("66%")); return backView((m) => m.days.length > 9); };
@@ -5486,6 +5492,103 @@ limitsTest("the first time something is seen to come at once and nothing jumps; 
   expect([second.bands, second.cards.codex!.line]).toEqual([0, read.cards.codex!.line]);
   expect(s.state.earlier.length).toBe(asked);
   expect(asked).toBe(1);
+});
+
+for (const weeks of [0, 1]) limitsTest(`at Now the hand says what the card says, also when that is nothing, ${weeks ? "one week back" : "today"}`, async (s) => {
+  // Claude is withheld now; its last stored reading is 63%, some hours old.
+  s.state.reply = (body) => {
+    const l = body.cards[0].limits[0], last = body.at - 5 * 3600e3;
+    Object.assign(l, { left: null, read_at: null, burn: null, future: [], resets: [], empty_at: null, unused_at_reset: null, each: [], past: [{ kind: "read", pts: [[last - 80 * 3600e3, 90], [last, 63]] }] });
+    return Response.json(body);
+  };
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left === "No reading" && m.codex.left === "37% left");
+  if (weeks) { await step("earlier"); await backView(readWith); }
+  const box = JSON.parse(await shared.evaluate(`JSON.stringify((() => { const p = document.querySelector("#claude .plot").getBoundingClientRect(), n = document.querySelector("#claude .today").getBoundingClientRect(); return { x: n.x, y: p.y + 60 }; })())`));
+  await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 1, y: box.y });
+  const said = (await backView((v) => v.cards.claude!.val !== null)).cards;
+  expect([said.claude!.val, said.codex!.val]).toEqual(["No reading", "37%"]);
+  expect(await shared.evaluate(`document.querySelectorAll("#claude .meet").length`)).toBe(0); // and no point on a line that is not there
+  await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+  await backView((v) => v.cards.claude!.val === null);
+  // By keyboard the chart begins at Now: a screen reader hears the same.
+  await shared.evaluate(`document.querySelector("#claude .accts").focus(); true`);
+  for (let i = 0; i < 6 && !(await shared.evaluate(`document.activeElement.matches("#claude .plot")`)); i++) await keyPress(shared, "Tab", 9);
+  expect((await backView((v) => v.cards.claude!.val !== null)).cards.claude!.val).toBe("No reading");
+  expect(await shared.evaluate(`document.querySelector("#claude .plot").getAttribute("aria-valuetext")`)).toMatch(/: No reading$/);
+});
+
+limitsTest("other accounts of the same size: the kept days, the oldest day and an answer on its way all go", async (s) => {
+  let m = await open66(s);
+  for (let i = 0; i < 9 && m.earlier; i++) { const { shown } = m; await step("earlier"); m = await backView((v) => readWith(v) && v.shown !== shown); }
+  const asked = s.state.earlier.length, gate = Promise.withResolvers<void>();
+  // Another Codex account signs in. An answer that names nobody in between changes nothing.
+  s.state.reply = (body) => { body.cards[1].who = {}; return Response.json(body); };
+  await shared.evaluate(minuteLater);
+  await asksFor(() => s.state.asked > 1);
+  await Bun.sleep(100);
+  expect((await backView(() => true)).bands).toBe(0);
+  expect(s.state.earlier.length).toBe(asked);
+  s.state.reply = (body) => { body.cards[1].who.codex.handle = "e".repeat(32); return Response.json(body); };
+  s.state.slow = gate.promise;
+  await shared.evaluate(minuteLater);
+  const other = await backView((v) => v.bands === 4);
+  expect([other.earlier, other.cards.codex!.line]).toEqual([true, null]); // where its readings begin is not known yet
+  await asksFor(() => s.state.earlier.length === asked + 1);
+  // And another one while that is on its way: its answer is not waited for.
+  s.state.reply = (body) => { body.cards[1].who.codex.handle = "f".repeat(32); return Response.json(body); };
+  await shared.evaluate(minuteLater);
+  await asksFor(() => s.state.earlier.length === asked + 2);
+  expect(s.state.earlier.at(-1)).toBe(s.state.earlier.at(-2)!);
+  gate.resolve();
+  const read = await backView(readWith);
+  expect([read.days, read.earlier]).toEqual([m.days, false]);
+  expect(read.cards.claude!.line).toEqual(m.cards.claude!.line);
+});
+
+limitsTest("Refresh reads the shown earlier days again, and time does; what is drawn stays until the new answer is there", async (s) => {
+  await open66(s);
+  await step("earlier");
+  await backView(readWith);
+  await step("earlier");
+  const seen = await backView((m) => readWith(m) && !m.now), gate = Promise.withResolvers<void>();
+  expect([s.state.earlier.length, s.state.anew.length]).toEqual([2, 0]);
+  const [first, second] = s.state.earlier as [number, number];
+  s.state.slow = gate.promise;
+  await shared.evaluate(`document.getElementById("refresh-now").click(); true`);
+  await asksFor(() => s.state.anew.length === 1);
+  expect((await backView(() => true)).cards).toEqual(seen.cards);
+  gate.resolve();
+  await asksFor(() => s.state.anew.length === 2);
+  expect([...s.state.anew].sort()).toEqual([second, first].sort());
+  await until(shared, `document.getElementById("refresh-now").getAttribute("aria-busy")`, (busy) => busy === false);
+  // Ten minutes on, only the stretch with days a late row can still reach is asked for again. A failure leaves what is drawn.
+  const asked = s.state.earlier.length;
+  s.state.away = true;
+  await pageClock(9 * 60e3);
+  await pageMinute();
+  await Bun.sleep(100);
+  expect(s.state.earlier.length).toBe(asked);
+  await pageClock(60e3);
+  await pageMinute();
+  await asksFor(() => s.state.earlier.length > asked);
+  await Bun.sleep(100);
+  const after = await backView(() => true);
+  expect([after.bands, after.cards.codex!.line !== null, after.cards.codex!.words, [...new Set(s.state.earlier.slice(asked))]]).toEqual([0, true, [], [first]]);
+});
+
+limitsTest("steps past the oldest day, before it is known, end on the oldest week that has a reading", async (s) => {
+  const gate = Promise.withResolvers<void>();
+  await open66(s);
+  s.state.slow = gate.promise;
+  for (let i = 0; i < 8; i++) await step("earlier");
+  gate.resolve();
+  const m = await backView(readWith);
+  expect(m.days).toContain(dayOf(LIMITS_NOW - 32 * 864e5)); // Claude's first readings are 33 days old
+  expect([m.earlier, m.later, m.toNow]).toEqual([false, true, true]);
+  expect(m.cards.claude!.line).not.toBeNull();
+  await step("later"); // one press is one week, from what is shown
+  expect((await backView((v) => readWith(v) && v.shown !== m.shown)).days).toContain(dayOf(LIMITS_NOW - 25 * 864e5));
 });
 
 limitsTest("the minute's new answer does not throw him back to now", async (s) => {

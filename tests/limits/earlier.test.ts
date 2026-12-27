@@ -34,7 +34,7 @@ function dashboard(rows: Read[], accounts = ["one"], held: string[] = []) {
       return own.filter((r) => r.at >= from && r.at < until).map((r) => claude ? { credential: name(r), meter: "weekly", at: r.at, u: (100 - r.left) / 100, reset: r.reset, available: r.at }
         : { vendor: name(r), window: "7d", at: r.at, pct: 100 - r.left, reset: r.reset }) as T[];
     } } });
-  const get = (query = "") => handler(new Request("https://example.test/api/limits" + query, { headers: { "Tailscale-User-Login": "viewer" } }));
+  const get = (query = "", headers = {}) => handler(new Request("https://example.test/api/limits" + query, { headers: { "Tailscale-User-Login": "viewer", ...headers } }));
   const earlier = async (before: number) => { const r = await get("?before=" + before); expect(r.status).toBe(200); return await r.json() as any; };
   const card = (body: any, provider: string) => body.cards.find((c: any) => c.provider === provider).limits[0];
   /** The days asked for since the last call, by table; the first-reading questions as "first". */
@@ -64,7 +64,7 @@ test("the newest edge: a day can be asked for once the day after it is closed, t
   expect((await d.get(before)).status).toBe(200);
 });
 
-test("closed days are read once: the same days again ask nothing, a week further back only the days not read yet", async () => {
+test("closed days are kept: the same days again ask nothing, a week further back only the days not read yet", async () => {
   const d = dashboard(weeks("codex", TODAY - 60 * DAY, NOW, TODAY + 2 * DAY)), before = TODAY - 2 * DAY;
   await d.get();
   d.forget();
@@ -171,6 +171,47 @@ test("an account whose reading is withheld now keeps its stored line in the week
     expect(pair.card(await pair.earlier(before), "claude")).toEqual(line);
     expect(at(alone.card(await alone.earlier(before), "claude"), before - DAY)).toBeGreaterThan(0);
   }
+});
+
+test("a vendor that was not read after its reset has no line there; an empty Claude account keeps its refill", async () => {
+  const before = TODAY - 9 * DAY, from = before - 9 * DAY, reset = from - 2 * DAY;
+  for (const left of [0, 40]) {
+    const last = (id: string): Read[] => [{ id, at: reset - 2 * DAY, left: 60, reset }, { id, at: reset - DAY, left, reset }];
+    const d = dashboard([...last("codex"), ...last("one")]), body = await d.earlier(before);
+    expect([left, d.card(body, "codex")]).toEqual([left, { id: "weekly", past: [], past_resets: [] }]);
+    expect(at(d.card(body, "claude"), before - DAY)).toBe(left ? null : 100); // as before: only an empty account is known to be full again
+    // Where its last reading lies: up to it, and an empty meter up to its reset, but never a level after the reset.
+    const line = d.card(await d.earlier(before - 7 * DAY), "codex"), pts = line.past.flatMap((s: any) => s.pts);
+    expect(pts.at(-1)).toEqual(left ? [reset - DAY, 40] : [reset, 0]);
+    expect(line.past_resets).toEqual([]);
+  }
+  // Read again later: the reset is a fact, and the days between are not known, as before.
+  const again = dashboard([{ id: "codex", at: reset - DAY, left: 40, reset }, { id: "codex", at: reset + 3 * DAY, left: 80, reset: reset + WEEK }]);
+  const line = again.card(await again.earlier(before), "codex");
+  expect(line.past[0].kind).toBe("unknown");
+  expect(at(line, reset + 3 * DAY)).toBe(80);
+});
+
+test("a row that comes late is there after ten minutes, one for an older day after a day; a forced read has it at once", async () => {
+  const rows = weeks("codex", TODAY - 40 * DAY, NOW, TODAY + 2 * DAY), d = dashboard(rows), before = TODAY - 2 * DAY;
+  const has = async (t: number, left: number) => d.card(await d.earlier(before), "codex").past.some((s: any) => s.pts.some((p: number[]) => p[0] === t && p[1] === left));
+  const late = (day: number, left: number) => { const t = TODAY - day * DAY + 5 * H + 60_000; rows.push({ id: "codex", at: t, left, reset: rows.find((r) => r.at > t)!.reset }); return t; };
+  await d.earlier(before);
+  const near = late(3, 1), far = late(9, 5);
+  setSystemTime(NOW + 10 * 60_000 - 1);
+  expect([await has(near, 1), await has(far, 5)]).toEqual([false, false]);
+  setSystemTime(NOW + 10 * 60_000);
+  d.forget();
+  expect([await has(near, 1), await has(far, 5)]).toEqual([true, false]);
+  expect(d.days("vendor_usage")).toEqual([[-3, -1]]); // only the days that a row can still come for
+  const other = late(8, 3);
+  const forced = await (await d.get("?before=" + before, { "X-Tokenlayer-Refresh": "1" })).json() as any;
+  for (const [t, left] of [[far, 5], [other, 3]]) expect(d.card(forced, "codex").past.flatMap((s: any) => s.pts)).toContainEqual([t, left]);
+  // A day later the older days are read again too: a late row comes, and one the store has let go of is gone.
+  const last = late(10, 7);
+  rows.splice(rows.findIndex((r) => r.at === other), 1);
+  setSystemTime(NOW + DAY + 10 * 60_000);
+  expect([await has(last, 7), await has(other, 3)]).toEqual([true, false]);
 });
 
 test("the week the clocks change is as long as any other: its stretches meet without a gap or an overlap", async () => {

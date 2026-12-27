@@ -20,18 +20,24 @@ const SEED = 7 * DAY;
 /** A reading made just before midnight is stored only after it. */
 const LATE = 10 * 60_000;
 const KEEP_DAYS = 120;
+/** How long a day that was read is good for. A sleeping Mac ships its sessions when it wakes, mostly the next morning, at
+ * the latest after a weekend: for three days after its end a day is read again after ten minutes, the time a reading may
+ * be late anyway. After that nothing is on its way; once a day is enough to let go of the vendors' rows, which expire. */
+const SETTLED = 3 * DAY, GOOD = { fresh: LATE, settled: DAY };
+const due = (day: number, read: number, now: number) => now - read >= (now - (day + DAY) < SETTLED ? GOOD.fresh : GOOD.settled);
 
 /** Whether an earlier answer can end here: a day's start, with the day after it closed too (a line is read across its end). */
 export const isBefore = (t: number, now: number) => Number.isSafeInteger(t) && t >= 0 && t % DAY === 0 && t + DAY + LATE <= now;
 
 type Rows = { claude: ClaudeRow[]; vendors: VendorRow[]; sessions: Level[] };
-/** The raw readings of closed days, each day read once and kept. Questions wait for each other, so none reads a day twice. */
+/** The raw readings of closed days, each kept for a while (see `due`). Questions wait for each other, so none reads a day
+ * the one before it has just read. `again` reads every day asked for, however new what is kept. */
 function closedDays(store: Store) {
-  const kept = new Map<number, Rows>();
+  const kept = new Map<number, Rows & { read: number }>();
   let turn: Promise<unknown> = Promise.resolve();
-  async function read(from: number, until: number, now: number, signal: AbortSignal) {
+  async function read(from: number, until: number, now: number, signal: AbortSignal, again = false) {
     const missing: number[] = [];
-    for (let day = from; day < until; day += DAY) if (!kept.has(day)) missing.push(day);
+    for (let day = from; day < until; day += DAY) if (again || !kept.has(day) || due(day, kept.get(day)!.read, now)) missing.push(day);
     for (let i = 0; i < missing.length;) {
       const start = missing[i]!;
       let end = start;
@@ -41,7 +47,7 @@ function closedDays(store: Store) {
         ask<VendorRow>(vendorLiveSQL(start, end)), ask<Level>(sessionsSQL(start, end))]);
       for (let day = start; day < end; day += DAY) {
         const of = <T extends { at: unknown }>(rows: T[]) => rows.filter(r => Number(r.at) >= day && Number(r.at) < day + DAY);
-        kept.set(day, { claude: of(claude), vendors: of(vendors), sessions: of(sessions) });
+        kept.set(day, { claude: of(claude), vendors: of(vendors), sessions: of(sessions), read: now });
       }
     }
     const all: Rows = { claude: [], vendors: [], sessions: [] };

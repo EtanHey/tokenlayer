@@ -268,8 +268,9 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
   }
   const past = earlierReadings(store);
   /** The nine days up to `before` (a closed UTC day's start, see `isBefore`): what was read, with every reset, and no
-   * forecast. The accounts and meters are those of the cards now; one without readings then has an empty line. */
-  async function earlier(before: number) {
+   * forecast. The accounts and meters are those of the cards now; one without readings then has an empty line.
+   * `again`: what is kept of those days is read again. */
+  async function earlier(before: number, again = false) {
     const now = Date.now(), signal = AbortSignal.timeout(15_000);
     if (!last) await read();
     if (!counted) throw Error("Accounts unavailable");
@@ -277,9 +278,10 @@ export function limitsAnswer(store: Store, source: Source, warm = false) {
     const first = await past.first(now, signal), from = before - SPAN;
     const known = [...accounts.map(a => a.account), ...keys].flatMap(id => first.get(id) ?? []);
     const oldest = known.length ? Math.min(...known) : null, days = reach(before, oldest);
-    const rows = days ? await past.days(...days, now, signal) : { claude: [], vendors: [], sessions: [] };
+    const rows = days ? await past.days(...days, now, signal, again) : { claude: [], vendors: [], sessions: [] };
     const savedBy = savedResets(source);
-    const one = (id: string, account: string, samples: Sample[]) => ({ id, ...stretch([{ account, rows: samples }], from, before) });
+    // A vendor's meter is one we only look at: after a passed reset its level is not known until the next reading.
+    const one = (id: string, account: string, samples: Sample[]) => ({ id, ...stretch([{ account, rows: samples, refills: false }], from, before) });
     const meter = (key: string) => vendorSamples(rows.vendors, key, windowOf(recent, key));
     return { before, from, oldest, cards: [
       { provider: "claude", limits: ["weekly", "fable"].map(id => ({ id, ...stretch(accounts.map(({ account, name }) => ({ account,

@@ -5,7 +5,7 @@
 // an open accounts panel and the focus stay where they are.
 (function tokenlayerLimits(root) {
   "use strict";
-  const H = 36e5, DAY = 24 * H, WEEK = 7 * DAY;
+  const H = 36e5, DAY = 24 * H, WEEK = 7 * DAY, BEFORE = 4 * DAY; // the last: how much of the past today's view shows
   // The cards in their fixed order, as [provider, name, mark, its limits]: also what stands there before the first answer.
   const CARDS = [["claude", "Claude", "claude", [["weekly", "All models"], ["fable", "Fable"]]], ["codex", "Codex", "codex", [["weekly", "Codex"]]],
     ["antigravity", "Antigravity", "antigravity", [["gemini", "Gemini"], ["other", "Claude and GPT"]]], ["grok", "Grok Build", "cursor", [["weekly", "Grok Build"]]]];
@@ -158,13 +158,22 @@
       })) };
     } catch { return null; }
   }
+  /** How long an earlier stretch on the page is good for: as the server's days (src/limits/earlier.ts), which change with late rows. */
+  const goodFor = (s, now) => now - s.before < 3 * DAY ? H / 6 : DAY;
+  /** Whose limits an answer tells of, by provider: `size` is what its lines are drawn on, `who` its accounts. */
+  const poolsOf = (a) => Object.fromEntries(a.cards.map((c) => [c.provider, { size: [c.accounts, ...c.limits.map((l) => l.capacity)].join(),
+    who: Object.entries(c.who).map(([id, w]) => `${id} ${w.handle || ""}`).sort().join() }]));
+  /** Whether both are the same accounts. An answer that names nobody says nothing against it. */
+  const samePools = (a, b) => Object.keys(b).every((p) => !a[p] || a[p].size === b[p].size && (!a[p].who || !b[p].who || a[p].who === b[p].who));
+  /** The furthest step back that has a day with a reading in it. */
+  const furthest = (now, oldest) => Math.max(0, Math.ceil((now - BEFORE - oldest) / WEEK));
   /** The two weeks on the ruler, `weeks` weeks before today's, and the midnights in them. */
   function windowAt(now, weeks) {
-    const from = now - 4 * DAY - weeks * WEEK, to = from + 14 * DAY, days = [];
+    const from = now - BEFORE - weeks * WEEK, to = from + 14 * DAY, days = [];
     for (let t = Math.floor(from / H) * H; t < to; t += H) if (hm(t) === "00:00") days.push(t);
     return { from, to, days };
   }
-  root.TLLimits = { valueAt, moments, stops, noteOf, nameOf, nextReset, resetWords, blank, usable, usableEarlier, cut, strip, askUpTo, pastOnly, windowAt, about, when, clock, pct };
+  root.TLLimits = { valueAt, moments, stops, noteOf, nameOf, nextReset, resetWords, blank, usable, usableEarlier, cut, strip, askUpTo, pastOnly, goodFor, poolsOf, samePools, furthest, windowAt, about, when, clock, pct };
   if (typeof document === "undefined" || !document.body || document.body.dataset.page !== "usage") return;
 
   // ---------- the page ----------
@@ -428,7 +437,7 @@
     ds.map((d) => Math.abs(parseFloat(d.style.left) - mid) < half + d.offsetWidth / 2 + 2).forEach((on, i) => ds[i].classList.toggle("under", on));
     for (const el of cards()) {
       const c = cardOf(el), l = shownOf(c), plot = el.querySelector(".plot"), g = geo(plot), more = [];
-      const v = valueAt(l, t !== now ? t : l.future.length ? since(l) : (weeks && lastRead(l) || [t])[0]); // at Now: the number the card says
+      const v = t !== now ? valueAt(l, t) : typeof l.left === "number" ? { v: l.left, kind: "read" } : null; // at Now: what the card says, also when that is nothing
       for (const r of allResets(l).filter((q) => q.t === t)) {
         const verb = r.used_saved ? "saved reset used" : t > now ? "resets" : "reset", words = r.account && l.each.length > 1 ? `${nameOf(c, r.account)} ${verb}` : verb[0].toUpperCase() + verb.slice(1);
         more.push(`${words}, +${pct(r.gain)}`);
@@ -542,13 +551,20 @@
   });
 
   // ---------- draw and ask ----------
-  let pool = "";
+  let pools = {}, onWay = null; // whose days `held` has; the question for earlier days that is on its way
+  const again = new Set(); // the earlier stretches a Refresh wants anew, by where they end
   function show(a) {
     answer = a;
-    // Another number of accounts is another pool: the days read for the old one are read again.
-    const size = a.cards.map((c) => c.limits.map((l) => l.capacity)).join();
-    if (size !== pool) held = [];
-    pool = size;
+    // Other accounts are other pools: all that was read for the old ones goes, also what is still on its way.
+    const next = poolsOf(a);
+    if (!samePools(pools, next)) {
+      held = [];
+      oldest = -Infinity;
+      failed = false;
+      again.clear();
+      if (onWay) onWay.abort();
+    }
+    for (const p of Object.keys(next)) pools[p] = { size: next[p].size, who: next[p].who || (pools[p] ? pools[p].who : "") };
     if (!cards().length) $("cards").replaceChildren(...a.cards.map(build)); // always the same four: they stay, and are filled anew
     tell();
     void readEarlier();
@@ -557,12 +573,15 @@
   function tell() {
     const wasNow = hand && hand.t === now;
     now = Math.max(answer.at, Date.now());
+    const last = furthest(now, oldest), focused = document.activeElement === $("to-now");
+    if (weeks > last) weeks = last; // stepped on before it was known where the readings begin
     ({ from, to, days } = windowAt(now, weeks));
     end = weeks ? Math.min(to, now) : to;
     ({ got, open } = strip(held, answer.at - 4 * DAY, weeks ? from : Infinity));
     if (open !== null && open <= oldest) open = null; // nothing was ever read before it
     drawn = new Map();
     $("to-now").hidden = !weeks;
+    if (focused && !weeks) $("earlier").focus({ preventScroll: true }); // its own button has gone
     $("later").setAttribute("aria-disabled", String(!weeks));
     $("earlier").setAttribute("aria-disabled", String(from <= oldest));
     if (weeks || $("shown").textContent) put($("shown"), weeks ? daysSaid() : "Now");
@@ -617,33 +636,43 @@
     stamp(failed || answer.blank || Date.now() - answer.at > LATE);
   }
   let fetching = false;
-  /** Reads what the shown days still miss, one stretch after the other. One that failed is asked for again with the next
-   * minute, step or Refresh. What was read stays, so the same days are there at once the next time. */
+  /** The next stretch to ask for, by where it ends: what the shown days still miss, else one of them that is wanted anew or too old. */
+  function nextEarlier() {
+    if (open !== null) return askUpTo(open);
+    const old = got.find(({ s }) => again.has(s.before) || Date.now() - s.read >= goodFor(s, Date.now()));
+    return old ? old.s.before : null;
+  }
+  /** Reads what `nextEarlier` names, one stretch after the other. One that failed is asked for again with the next minute,
+   * step or Refresh. What was read stays drawn until its new answer is there, so the same days are there at once the next time. */
   async function readEarlier() {
     if (fetching || document.hidden) return;
     fetching = true;
-    while (open !== null) {
-      const before = askUpTo(open), size = pool;
+    for (let before = nextEarlier(); before !== null; before = nextEarlier()) {
+      const mine = onWay = new AbortController(), missing = open !== null, forced = again.delete(before);
       let s = null;
       try {
-        const r = await fetch("/api/limits?before=" + before, { cache: "no-store", signal: AbortSignal.timeout(20e3) });
+        const r = await fetch("/api/limits?before=" + before, { cache: "no-store", signal: AbortSignal.any([mine.signal, AbortSignal.timeout(20e3)]),
+          headers: forced ? { "X-Tokenlayer-Refresh": "1" } : {} });
         if (r.ok) s = usableEarlier(await r.json(), before);
       } catch { /* said below */ }
-      if (size !== pool) continue;
-      failed = !s;
-      if (s) { held.push(s); oldest = s.oldest ?? Infinity; }
+      if (mine.signal.aborted) continue; // it was for other accounts
+      if (s) {
+        held = [...held.filter((x) => x.before !== before), { ...s, read: Date.now() }];
+        oldest = s.oldest ?? Infinity;
+      } else if (forced) again.add(before);
+      failed = !s && missing;
       tell();
-      if (failed) break;
+      if (!s) break;
     }
+    onWay = null;
     fetching = false;
   }
   /** Shows the days `n` weeks before today's, on all cards at once. They come from the side they lie on; by keyboard they are just there. */
   function go(n, e) {
-    const side = n > weeks ? -16 : 16, focused = document.activeElement === $("to-now");
+    const side = n > weeks ? -16 : 16;
     weeks = n;
     failed = false;
     tell();
-    if (focused && !weeks) $("earlier").focus({ preventScroll: true }); // its own button has gone
     if (e.detail && !calm()) for (const x of [$("days"), ...document.querySelectorAll(".plot .data")])
       x.animate([{ opacity: 0.25, transform: `translateX(${side}px)` }, { opacity: 1, transform: "none" }], { duration: 180, easing: "cubic-bezier(0.23, 1, 0.32, 1)" });
     void readEarlier();
@@ -658,6 +687,7 @@
   async function refresh() {
     if (refreshing) return;
     busy(refreshing = true);
+    for (const { s } of got) again.add(s.before);
     void readEarlier();
     const agy = post("/api/refresh", { provider: "antigravity" }, AbortSignal.timeout(75e3)).then((r) => r.ok, () => false);
     await ask(true);

@@ -5,6 +5,8 @@ export type Sample = { at: number; left: number; reset: number | null };
 export type Series = { account: string; rows: Sample[]; cool?: number; saved?: number[];
   /** When this account was first read at all, where that is known. Before it, it is no part of the pool. */
   first?: number;
+  /** False: nobody knows what was used after a passed deadline, so the line ends there instead of standing at 100. */
+  refills?: false;
   /** Undefined falls back to history. Null means history cannot stand for now. */
   selected?: Sample | null;
   all?: Pick<Series, "rows" | "saved" | "selected">; closed?: Span[] };
@@ -58,7 +60,7 @@ export function codex(vendor: Sample[], sessions: Sample[]) {
   return result;
 }
 
-function timeline({ rows, saved = [], selected }: Pick<Series, "rows" | "saved" | "selected">, now: number) {
+function timeline({ rows, saved = [], selected, refills }: Pick<Series, "rows" | "saved" | "selected" | "refills">, now: number) {
   const events: (Sample & { step?: boolean; saved?: boolean; gap?: Segment["kind"] })[] = [];
   let previous: Sample | undefined;
   const unused = new Set(saved);
@@ -87,6 +89,11 @@ function timeline({ rows, saved = [], selected }: Pick<Series, "rows" | "saved" 
     previous = row;
   }
   if (selected === null) return events;
+  if (refills === false && previous?.reset && previous.reset <= now) {
+    // An empty meter stays empty up to its reset; that much is known.
+    if (previous.left === 0) events.push({ ...previous, at: previous.reset, gap: "same" });
+    return events;
+  }
   if (previous?.reset && previous.reset <= now) {
     const reset = nextWeek(previous.reset, now);
     events.push({ at: previous.reset, reset, left: 100, step: true,
