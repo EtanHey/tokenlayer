@@ -77,7 +77,7 @@ function line(store: Store, what: Parameters<typeof readView>[1]) {
     failed: () => failed,
     /** A read that begins now or later: `again` does not take the one under way, which may have begun before what is asked for. */
     read(again: boolean): Promise<SpendPage> {
-      if (!running) return start();
+      if (!running) return next ?? start(); // one that is queued is about to begin: a second beside it would race it
       if (!again) return running;
       return next ??= running.then(() => {}, () => {}).then(() => { next = undefined; return start(); });
     },
@@ -92,9 +92,10 @@ export function spendAnswer(store: Store) {
     if (kept && !again && !from.failed() && good(kept)) return { answer: kept.answer, old: false };
     try {
       let answer = await from.read(again);
-      // It began before midnight and is of yesterday by now: once more. (A read of now is good by its age alone.)
-      if (!good({ answer, read: Date.now() })) answer = await from.read(false);
-      return { answer, old: false };
+      const late = () => !good({ answer, read: Date.now() }); // a read of now is good by its age: only its day can be wrong
+      // It began before midnight and is of yesterday by now: once more. Still of yesterday, the store's clock is behind this one.
+      if (late()) answer = await from.read(false);
+      return { answer, old: late() };
     } catch (error) {
       const last = from.kept();
       if (last) return { answer: last.answer, old: true };

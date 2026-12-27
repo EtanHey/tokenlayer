@@ -56,7 +56,7 @@
     return out;
   }
   /** Every way to split one number adds up to that number, or the answer is a broken one. */
-  const whole = (x, ...ways) => { for (const way of ways) if (Math.abs(sum(Object.values(way), Number) - x.tokens) > 1) bad(); return x; };
+  const whole = (x, ...ways) => { for (const way of ways) if (sum(Object.values(way), Number) !== x.tokens) bad(); return x; };
   // Model ids are any words at all, "__proto__" too: no prototype.
   const ids = (o) => { const out = Object.create(null); for (const [k, n] of Object.entries(o)) out[k] = count(n); return out; };
   /** A copy of the answer with only what this page draws; null when any of it is missing or not a value it can have, so a

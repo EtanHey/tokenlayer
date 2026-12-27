@@ -5019,6 +5019,7 @@ function serveSpend(scene: SpendScene = "usual") {
   type Gate = ReturnType<typeof Promise.withResolvers<void>>;
   const state = { paths: [] as string[], asked: [] as string[], anew: 0, fail: false, old: false, gates: new Map<string, Gate>(), login: "fixture" };
   let at = SPEND_NOW;
+  setSystemTime(new Date(at)); // the server's clock and the store's are one: a store that is behind has its numbers marked as old
   const server = serve(async (r) => {
     const { pathname, search } = new URL(r.url), mine = pathname === "/api/spend-page";
     state.paths.push(pathname);
@@ -5040,7 +5041,7 @@ function serveSpend(scene: SpendScene = "usual") {
   const make = (name: SpendScene) => spendDashboard({ scene: name, origin: server.url.origin, now: () => at });
   let dashboard = make(scene);
   const release = () => { for (const g of state.gates.values()) g.resolve(); state.gates.clear(); };
-  return { url: server.url.origin + "/spend", state, stop: () => { release(); server.stop(true); }, swap: (name: SpendScene, later = 0) => { at += later; dashboard = make(name); },
+  return { url: server.url.origin + "/spend", state, stop: () => { release(); server.stop(true); setSystemTime(); }, swap: (name: SpendScene, later = 0) => { at += later; setSystemTime(new Date(at)); dashboard = make(name); },
     hold: (search: string) => { state.gates.set(search, Promise.withResolvers<void>()); }, release };
 }
 type SpendView = { title: string; big: string; none: boolean; cost: string; note: string; doubt: string; key: string[]; labels: string[]; bars: number; faint: number; split: number; soft: string | null; wait: number; still: number; unread: number; rows: string[][]; empty: string | null; blank: number; more: string | null;

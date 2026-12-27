@@ -150,8 +150,8 @@ test("a Refresh that failed is remembered: the settled week stays marked as old 
 });
 
 test("a range that ends today ends its life at midnight in Israel", async () => {
-  let gate: ReturnType<typeof Promise.withResolvers<void>> | null = null, down = false;
-  const before = () => { if (down) throw Error("Store unavailable (test)"); return gate?.promise; }, tomorrow = addDays(TODAY, 1), late = israelDayStartUtcMs(tomorrow) - 5000; // from Saturday to Sunday: one week
+  let down = false;
+  const before = () => { if (down) throw Error("Store unavailable (test)"); }, tomorrow = addDays(TODAY, 1), late = israelDayStartUtcMs(tomorrow) - 5000; // from Saturday to Sunday: one week
   for (const q of ["?span=week", "?span=30d", "?span=90d", "?span=all"]) {
     const d = dashboard({ before }, late);
     expect([q, (await d.get(q)).a.to]).toEqual([q, TODAY]);
@@ -161,14 +161,38 @@ test("a range that ends today ends its life at midnight in Israel", async () => 
     down = false;
     expect([q, await d.get(q)]).toMatchObject([q, { old: false, a: { to: tomorrow } }]);
   }
-  // A read that began before midnight and is shared after it.
-  const d = dashboard({ before }, late);
-  gate = Promise.withResolvers<void>();
-  const first = d.get("?span=30d");
-  await Bun.sleep(1);
-  gate.resolve(); gate = null;
-  d.later(10_000);
-  expect([(await first).a.to, (await d.get("?span=30d")).a.to]).toEqual([tomorrow, tomorrow]);
+});
+
+for (const refresh of [false, true])
+  test(`a read over midnight is done again, one read at a time${refresh ? ", also with a Refresh waiting behind it" : ""}`, async () => {
+    // The store has said that today is Saturday; the first read then waits for its days until it is Sunday.
+    const held = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>(), tomorrow = addDays(TODAY, 1);
+    let first = true, open = 0, most = 0;
+    const d = dashboard({ before: async (sql) => {
+      if (!sql.includes("HAVING")) return;
+      most = Math.max(most, ++open);
+      if (first) { first = false; reached.resolve(); await held.promise; } else await Bun.sleep(1);
+      open--;
+    } }, israelDayStartUtcMs(tomorrow) - 5000), reads = () => d.state.asked.filter((sql) => sql.includes("AS first_day")).length;
+    const asked = [d.get("?span=30d")];
+    await reached.promise;
+    if (refresh) asked.push(d.get("?span=30d", again));
+    await Bun.sleep(1);
+    expect(reads()).toBe(1);
+    d.later(10_000);
+    held.resolve();
+    const got = await Promise.all(asked);
+    expect(got.map((x) => [x.old, x.a.to])).toEqual(got.map(() => [false, tomorrow]));
+    expect([reads(), most]).toEqual([2, 1]);
+    expect([await d.get("?span=30d"), reads()]).toEqual([got.at(-1)!, 2]); // the newest is the one kept
+  });
+
+test("a store whose clock is still before midnight: its answer is marked as old, after two reads and no third", async () => {
+  const tomorrow = addDays(TODAY, 1), d = dashboard({ now: () => Date.now() - 20_000 }, israelDayStartUtcMs(tomorrow) + 5000);
+  expect(await d.get("?span=30d")).toMatchObject({ status: 200, old: true, a: { to: TODAY } });
+  expect(d.state.asked.filter((sql) => sql.includes("AS first_day"))).toHaveLength(2);
+  d.later(20_000);
+  expect(await d.get("?span=30d")).toMatchObject({ old: false, a: { to: tomorrow } });
 });
 
 test("one failing range holds back no other", async () => {
@@ -227,7 +251,9 @@ test("the page takes a whole answer and its own copy of it, and no part of a bro
     ["less than none", (x) => { x.rows[0].tokens = -1; }], ["no bars", (x) => { x.periods = []; }], ["bars out of order", (x) => x.periods.reverse()], ["no models", (x) => delete x.models],
     ["a price page that is no web page", (x) => { x.prices[0].url = "javascript:alert(1)"; }], ["a Mac it does not know", (x) => { x.late = [{ mac: "x", heard: null }]; }], ["a project without a name", (x) => { x.rows[0].project = null; }],
     ["a bar without its agents", (x) => { x.periods[0].agents = {}; }], ["a bar with too few places", (x) => { x.periods[0].locations.terminal -= 1000; }], ["a bar with a model too many", (x) => { x.periods[0].models.more = 5; }],
-    ["a project without its parts", (x) => { x.rows[0].families = {}; }]];
+    ["a project without its parts", (x) => { x.rows[0].families = {}; }],
+    ["one token of two", (x) => { Object.assign(x.periods[0], { tokens: 2, agents: { claude: 1 }, locations: { t3: 2 }, models: { a: 2 } }); }],
+    ["one token of no agent", (x) => { Object.assign(x.periods[0], { tokens: 1, agents: {}, locations: { t3: 1 }, models: { a: 1 } }); }]];
   for (const [what, brk] of broken) { const x = plain(a); brk(x); expect([what, TL.usable(x)]).toEqual([what, null]); }
   for (const x of [null, 1, "", [], { error: "Spend source unavailable" }]) expect(TL.usable(x)).toBeNull();
   // Parts it has no name for are unknown ones, never a class of the answer's choosing.
