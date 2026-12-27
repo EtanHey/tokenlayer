@@ -153,6 +153,13 @@ test("T3 Antigravity counts as Antigravity in T3, keeps its model unknown, and l
   expect(spend.unpriced).toEqual([{ model: "(no model recorded)", tokens: 1007 }]);
 });
 
+test("gpt-6.3-astra uses Standard short-context rates and 30-minute writes", () => {
+  const price = priceFor("gpt-6.3-astra");
+  expect(price).toMatchObject({ input: 8, cacheRead: 0.4, cacheWrite: 10, output: 40 });
+  // $8 input + $0.80 cached + $5 writes + $4 output.
+  expect(costOf({ input: 1e6, cacheRead: 2e6, cacheWrite: 500_000, output: 100_000 }, price!)).toBe(17.8);
+});
+
 test("cost per token type at list price; reasoning is inside output and never priced twice", () => {
   const opus = priceFor("claude-opus-5-5")!;
   const M = 1e6;
