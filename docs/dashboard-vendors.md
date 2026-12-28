@@ -128,13 +128,6 @@ local observations their own `-m1` series. The existing M4 series retain their
 names. When the M4 snapshot is stale, a current local reading can use its own
 history even when the streams cannot be joined.
 
-The card then says which Mac took the reading, under its title: "Read on the M1
-while the M4 is not reporting." for a matched account, or "Read on the M1. Its
-account is not matched to the M4's, so the chart shows the M1's own readings."
-for an `-m1` series. A collapsed card adds "read on the M1" to its summary. A
-same-account M1 reading beside a fresh M4 one is the same meter and gets no
-label, so the card does not switch wording each minute.
-
 The M4 keeps undelivered sanitized snapshots for up to 30 days. Each successful
 transfer delivers the newest snapshot and up to 120 queued samples into the M1's
 private inbox. The dashboard removes delivered batches after ClickHouse
@@ -157,17 +150,8 @@ unavailable` and collection retries on the next minute.
 observation per hour. A history read failure produces
 `history: {error: "Vendor history unavailable"}` alongside the latest reading.
 
-The page uses the recorded line for that vendor's current window type and
-expands the existing compact card at two distinct hourly buckets. For a fresh
-reading it averages positive observed deltas over the selected pace window
-(and separately 24 hours), with at least 15 minutes of usable coverage. Gaps over
-two hours and intervals straddling a reset are excluded. A drop greater than
-0.5 percentage points marks an observed reset/drop; smaller drops and rebounds
-to the prior high count as zero burn. Without a reset timestamp, the exact time
-of an observed reset is unknown.
-The existing projection and run-out display use that pace. Stale or failed history
-keeps pace/projection unknown. Pace and forecasts use the series that supplied
-the displayed reading.
+The Usage limits page draws its lines from these stored readings
+([what it draws](dashboard-data.md#usage-limits-get-apilimits)).
 
 ### M4-only reads
 
@@ -278,6 +262,6 @@ explicit reveal; it does not migrate those separate Routing contracts.
 
 ## Dashboard windows after reset
 
-Codex and Grok Build allowance tiles show **100% left, inferred** after their reported reset passes, even when the last measurement is stale. Each fixed duration (`5h`, `7d`, `14d`, or a minute duration) rolls forward by whole windows to the first future reset. A monthly/session name alone does not define a duration: the tile still shows inferred full capacity and says that the next reset is unknown. Grok Build's allowance disclosure uses that same inferred value and next reset. Stale measured siblings whose resets have not passed still say Not current.
+In the older cards (`overview.js`), which no page shows any more, Codex and Grok Build allowance tiles show **100% left, inferred** after their reported reset passes, even when the last measurement is stale. Each fixed duration (`5h`, `7d`, `14d`, or a minute duration) rolls forward by whole windows to the first future reset. A monthly/session name alone does not define a duration: the tile still shows inferred full capacity and says that the next reset is unknown. Grok Build's allowance disclosure uses that same inferred value and next reset. Stale measured siblings whose resets have not passed still say Not current.
 
 This inference is a dashboard presentation rule. Collection/binding and the menu-bar vendor API retain their current-reading contract; the latter still returns null for expired windows. Claude's dashboard and writer use the shared weekly inference rule.
