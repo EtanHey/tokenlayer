@@ -1,6 +1,7 @@
 import type { Observation } from "../fable/core";
 import { currentReadings } from "../fable/current-readings";
 import type { ResetState } from "../fable/reset";
+import { sameWeek } from "../steer/weekly-order";
 import { claudeReading } from "../usage/claude-meter";
 import type { readVendorSnapshot } from "../dashboard/vendors";
 import { claudeLiveSQL, vendorLiveSQL, toMs, type ClaudeRow, type VendorRow } from "../forecast/history";
@@ -9,7 +10,7 @@ import { authBlocked } from "../lib/credential-serving";
 import { labelHash } from "../lib/hash";
 import { usual, WEEKS } from "./average";
 import { claudeSamples, closedUntil, earlierReadings, reach, SEED, sessionsSQL, SPAN, stretch, type Level, type Rows } from "./earlier";
-import { alone, codex, forecast, limit, type Sample, type Series } from "./history";
+import { alone, codex, forecast, limit, validReading, type Sample, type Series } from "./history";
 import { H, WEEK, type Span, type Usual } from "./project";
 
 type Store = Pick<ClickHouse, "queryJSON">;
@@ -126,7 +127,7 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
       // Stored history can fill a missing reading, never one withheld by the controller.
       const all = id === "fable" ? weekly.get(account) : undefined;
       // An unreadable week gates Fable only when the account is held or refused.
-      const selected = all?.selected === null && own.withheld.weekly === "blocked" ? null
+      let selected = all?.selected === null && own.withheld.weekly === "blocked" ? null
         : current.basis ? { at: current.observedAt!, left: 100 - current.utilization! * 100, reset: current.reset }
         : own.withheld[id] || q.status === "rejected" ? null : undefined;
       // Record measurements at their original time, before any inferred refill.
@@ -135,6 +136,10 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
         samples.push(current.source !== "header" && meter
           ? { at: meter.observedAt, left: 100 - meter.utilization * 100, reset: meter.reset }
           : { at: current.observedAt!, left: 100 - q.utilization! * 100, reset: toMs(q.reset) });
+      if (selected === undefined && id === "weekly" && current.reset && current.observedAt) {
+        const last = samples.filter(s => s.at <= now && validReading(s)).sort((a,b) => a.at - b.at).at(-1);
+        if (last && last.at <= current.observedAt && !sameWeek(last.reset, current.reset)) selected = null;
+      }
       const cool = Math.max(0, ...(c.cooldowns ?? []).filter(x => x.scope === "credential").map(x =>
         Math.max(Date.parse(x.retry_at ?? "") || 0, now + (x.remaining_seconds ?? 0) * 1000)));
       const saved = savedBy(nameOf(c), id);

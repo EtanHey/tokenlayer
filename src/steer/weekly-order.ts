@@ -12,7 +12,9 @@ type Account = Credential & {
 };
 
 const HEADER_FRESH_MS = 300_000;
-const WEEKLY_RESET_TOLERANCE_MS = 60_000;
+export function sameWeek(a: number | null | undefined, b: number | null | undefined) {
+  return a != null && b != null && Math.abs(a - b) <= 60_000;
+}
 
 // Only edit the rank's private copy. A general refusal can cover either shared window.
 function reconcileRefusals(fields: Record<string, string>, refusedAt: number, now: number,
@@ -60,9 +62,7 @@ export function weeklyRank(c: Account, reading: RecoveryCheck | undefined, now: 
   const reset = useMeter ? recovery.reset : headerReset ?? recovery?.reset;
   const projected = reset && Number.isFinite(reset) && reset > 0
     ? reset + Math.max(0, Math.floor((now - reset) / WEEK) + 1) * WEEK : Infinity;
-  const sameWeek = recovery?.reset != null && headerReset != null &&
-    Math.abs(recovery.reset - headerReset) <= WEEKLY_RESET_TOLERANCE_MS;
-  const used = recovery && (useMeter || (missing && sameWeek))
+  const used = recovery && (useMeter || (missing && sameWeek(recovery.reset, headerReset)))
     ? recovery.utilization : history?.u ?? Number(fields[week + "utilization"]);
   const status = history?.status ?? fields[week + "status"];
   const current = reset ? reset > now : fresh || !Number.isFinite(at);
