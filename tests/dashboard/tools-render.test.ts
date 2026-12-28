@@ -5068,6 +5068,7 @@ function serveSpend(scene: SpendScene = "usual") {
   let dashboard = make(scene);
   const release = () => { for (const g of state.gates.values()) g.resolve(); state.gates.clear(); };
   return { url: server.url.origin + "/spend", state, stop: () => { release(); server.stop(true); setSystemTime(); }, swap: (name: SpendScene, later = 0) => { at += later; setSystemTime(new Date(at)); dashboard = make(name); },
+    get store() { return dashboard.state; },
     hold: (search: string) => { state.gates.set(search, Promise.withResolvers<void>()); }, release };
 }
 type SpendView = { title: string; big: string; none: boolean; cost: string; note: string; doubt: string; key: string[]; labels: string[]; bars: number; faint: number; split: number; soft: string | null; wait: number; still: number; unread: number; rows: string[][]; empty: string | null; blank: number; more: string | null;
@@ -5219,6 +5220,23 @@ spendTest("earlier weeks: the arrows, the way back to now, the old address, and 
   }
   await shared.goto(s.url + "?span=90d&by=model"); // a saved link opens the same range and split
   expect(await spendSees((m) => m.rows.length > 0)).toMatchObject({ span: "90d", by: "Model" });
+});
+
+spendTest("backfilled weeks enable Earlier even with a saved current week", async (s) => {
+  const { history } = await import("./fixtures/spend");
+  const rows = history(spendToday, 25); // Thursday back through Monday three weeks ago
+  s.store.rows = rows.filter(r => r.day >= spendDay(-7));
+  await shared.goto(s.url);
+  await spendSees(m => m.rows.length > 0 && !m.busy);
+  expect(await shared.evaluate(`JSON.parse(localStorage[Object.keys(localStorage).find(k => k.startsWith("tokenlayer.spend.1."))]).week.first_day`)).toBe(spendDay(-7));
+  s.swap("usual", 1000);
+  s.store.rows = rows;
+  await shared.goto(s.url + "?spend=lastweek");
+  await spendSees(m => m.title === "Last week" && m.rows.length > 0 && !m.busy);
+  await press("#refresh-now");
+  const m = await spendSees(v => s.state.anew > 0 && !v.busy);
+  expect(m.stale).toBe(false);
+  expect(m.earlier).toBe(true);
 });
 
 spendTest("the first week on record is where the arrows stop, and a week before it says so", async (s) => {
