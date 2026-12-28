@@ -48,8 +48,17 @@ export async function queueVendorTransfer(config: string, snapshot: VendorEnvelo
   await Promise.all(delivered.map(name => rm(join(dir, name), {force:true})));
 }
 
+// Acknowledgement removes a whole file. Wait for its last transfer, even inside the
+// collector's minute of tolerance. Beyond retention, today's readings would have expired.
+function pendingTransfer(line: string, now: number) {
+  try {
+    const at = Date.parse(JSON.parse(line)?.observed_at ?? '');
+    return at > now && at <= now + VENDOR_RETENTION_DAYS * 86_400_000;
+  } catch { return false; } // Malformed lines cannot yield a row.
+}
+
 /** Read a bounded set of delivered files. A collector acknowledges only after ClickHouse confirms the insert. */
-export async function readVendorInbox(config: string, log: (message: string) => void = writeErr) {
+export async function readVendorInbox(config: string, log: (message: string) => void = writeErr, now = Date.now()) {
   const dir = join(config, 'vendor-inbox');
   const files = (await readdir(dir).catch(() => [])).filter(name => inboxName.test(name)).sort();
   const readable: string[] = [], snapshots: string[] = [];
@@ -57,8 +66,10 @@ export async function readVendorInbox(config: string, log: (message: string) => 
   for (const name of files) {
     const text = await readBounded(join(dir, name), (BATCH + 1) * VENDOR_SNAPSHOT_BYTES).catch(() => null);
     if (text === null) { unreadable++; continue; }
+    const lines = text.split('\n').filter(Boolean);
+    if (lines.some(line => pendingTransfer(line, now))) continue;
     readable.push(name);
-    for (const line of text.split('\n')) if (line) snapshots.push(line);
+    for (const line of lines) snapshots.push(line);
     if (readable.length === 2) break;
   }
   if (unreadable) log(`Unreadable vendor inbox files: ${unreadable}`);
