@@ -51,6 +51,7 @@ export class NotStarted extends Error {}
 export const LOOK_BACK_MS = 8 * 24 * 3600_000;
 /** A relaunch, and what this job did about it, is over after this long. */
 const RELAUNCH_MS = 48 * 3600_000;
+const UNSEEN_RESTART_MS = 6 * 3600_000;
 /** The line about a return waits for both Macs, but goes out within 5 minutes of it: a look before that, as looks are 45 s apart. */
 const LATE_MS = 4 * 60_000;
 /** A Mac that slept through the return still gets a few looks before it tells. */
@@ -68,7 +69,7 @@ export type Deps = {
   server: () => Server | "off";
   serving: () => Promise<string>;
   threads: (since: number, only?: string) => Stopped[];
-  cuts: (previous: number, startedAt: number, only?: string) => (Cut & { earlierRestart?: boolean })[];
+  cuts: (previous: number, startedAt: number, only?: string) => (Cut & { earlierRestart?: boolean; laterRestart?: boolean })[];
   outcome: (id: string, run: number) => "continued" | "ended" | "unconfirmed";
   save: (path: string, text: string) => void;
   /** `t3 thread send`; throws when T3 did not take it, and NotStarted only when the program never ran. */
@@ -204,18 +205,34 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
   const look = (r: Relaunch, only?: string, pending: Interval[] = []) => {
     const current = d.cuts(Date.parse(r.previous), Date.parse(r.at), only);
     const open: OpenCuts = { ...memory.open };
+    const reports: CutVerdict[] = [];
+    const reportOnly = (t: Cut & { earlierRestart?: boolean }, interval: Interval) => {
+      // Measure at the detecting boot, even if the first successful poll is much later.
+      if (!t.earlierRestart || Date.parse(interval.at) - t.cutAt <= UNSEEN_RESTART_MS) return false;
+      const known = open[t.id];
+      if (known?.run === t.run) {
+        // Older versions used the cut time as a stand-in for an unseen boot.
+        if (Date.parse(known.relaunch) !== t.cutAt) return false;
+        delete open[t.id];
+      }
+      reports.push({ thread: t, relaunch: r.at, kind: "left", wake: false, reason: "unseen restart more than six hours earlier" });
+      return true;
+    };
     for (const interval of pending) try {
       for (const t of d.cuts(Date.parse(interval.previous), Date.parse(interval.at))) {
-        // The replay also sees later cuts. Keep their original retry window.
+        // A run begun on this boot and recovered by a later one belongs to the next
+        // interval, even when that scan is still unreadable.
+        if (t.laterRestart || current.some(c => c.id === t.id) || reportOnly(t, interval)) continue;
         const known = open[t.id];
         if (known?.run === t.run && Date.parse(known.relaunch) > Date.parse(interval.at)) continue;
-        if (!current.some(c => c.id === t.id) && d.now() - t.cutAt < RELAUNCH_MS)
+        if (d.now() - t.cutAt < RELAUNCH_MS)
           open[t.id] = { run: t.run, cutAt: t.cutAt, relaunch: interval.at };
       }
     } catch (error) {
       trouble(error, "T3 state unreadable");
       failed.push(interval);
     }
+    const eligible = current.filter(t => !reportOnly(t, r));
     // A wider scan can only refresh known turns. It must never nominate another one for a message.
     const older = new Map(Object.entries(open).filter(([id, c]) => (!only || id === only) && c.relaunch !== r.at && recent(c.relaunch)));
     const candidates = new Map<string, Cut>();
@@ -233,14 +250,14 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
         catch { /* Keep the missing turn open for the next pass. */ }
       }
     }
-    for (const t of current) {
+    for (const t of eligible) {
       // We know when recovery cut the run, but never saw that server's start. Keep any recorded interval.
       if (t.earlierRestart && open[t.id]?.run !== t.run)
         open[t.id] = { run: t.run, cutAt: t.cutAt, relaunch: new Date(t.cutAt).toISOString() };
       candidates.set(t.id, t);
     }
     const active = [...candidates.values()].filter(t => d.now() - t.cutAt < RELAUNCH_MS);
-    return { open, verdicts: judgeCut(active, r.at, serving, memory.continued, exclude, d.now(), open, returns?.recent) };
+    return { open, reports, verdicts: judgeCut(active, r.at, serving, memory.continued, exclude, d.now(), open, returns?.recent) };
   };
   let server: Server | "off" = "off";
   try {
@@ -281,13 +298,16 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
             else delete open[t.id];
           }
           if (JSON.stringify(open) !== JSON.stringify(memory.open)) { memory.open = open; save("memory", memory); }
+          // Include stale cuts in the inbox tally only after saving the retry list.
+          cuts.push(...scan.reports);
           const at = relaunch.at;
           relaunch = tally(relaunch, cuts.filter(v => v.relaunch === at));
           // Keep temporary exclusions for retry, but count only due or unseen cuts.
           const left = new Set(cuts.filter(v => v.kind === "left").map(v => v.thread.id));
           relaunch.olderOpen = Object.entries(open).filter(([id, c]) => c.relaunch !== at && !left.has(id)).length;
           seen = { version: 1, server: seen.server, relaunch };
-          if (failed.length) seen.pending = failed;
+          // A partial tally would consume the one inbox post before the missing cuts can be reported.
+          if (failed.length) { relaunch.unreadable = true; seen.pending = retry; }
         } else if (memory.open && Object.keys(memory.open).length && relaunch) {
           memory.open = {}; save("memory", memory);
         }
