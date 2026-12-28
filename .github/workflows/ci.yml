@@ -64,7 +64,6 @@ jobs:
           echo "$HOME/.cache/tokenlayer-ci" >> "$GITHUB_PATH"
       - &install
         run: bun install --frozen-lockfile
-      - run: bun run typecheck
       - &runner-host
         name: Resolve the runner host locally before ClickHouse tests
         shell: bash
@@ -166,6 +165,8 @@ jobs:
       - *clickhouse
       - *configure-tools
       - *install
+      - if: github.job == 'suite-pr-serial'
+        run: bun run typecheck
       - *runner-host
       - name: Run one phase of this tree's suite with the base's runner
         id: suite

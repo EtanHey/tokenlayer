@@ -80,9 +80,9 @@ another workflow and stays pending until something ends it.
 
 | Job | What it runs |
 |---|---|
-| `property` | `tsc`, the 300-trial property suite, the regressions of the judge and the workflow, and last every row that needs nothing from the suites, on both trees, on this one machine |
+| `property` | The 300-trial property suite, the regressions of the judge and the workflow, and last every row that needs nothing from the suites, on both trees, on this one machine |
 | `suite-main-parallel`, `suite-main-browser`, `suite-main-serial` | One phase each of the unit suite on `main`'s tree |
-| `suite-pr-parallel`, `suite-pr-browser`, `suite-pr-serial` | The same on the PR's tree |
+| `suite-pr-parallel`, `suite-pr-browser`, `suite-pr-serial` | The same on the PR's tree. `suite-pr-serial` runs `tsc` first. |
 | `ci`, after all of them | First that each job above succeeded, then the judge, with the suites' three rows and the values that `property` measured |
 
 There are only two stages, because every stage waits for a free machine again when many PRs run at once. "Main" is the
