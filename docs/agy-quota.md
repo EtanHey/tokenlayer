@@ -67,7 +67,8 @@ started a run.
   It skips disabled and unreported meters.
 - `GET /api/vendors` carries the saved reading and per-pool history under `agy_quota`.
 - `GET /api/usage` takes each window from this file while its reading is at most 30 minutes old, else from the M4
-  transfer (T3 Code's own agy read), else from a hand reading ([rules](dashboard-data.md#usage-summary-for-menu-bar-apps-get-apiusage-srcdashboardusage-apits)).
+  transfer (T3 Code's own agy read). It uses a hand reading only when neither has a current percentage for any window,
+  never to fill one missing window ([rules](dashboard-data.md#usage-summary-for-menu-bar-apps-get-apiusage-srcdashboardusage-apits)).
   It reports only current values: an aged window is null. Its `read_at` is the read time of the window that binds the lab. A
   window with no current source has null usage and reset values. A disabled window also has an `off` reason.
 
