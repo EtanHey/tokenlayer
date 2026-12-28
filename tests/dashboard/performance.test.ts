@@ -145,7 +145,7 @@ test("overview keeps meters and burn current during a prolonged spend failure", 
     setSystemTime(now + seconds * 1000);
     prior = previous;
     hub.obs[0] = observed("a", pct / 100);
-    hub.obs[0].quota!.signals["Anthropic-Ratelimit-Unified-7d-Reset"] = reset;
+    hub.obs[0].quota!.signals!["Anthropic-Ratelimit-Unified-7d-Reset"] = reset;
     const response = await get(path);
     const body = await response.json();
     expect(body.accounts[0].weekly.pct).toBe(pct);
