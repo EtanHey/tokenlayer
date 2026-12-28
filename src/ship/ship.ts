@@ -413,7 +413,11 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
               } finally { closeSync(fd); }
             }
           }
-          const batches = compressed ? readZstd(physical, cp.offset, batchBytes, opts.zstd?.spawn, decoded?.blocks, maxRecordBytes) : plainBatches(cp.offset);
+          // Replay or reclassification may have moved the resume point back to zero.
+          const onlyTail = decoded && cp.offset < decoded.size && decoded.lastLineEnd <= cp.offset;
+          const batches = onlyTail ? [] : decoded
+            ? readZstd(physical, cp.offset, batchBytes, opts.zstd?.spawn, decoded.blocks, maxRecordBytes)
+            : plainBatches(cp.offset);
           async function* boundedBatches() {
             for await (const chunk of batches) {
               if (opts.batchLines === undefined || chunk.lines.length <= opts.batchLines) { yield chunk; continue; }

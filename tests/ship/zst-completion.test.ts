@@ -59,7 +59,7 @@ test.each([
   expect(checkpoint.compressed?.complete).toBe(false);
   const calls = { ...f.calls };
   expect((await shipOnce(f.opts)).lines).toBe(0);
-  expect(f.calls).toEqual({ reads: calls.reads + 1, spawns: calls.spawns + 2 });
+  expect(f.calls).toEqual({ reads: calls.reads + 1, spawns: calls.spawns + 1 });
   expect(f.checkpoint()).toEqual(checkpoint);
   expect(f.rows).toHaveLength(offset ? 1 : 0);
   if (offset) {
@@ -90,4 +90,46 @@ test("line-capped compressed prefix stays incomplete until the final LF is ackno
   expect((await shipOnce({ ...f.opts, maxLines: 1 })).bytes).toBe(3);
   expect(f.checkpoint().offset).toBe(bytes.length);
   expect(f.checkpoint().compressed?.complete).toBe(true);
+});
+
+test("a later LF releases the guarded tail across a decoded block boundary", async () => {
+  const tail = Buffer.from(JSON.stringify({ text: "x".repeat(256 * 1024) }));
+  const bytes = Buffer.concat([meta, tail]), f = fixture(bytes);
+  const opts = { ...f.opts, maxRecordBytes: tail.length };
+  expect((await shipOnce(opts)).bytes).toBe(meta.length);
+  const checkpoint = f.checkpoint();
+  await expect(shipOnce({ ...opts, maxRecordBytes: tail.length - 1 })).rejects.toThrow("ship failed");
+  expect(f.checkpoint()).toEqual(checkpoint);
+  const launches = f.calls.spawns;
+  expect((await shipOnce(opts)).lines).toBe(0);
+  expect(f.calls.spawns).toBe(launches + 1);
+  const lf = Buffer.from("\n");
+  writeFileSync(f.physical, Bun.zstdCompressSync(Buffer.concat([bytes, lf])));
+  expect((await shipOnce(opts)).lines).toBe(1);
+  expect(f.rows[1][RAW_BYTES]).toEqual(Buffer.concat([tail, lf]));
+  expect(f.checkpoint().generation).toBe(checkpoint.generation);
+  expect(f.checkpoint().compressed?.complete).toBe(true);
+});
+
+test("a truncated frame cannot reuse an incomplete checkpoint", async () => {
+  const bytes = Buffer.concat([meta, Buffer.from("{")]), f = fixture(bytes);
+  await shipOnce(f.opts);
+  const checkpoint = f.checkpoint();
+  writeFileSync(f.physical, Bun.zstdCompressSync(bytes).subarray(0, -1));
+  await expect(shipOnce(f.opts)).rejects.toThrow("ship failed");
+  expect(f.checkpoint()).toEqual(checkpoint);
+  expect(f.rows).toHaveLength(1);
+});
+
+test("changed bytes on the second decode still fail before inserting a complete line", async () => {
+  const f = fixture(Buffer.concat([meta, Buffer.from("{")]));
+  let launches = 0;
+  f.opts.zstd!.spawn = path => {
+    if (++launches === 2) writeFileSync(path, Bun.zstdCompressSync(Buffer.concat([meta, Buffer.from("[")])));
+    return spawnZstd(path);
+  };
+  const failure = await shipOnce(f.opts).catch((error: AggregateError) => error.errors[0]);
+  expect(failure.message).toContain("zstd stream changed after validation");
+  expect(f.rows).toHaveLength(0);
+  expect(f.checkpoint()).toBeUndefined();
 });
