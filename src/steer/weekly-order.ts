@@ -35,7 +35,7 @@ function reconcileRefusals(fields: Record<string, string>, refusedAt: number, no
   // A stale answer can leave all three saved windows from the previous read.
   if (recovery?.source !== "usage" || !later(recovery.observedAt)) return;
   const weekOpen = (recovery.reset === null || recovery.reset > now) && recovery.utilization < 1;
-  const fiveOpen = reading.five !== null && (reading.five || reading.session) &&
+  const fiveOpen = reading.five !== null &&
     [reading.five, reading.session].every(m => !m || (Number.isFinite(m.reset) && m.reset > now &&
       Number.isFinite(m.utilization) && m.utilization >= 0 && m.utilization < 1));
   if (fiveOpen) clearUndated(prefix + "5h-");
