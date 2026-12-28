@@ -33,6 +33,36 @@ function fixture() {
     recover: () => { failure = undefined; }, advance: (ms: number) => { now += ms; }, now: () => now };
 }
 
+test("expired replay cannot clear a deferred store error until a session insert succeeds", async () => {
+  const f = fixture(), second = fixture(), other = second.path;
+  f.opts.roots = [...f.opts.roots, ...second.opts.roots];
+  writeFileSync(other, f.line("original"));
+  await shipOnce(f.opts);
+  appendFileSync(f.path, f.line("blocked"));
+  f.fail();
+  await expect(shipOnce(f.opts)).rejects.toThrow("ship failed for some files");
+  f.recover();
+  const beats: HeartbeatRow[] = [];
+  const heartbeat = new Heartbeat({ async insert(_, rows) { beats.push(rows[0] as HeartbeatRow); } }, "m1");
+  const beat = async () => {
+    const pass = await shipOnce(f.opts);
+    expect(pass.deferredStore).toBe(1);
+    await heartbeat.beat({ ...pass, deferredStore: pass.deferredStore, durationMs: 0 }, f.now());
+  };
+  const old = JSON.parse(f.line("expired"));
+  old.timestamp = new Date(f.now() - 40 * 86400000).toISOString();
+  renameSync(other, other + ".old");
+  writeFileSync(other, JSON.stringify(old) + "\n");
+  const attempts = f.attempts();
+  await beat();
+  expect(f.attempts()).toBe(attempts);
+  expect(beats[0]).toMatchObject({ result: "error", error_class: "file_errors", lines: 1 });
+  appendFileSync(other, f.line("fresh"));
+  await beat();
+  expect(f.attempts()).toBe(attempts + 1);
+  expect(beats[1]).toMatchObject({ result: "ok", lines: 1 });
+});
+
 for (const mode of ["stuck", "idle", "mixed", "recovery", "unreadable", "occasional"]) test(`15-minute heartbeat during file backoff: ${mode}`, async () => {
   const f = fixture();
   const beats: HeartbeatRow[] = [];
