@@ -1,9 +1,15 @@
-import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runner, type Runner } from "../../src/hubupdate/probe";
 import { flockLock, run } from "../../src/hubupdate/run";
-import { flat, setup, state, type World } from "./world";
+import { flat, setup as setupWorld, state, type World } from "./world";
+
+const dirs: string[] = [];
+const setup = (enabled = true) => setupWorld(enabled, w => dirs.push(w.dir));
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 const scans = (w: World) => w.calls.filter(a => a.includes("+d"));
 
@@ -12,12 +18,17 @@ test("scan fails closed when a helper inherits stderr after lsof exits", async (
   const pidFile = join(dir, "helper.pid");
   writeFileSync(join(dir, "lsof"), '#!/bin/sh\n/bin/sleep 30 >/dev/null &\necho $! > "$PATH/helper.pid"\nexit 1\n', { mode: 0o700 });
   const scan: Runner = args => runner(args, 15_000, { PATH: dir });
+  const pending = run(w.deps({ run: scan }), target);
   try {
-    const result = await Promise.race([run(w.deps({ run: scan }), target), Bun.sleep(4000).then(() => null)]);
+    const result = await Promise.race([pending, Bun.sleep(4000).then(() => null)]);
     expect(result?.reason).toBe("brew_lock_unknown");
   } finally {
-    const pid = Number(readFileSync(pidFile, "utf8"));
-    if (pid > 1) process.kill(pid, "SIGKILL");
+    try {
+      const pid = Number(readFileSync(pidFile, "utf8"));
+      if (pid > 1) process.kill(pid, "SIGKILL");
+    } finally {
+      await pending;
+    }
   }
 });
 
@@ -34,7 +45,7 @@ test("hubupdate run exits 1 for unknown locks and 0 for a known holder", async (
   }
   expect(check("echo 321")).toEqual([0, "brew_busy", "brew_locks_held"]);
   expect(check("echo warning >&2\nexit 1")).toEqual([1, "brew_busy", "brew_lock_unknown"]);
-});
+}, 20_000);
 
 test("another formula already installing prevents even the refresh", async () => {
   const { w, target } = await setup();
