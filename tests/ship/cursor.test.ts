@@ -3,7 +3,7 @@ import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
-import { cursorEncode, cursorIdentity } from "../../src/ship/cursor";
+import { cursorEncode, cursorIdentity, cursorWorkspaces } from "../../src/ship/cursor";
 import { ClickHouse } from "../../src/lib/clickhouse";
 import { shipOnce, type ShipOptions } from "../../src/ship/ship";
 import { loadState } from "../../src/ship/state";
@@ -80,6 +80,44 @@ test("Cursor resolves hyphens and worktrees from registry paths without inspecti
   expect(parseCursor("not-json", state).type).toBe("invalid");
 });
 
+
+test("Cursor refresh preserves registry order and ambiguity without bulk SQLite rows", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cursor-bulk-")); dirs.push(dir);
+  const path = join(dir, "registry.sqlite");
+  const db = new Database(path);
+  try {
+    db.run("CREATE TABLE projection_projects (workspace_root)");
+    db.run("INSERT INTO projection_projects VALUES ('/z'), ('/a-b'), ('/z'), (42), (NULL), ('relative')");
+    db.run("CREATE TABLE orchestration_v2_projection_threads (payload_json TEXT)");
+    db.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<512)
+      INSERT INTO orchestration_v2_projection_threads SELECT json_object('worktreePath', '/worker') FROM n`);
+    const insert = db.query("INSERT INTO orchestration_v2_projection_threads VALUES (?)");
+    insert.run("{broken");
+    for (const worktreePath of [null, 7, false, {}, [], undefined, "relative", "/a.b", "/a-b", "/z", "/last"])
+      insert.run(JSON.stringify({ worktreePath }));
+  } finally { db.close(); }
+
+  let bulkRows = 0;
+  const measured = new Proxy(Database.prototype.query, {
+    apply(target, receiver: Database, args: [string]) {
+      const statement = target.apply(receiver, args);
+      const all = statement.all.bind(statement);
+      statement.all = (...params) => {
+        const rows = all(...params);
+        bulkRows += rows.length;
+        return rows;
+      };
+      return statement;
+    },
+  });
+  const query = spyOn(Database.prototype, "query").mockImplementation(measured);
+  try {
+    expect([...cursorWorkspaces(path)]).toEqual([
+      ["z", "/z"], ["a-b", ""], ["worker", "/worker"], ["last", "/last"],
+    ]);
+    expect(bulkRows).toBe(0);
+  } finally { query.mockRestore(); }
+});
 
 test("lossy Cursor directory names stay unknown without exact registry evidence", () => {
   for (const cwd of [`/Users/${USER}/Gits/dialogkit/packages/ui`, `/Users/${USER}/Gits/demo-app`, `/Users/${USER}/Gits/demo.app`, `/Users/${USER}/Gits/demo_app`, `/Users/${USER}/Gits/dialogkit`]) {
