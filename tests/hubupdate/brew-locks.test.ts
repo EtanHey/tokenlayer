@@ -1,11 +1,40 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runner, type Runner } from "../../src/hubupdate/probe";
 import { flockLock, run } from "../../src/hubupdate/run";
 import { flat, setup, state, type World } from "./world";
 
 const scans = (w: World) => w.calls.filter(a => a.includes("+d"));
+
+test("scan fails closed when a helper inherits stderr after lsof exits", async () => {
+  const { w, target, dir } = await setup();
+  const pidFile = join(dir, "helper.pid");
+  writeFileSync(join(dir, "lsof"), '#!/bin/sh\n/bin/sleep 30 >/dev/null &\necho $! > "$PATH/helper.pid"\nexit 1\n', { mode: 0o700 });
+  const scan: Runner = args => runner(args, 15_000, { PATH: dir });
+  try {
+    const result = await Promise.race([run(w.deps({ run: scan }), target), Bun.sleep(4000).then(() => null)]);
+    expect(result?.reason).toBe("brew_lock_unknown");
+  } finally {
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    if (pid > 1) process.kill(pid, "SIGKILL");
+  }
+});
+
+test("hubupdate run exits 1 for unknown locks and 0 for a known holder", async () => {
+  const { dir, target } = await setup(false);
+  const config = join(dir, "target.json");
+  writeFileSync(config, JSON.stringify({ ...target, envFile: join(dir, "empty.env") }));
+  function check(script: string) {
+    writeFileSync(join(dir, "lsof"), "#!/bin/sh\n" + script, { mode: 0o700 });
+    const child = Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/hubupdate/main.ts"), "run", "--target", config],
+      { env: { HOME: dir, PATH: dir } });
+    const result = JSON.parse(child.stdout.toString().trim().split("\n").at(-1)!);
+    return [child.exitCode, result.decision, result.reason];
+  }
+  expect(check("echo 321")).toEqual([0, "brew_busy", "brew_locks_held"]);
+  expect(check("echo warning >&2\nexit 1")).toEqual([1, "brew_busy", "brew_lock_unknown"]);
+});
 
 test("another formula already installing prevents even the refresh", async () => {
   const { w, target } = await setup();

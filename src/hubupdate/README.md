@@ -54,6 +54,8 @@ or executable gives `busy_unknown`. This check neither starts the service nor se
 **Exit 1** signals decisions needing attention in launchd's last exit code:
 `halted`, `locked`, `interrupted_run_pending`, `command_still_running`, `rollback_pending`, `rollback_failed`.
 
+For `brew_busy`, an unreadable scan (`brew_lock_unknown`) also exits 1, while a confirmed holder (`brew_locks_held`) exits 0.
+
 **Enable switch.** Off unless `~/.config/tokenlayer/hubupdate.enabled` contains exactly `enabled`. Off is a full
 dry run. It still runs `brew update` to refresh metadata before checking available versions. A successful
 refresh is required for `would_upgrade_now`. It skips package fetch, upgrade, link, copy and restart.
