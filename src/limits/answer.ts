@@ -336,6 +336,7 @@ export function limitsAnswer(store: Store, source: Source, warm = false, average
     // The hub has not answered since the start: whose Claude's readings are is not known, so its line alone is missing.
     // Taken once: the hub can come back while the store is read, and those rows were then counted for nobody.
     const own = counted, accounts = own ?? [], shown = { ...series }, keys = [shown.codex, shown.cursor, "antigravity-gemini-weekly", "antigravity-other-weekly"];
+    const meters = recent;
     const first = await past.first(now, signal), from = before - SPAN;
     const known = [...accounts.map(a => a.account), ...keys].flatMap(id => first.get(id) ?? []);
     const oldest = known.length ? Math.min(...known) : null, days = reach(before, oldest);
@@ -343,7 +344,7 @@ export function limitsAnswer(store: Store, source: Source, warm = false, average
     const savedBy = savedResets(source);
     // A vendor's meter is one we only look at: after a passed reset its level is not known until the next reading.
     const one = (id: string, account: string, samples: Sample[]) => ({ id, ...stretch([{ account, rows: samples, refills: false }], from, before) });
-    const meter = (key: string) => vendorSamples(rows.vendors, key, windowOf(recent, key));
+    const meter = (key: string) => vendorSamples(rows.vendors, key, windowOf(meters, key));
     return { before, from, oldest, cards: [
       { provider: "claude", limits: ["weekly", "fable"].map(id => !own ? { id, past: null, past_resets: [] } : ({ id, ...stretch(accounts.map(({ account, name }) => ({ account,
         first: first.get(account) ?? Infinity, saved: savedBy(name, id), rows: claudeSamples(rows.claude, account, id) })), from, before) })) },
