@@ -1,13 +1,19 @@
-import { expect, spyOn, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { dirname, join } from "node:path";
 import { sha256Hex } from "../../src/lib/hash";
 import { shipOnce, type ShipOptions, type ShipRoot } from "../../src/ship/ship";
 import { loadState, saveState } from "../../src/ship/state";
 
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
 function fixture(kind: ShipRoot["kind"], relative: string) {
   fs.mkdirSync(".local", { recursive: true });
   const base = fs.mkdtempSync(join(process.cwd(), ".local/source-head-"));
+  dirs.push(base);
   const dir = join(base, "sessions", "root");
   const path = join(dir, relative);
   fs.mkdirSync(dirname(path), { recursive: true });
