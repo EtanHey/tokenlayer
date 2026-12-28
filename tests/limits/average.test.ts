@@ -32,7 +32,11 @@ const sum = (all: number[]) => all.reduce((a, b) => a + b, 0);
 
 test("one reading before the period cannot establish four weeks of zero burn", () => {
   const end = Math.floor(Date.now() / DAY) * DAY;
-  expect(usual(one([{ at: end - 29 * DAY, left: 50, reset: end - 28 * DAY }]), end)).toBeNull();
+  const seed = { at: end - 29 * DAY, left: 50, reset: end - 28 * DAY };
+  expect(usual(one([seed]), end)).toBeNull();
+  expect(usual(one([seed, { at: end, left: 100, reset: null }]), end)).toBeNull();
+  // A single reading inside the period suffices. The idle weeks between readings still count.
+  expect(usual(one([seed, { at: end - DAY, left: 100, reset: null }]), end)).toMatchObject({ weeks: 4, per_h: 0 });
 });
 
 // ---------- the pace ----------

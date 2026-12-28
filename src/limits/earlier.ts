@@ -81,9 +81,9 @@ const firstSQL = [`SELECT credential AS id, toUnixTimestamp64Milli(min(ts)) AS a
 /** Since when each account and series has readings. The vendors' go after 30 days, so it is asked anew once a day. */
 function firstReadings(store: Store) {
   let kept: { day: number; first: Promise<Map<string, number>> } | undefined;
-  return (now: number, signal: AbortSignal) => {
+  return (now: number, signal: AbortSignal, again = false) => {
     const day = Math.floor(now / DAY);
-    if (kept?.day === day) return kept.first;
+    if (!again && kept?.day === day) return kept.first;
     const first = Promise.all(firstSQL.map(sql => store.queryJSON<{ id: string; at: unknown }>(sql, { signal })))
       .then(rows => new Map(rows.flat().map(r => [r.id, Number(r.at)])));
     const mine = kept = { day, first };

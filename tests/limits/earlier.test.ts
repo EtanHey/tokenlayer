@@ -140,10 +140,15 @@ test("Refresh finds the first vendor reading after an empty earlier answer", asy
   expect((await d.earlier(before)).oldest).toBeNull();
   const first = before - DAY;
   rows.push({ id: "codex", at: first, left: 60, reset: before + DAY });
+  expect((await d.earlier(before)).oldest).toBeNull();
+  const questions = () => d.days("vendor_usage").filter(q => q === "first").length;
+  expect(questions()).toBe(1);
   const response = await d.get("?before=" + before, { "X-Tokenlayer-Refresh": "1" });
   expect(response.status).toBe(200);
   const body = await response.json() as any;
   expect([body.oldest, d.card(body, "codex").past.length > 0]).toEqual([first, true]);
+  expect((await d.earlier(before)).oldest).toBe(first);
+  expect(questions()).toBe(2);
 });
 
 test("a store without any reading answers with empty lines and no oldest day", async () => {
