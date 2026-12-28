@@ -5,14 +5,13 @@ import { isAbsolute, join } from 'node:path';
 import { expandHome, loadEnvFiles } from '../../src/lib/env';
 import { lockShipState } from '../../src/lib/state-lock';
 import { generationJournal } from '../../src/ship/state';
-import { bootstrap, inspectService, ServiceInspectionError } from './launchd';
+import { bootstrap, ctl, inspectService, ServiceInspectionError } from './launchd';
 
 const label = 'com.tokenlayer.ship';
 const domain = `gui/${process.getuid!()}`;
 const service = domain + '/' + label;
 const plist = join(homedir(), 'Library/LaunchAgents', label + '.plist');
 const config = join(homedir(), '.config/tokenlayer');
-const ctl = (...args: string[]) => spawnSync('launchctl', args, { stdio: 'ignore' }).status;
 
 // Use the job's environment, not the operator's shell. Never print plist or env contents.
 function statePath(file: string) {
@@ -48,7 +47,7 @@ export async function rollbackShip(change: () => void, restart: boolean, backup?
   if (backup) paths.add(statePath(backup));
   const loaded = await inspectShip(false);
   if (loaded) {
-    if (!existsSync(plist) || ctl('bootout', service) !== 0) throw Error(`cannot boot out ${label}`);
+    if (!existsSync(plist) || ctl(['bootout', service]).status !== 0) throw Error(`cannot boot out ${label}`);
     for (let n = 0; await inspectShip(true); n++) {
       if (n === 40) throw Error(`cannot confirm ${label} stopped`);
       await Bun.sleep(250);
