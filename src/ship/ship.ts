@@ -141,8 +141,7 @@ const matchesIdentity = (cp: FileCheckpoint, st: Stats) => cp.birthtimeMs !== un
 
 const defaultHarness = (kind: SourceKind): Harness => (kind === "claude" ? "claude" : "codex");
 
-function freshCheckpoint(path: string, kind: SourceKind, st: Stats, head = headLines(path)): FileCheckpoint {
-  const decided = detectHarness(kind, head);
+function freshCheckpoint(kind: SourceKind, st: Stats, decided: Harness | null): FileCheckpoint {
   return {
     inode: st.ino,
     birthtimeMs: st.birthtimeMs,
@@ -273,9 +272,16 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           const packedHash = compressed ? await (opts.zstd?.fingerprint ?? compressedHash)(physical) : undefined;
           const decoded = compressed ? await inspectZstd(physical, cp?.offset ?? 0, opts.zstd?.spawn, maxRecordBytes) : undefined;
           const size = decoded?.size ?? st.size;
-          const head = () => decoded?.head ?? headLines(path);
+          const decideHarness = () => {
+            if (decoded) return detectHarness(root.kind, decoded.head);
+            const fixed = detectHarness(root.kind, []);
+            if (!fixed) return detectHarness(root.kind, headLines(path));
+            // A reset to empty reaches EOF without a batch read. Still surface read errors.
+            if (size === 0) readAt(path, 0, 1);
+            return fixed;
+          };
           const fresh = () => {
-            const checkpoint = freshCheckpoint(path, root.kind, st, head());
+            const checkpoint = freshCheckpoint(root.kind, st, decideHarness());
             if (cp?.retentionReplay) checkpoint.retentionReplay = true;
             if (agy) Object.assign(checkpoint.parser, { sessionId: session, cwd: antigravityCwd(root.dir, path, session, root.kind), lastTsMs: 0 });
             if (cursorMeta) Object.assign(checkpoint.parser, cursorMeta);
@@ -369,7 +375,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           // A cached prefix already covers the whole detection window. Only a rewrite
           // could change that head, so verify it before reclassifying the generation.
           if (cp && !reuse) {
-            const decided = cp.harnessDecided ? null : detectHarness(root.kind, head());
+            const decided = cp.harnessDecided ? null : decideHarness();
             if (attributionChanged(cp) || (decided && decided !== cp.parser.harness)) {
               // Only attribution changed. Replace earlier rows under their original keys.
               const generation = cp.generation;
