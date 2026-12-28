@@ -24,6 +24,12 @@ if (!mgmtKey) {
   process.exit(2);
 }
 
+const intervalMs = Number(env.TOKENLAYER_DRAIN_INTERVAL_MS ?? 15_000);
+if (!Number.isFinite(intervalMs) || intervalMs <= 0) {
+  writeErr("tokenlayer-drain: TOKENLAYER_DRAIN_INTERVAL_MS must be a finite number above 0");
+  process.exit(2);
+}
+
 const dir = expandHome(env.TOKENLAYER_STATE_DIR ?? join("~/.local/state/tokenlayer", "drain"));
 mkdirSync(dir, { recursive: true, mode: 0o700 });
 const release = flockLock(join(dir, "drain.lock"));
@@ -41,7 +47,6 @@ const opts = {
   spool: new Spool(dir),
   onInsertError: (err: unknown) => writeErr(`tokenlayer-drain: insert failed, spooled: ${(err as Error).message}`),
 };
-const intervalMs = Number(env.TOKENLAYER_DRAIN_INTERVAL_MS ?? 15_000);
 const once = process.argv.includes("--once");
 
 let stopping = false;
@@ -56,6 +61,7 @@ do {
     }
   } catch (err) {
     writeErr(`${new Date().toISOString()} tokenlayer-drain: ${(err as Error).message}`);
+    if (once) process.exitCode = 1;
   }
   if (once) break;
   const wait = Math.max(0, intervalMs - (Date.now() - started));
