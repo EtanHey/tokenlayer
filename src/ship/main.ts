@@ -109,14 +109,20 @@ do {
     if (err instanceof AggregateError) for (const cause of err.errors) {
       if (cause instanceof Error && (!opts.fileFailureBackoff || cause.name === "StoreUnreachableError")) writeErr(cause.message);
     }
-    if (backfill) process.exit(1);
+    if (backfill) process.exitCode = 1;
   }
   if (stopping && !backfill) {
     generationJournal(opts.statePath + ".generations").fold();
     folded = true;
   }
   await heartbeat?.beat(pass);
-  if (backfill) break;
+  if (backfill) {
+    if (stopping) {
+      writeErr("tokenlayer-ship: backfill stopped early");
+      process.exitCode = 1;
+    }
+    break;
+  }
   const wait = Math.max(0, intervalMs - (Date.now() - started));
   for (let waited = 0; waited < wait && !stopping; waited += 250) await Bun.sleep(Math.min(250, wait - waited));
 } while (!stopping);

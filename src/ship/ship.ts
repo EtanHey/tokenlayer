@@ -82,13 +82,16 @@ export const logicalSessionPath = (path: string) => path.endsWith(".jsonl.zst") 
 export const ownsSessionPath = (path: string, compressed: boolean, plainExists = existsSync) =>
   isSessionPath(path, compressed) && (path === logicalSessionPath(path) || !plainExists(logicalSessionPath(path)));
 
-export function listJsonl(dir: string, compressed = false, read = folderReader(undefined, Date.now)): string[] {
+export function listJsonl(dir: string, compressed = false, read = folderReader(undefined, Date.now),
+  onError?: (code: string) => void): string[] {
   const out: string[] = [];
   function visit(folder: string) {
     let entries;
     try {
       entries = read(folder).entries;
-    } catch {
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") onError?.(code && /^E[A-Z0-9]+$/.test(code) ? code : "unknown");
       return;
     }
     for (const e of entries) {
@@ -201,6 +204,8 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
   let lastSave = performance.now();
   let dirty = false;
   const failures: unknown[] = [];
+  const folders = new Map<string, number>();
+  const countFolder = (code: string) => folders.set(code, (folders.get(code) ?? 0) + 1);
 
   const save = () => {
     writeState(opts.statePath, state);
@@ -210,7 +215,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
 
   try {
     for (const root of opts.roots) {
-      for (const physical of listJsonl(root.dir, root.kind === "codex", readFolder)) {
+      for (const physical of listJsonl(root.dir, root.kind === "codex", readFolder, countFolder)) {
         if (opts.shouldStop?.() || result.lines >= (opts.maxLines ?? Infinity)) {
           if (failures.length) throw new AggregateError(failures, "ship failed for some files");
           return result;
@@ -591,6 +596,12 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
     if (dirty) save();
     // One-shot callers stop here. The daemon retains the log between cached passes.
     if (!opts.cache && !journalFailed) journal.fold();
+  }
+  if (folders.size) {
+    const message = "folder scan incomplete: " + [...folders].map(([code, n]) => code + "=" + n).join(" ");
+    // Folders retry every pass. A persistent local failure must not keep the daemon heartbeat red.
+    if (opts.fileFailureBackoff) opts.log?.(message);
+    else throw new AggregateError(failures, message);
   }
   if (failures.length) throw new AggregateError(failures, "ship failed for some files");
   return result;
