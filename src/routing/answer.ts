@@ -2,7 +2,7 @@
 // account's own line (the one forecast of Usage limits, src/limits/project.ts), the order and its log, the tokens through
 // the hub, and who used them. Each part is read by itself, at its own pace: the last one read is handed out at once and
 // the next is worked out behind it. A part that fails keeps what it had and is named in `failed`. Unknown is null, never 0.
-import { bucketIndex, spanBuckets, spend, spendSpanSQL, SPEND_SPANS, TOKEN_SPANS, toMs, type SpendSpan, type TokenSpan } from "../dashboard/overview";
+import { bucketIndex, momentSQL, spanBuckets, spend, spendSpanSQL, SPEND_SPANS, TOKEN_SPANS, toMs, type SpendSpan, type TokenSpan } from "../dashboard/overview";
 import { mondayOf } from "../dashboard/spend";
 import { israelDay } from "../usage-daily/types";
 import { sessionsSQL } from "../dashboard/advice";
@@ -58,6 +58,8 @@ export type Card = {
   line: Point[]; plan: Span[];
   /** When the hub recorded that it served, in the days the chart shows, and its last request that went through. */
   served: Span[]; last: number | null;
+  /** Latest recorded slot success no later than the order, before joining slots for the chart. */
+  order_last: number | null;
   saved: HubAccount["saved"]; week: number | null;
 };
 type Bars = { at: number; hours: number; starts: number[]; first: number | null; by: Record<string, { fam: Partial<Record<Family, number[]>>; limits: number[] | null }> };
@@ -89,10 +91,10 @@ const isFable = (m: string) => m.startsWith("claude-fable-");
 const familyOf = (m: string): Family => (/^claude-(?:\d[\d.-]*-)?(fable|opus|sonnet|haiku)(?:-|$)/i.exec(m)?.[1]?.toLowerCase() ?? "other") as Family;
 
 /** Five-minute slots with a request that went through, by account, and the last request in each. */
-export const servedSQL = (from: number) => `SELECT credential, intDiv(toUnixTimestamp(ts), 300) AS slot, toUnixTimestamp64Milli(max(ts)) AS last
- FROM tokenlayer.proxy_usage WHERE ts >= fromUnixTimestamp64Milli(${from}) AND provider = 'claude' AND NOT failed AND status_code < 400
+export const servedSQL = (from: number, at: number) => `SELECT credential, intDiv(toUnixTimestamp(ts), 300) AS slot, toUnixTimestamp64Milli(max(ts)) AS last
+ FROM tokenlayer.proxy_usage WHERE ts >= ${momentSQL(from)} AND ts <= ${momentSQL(at)} AND provider = 'claude' AND NOT failed AND status_code < 400
  GROUP BY credential, slot ORDER BY slot SETTINGS max_execution_time=5, max_threads=2`;
-const firstSQL = "SELECT toUnixTimestamp64Milli(min(ts)) AS first, count() AS n FROM tokenlayer.proxy_usage SETTINGS max_execution_time=5, max_threads=2";
+const firstSQL = (at: number) => `SELECT toUnixTimestamp64Milli(min(ts)) AS first, count() AS n FROM tokenlayer.proxy_usage WHERE ts <= ${momentSQL(at)} SETTINGS max_execution_time=5, max_threads=2`;
 
 /** From slots to stretches: who served, from when to when. */
 export function stretches(slots: { key: string; slot: number }[]) {
@@ -156,7 +158,7 @@ function noticeOf(hub: HubRead) {
   return "Sessions that are already open may stay on their old account for now." + (waiting[1] ? ` The hub says: ${waiting[1]}.` : "");
 }
 
-function cardOf(a: HubAccount, to: Map<string, string | null>, sure: boolean, plan: Plan | undefined, drawn: boolean, served: Span[], last: number | null, now: number): Card {
+function cardOf(a: HubAccount, to: Map<string, string | null>, sure: boolean, plan: Plan | undefined, drawn: boolean, served: Span[], last: number | null, order_last: number | null, now: number): Card {
   const own = plan?.accounts.find(x => x.account === a.key), w = own?.weekly, f = own?.fable;
   const all = [...to.keys()], mine = all.filter(m => to.get(m) === a.key);
   const empty = w?.left === 0, wide = paused(a, now);
@@ -169,10 +171,10 @@ function cardOf(a: HubAccount, to: Map<string, string | null>, sure: boolean, pl
     fable_until: f?.left === 0 ? f.reset : null,
     past: (w?.past ?? []).map(s => ({ kind: s.kind, pts: thin(s.pts) })), back: (w?.past_resets ?? []).map(r => ({ t: r.t, saved: r.used_saved })),
     line: drawn && w ? w.line.map(([t, v]) => [Math.round(t), Math.round(v * 100) / 100]) : [], plan: drawn && w ? w.serves.map(([x, y]) => [Math.round(x), Math.round(y)]) : [],
-    served, last, saved: a.saved, week: a.week };
+    served, last, order_last, saved: a.saved, week: a.week };
 }
 
-type Part<T = unknown> = { name: string; value: T | undefined; at: number; failed: boolean; running: Promise<void> | undefined; ask(force: boolean): void };
+type Part<T = unknown> = { name: string; value: T | undefined; at: number; failed: boolean; running: Promise<void> | undefined; ask(force: boolean, now?: number): void };
 export function routingAnswer(store: Store, source: {
   hub: () => Promise<HubRead>;
   limits: Pick<ReturnType<typeof limitsAnswer>, "plan" | "fresh">;
@@ -195,8 +197,8 @@ export function routingAnswer(store: Store, source: {
    * hours, days and week of that time, never of the store's own clock: what it brings is of the days it is kept under. */
   function part<T>(name: string, every: number, read: (was: T | undefined, force: boolean, now: number) => Promise<T>, still = false, days: (now: number) => string = () => ""): Part<T> {
     let tried = -Infinity, again = false, of = "";
-    const self: Part<T> = { name, value: undefined, at: 0, failed: false, running: undefined, ask(force) {
-      const now = Date.now(), ofNow = days(now);
+    const self: Part<T> = { name, value: undefined, at: 0, failed: false, running: undefined, ask(force, now = Date.now()) {
+      const ofNow = days(now);
       if (still) force = false;
       if (self.running) { again ||= force; return; }
       if (!force && (self.failed || self.value === undefined ? now - tried < 5_000 : now - self.at < every && of === ofNow)) return;
@@ -216,11 +218,11 @@ export function routingAnswer(store: Store, source: {
   let whole = 0;
   const served = part<{ key: string; slot: number; last: number }[]>("served", 20_000, async (was, _, now) => {
     const full = !was || now - whole >= H, from = Math.floor((now - (full ? SHOWN + H : 2 * H)) / SLOT) * SLOT;
-    const rows = (await ask<{ credential: string; slot: unknown; last: unknown }>(servedSQL(from))).map(r => ({ key: r.credential, slot: Number(r.slot), last: Number(r.last) }));
+    const rows = (await ask<{ credential: string; slot: unknown; last: unknown }>(servedSQL(from, now))).map(r => ({ key: r.credential, slot: Number(r.slot), last: Number(r.last) }));
     if (full) { whole = now; return rows; }
     return was.filter(r => r.slot * SLOT < from && r.slot * SLOT >= now - SHOWN - H).concat(rows);
   });
-  const first = part<number | null>("first", H, async () => { const [r] = await ask<{ first: unknown; n: unknown }>(firstSQL); return Number(r?.n) ? Number(r!.first) : null; }, true);
+  const first = part<number | null>("first", H, async (_, __, now) => { const [r] = await ask<{ first: unknown; n: unknown }>(firstSQL(now)); return Number(r?.n) ? Number(r!.first) : null; }, true);
   const bars = (Object.keys(TOKEN_SPANS) as TokenSpan[]).map(span => part<Omit<Bars, "at" | "first">>(span, { "48h": 20_000, "7d": MIN, "30d": 5 * MIN }[span], async (_, __, now) => {
     const spec = TOKEN_SPANS[span], rows = await ask<{ credential: string; model: string; hour: unknown; tokens: unknown; errors429: unknown }>(source.tokensSQL(span, now) + ", max_threads=2");
     const starts = spanBuckets(spec, now), by: Bars["by"] = {};
@@ -267,9 +269,9 @@ export function routingAnswer(store: Store, source: {
     const drawn = rule === "reset" || rule === "off";
     // What names no account of the hub stands in the row as one more: the others' pause in which it was asked is no pause.
     // A request dated after now (another machine's clock) is left out of the stretches and of `last`, until its time comes.
-    const known_ = new Set(h?.accounts.map(a => a.key)), asked = h && served.value ? served.value.filter(r => r.slot * SLOT <= now).map(r => known_.has(r.key) ? r : { ...r, key: "" }) : [], spans = stretches(asked);
+    const known_ = new Set(h?.accounts.map(a => a.key)), asked = h && served.value ? served.value.filter(r => r.slot * SLOT <= now && r.last <= now).map(r => known_.has(r.key) ? r : { ...r, key: "" }) : [], spans = stretches(asked);
     const spansOf = (key: string) => (spans.get(key) ?? []).flatMap(([x, y]): Span[] => y > from ? [[Math.max(x, from), Math.min(y, now)]] : []);
-    const lastOf = (key: string) => asked.reduce<number | null>((n, r) => r.key === key && r.last > (n ?? 0) ? r.last : n, null);
+    const lastOf = (key: string, at = now) => asked.reduce<number | null>((n, r) => r.key === key && r.last <= at && r.last > (n ?? 0) ? r.last : n, null);
     const log = h ? changes(h.events, id => names.get(id), now) : [], turned = h ? since(log, !off) : null;
     const name = (key: string | undefined) => h?.accounts.find(a => a.key === key)?.name ?? null;
     const states: Record<string, "on" | "partly" | "off"> = { ON: "on", ON_WAIT_AT_CAP: "on", DEGRADED: "partly", OFF: "off" };
@@ -278,9 +280,9 @@ export function routingAnswer(store: Store, source: {
     const rows = (all: Part<Row[]>[]) => Object.fromEntries(Object.entries(list(all, n => n.split(" ")[1]!)).map(([k, v]) => [k, { at: v.at, rows: v.value.map(r => ({ ...r, on: r.on.map(key => name(key) ?? "an account the hub no longer has") })) }]));
     return {
       at: Math.max(p?.at ?? 0, hub.at) || firstAsked, failed: parts.filter(x => x.failed).map(x => x.name), wait: parts.filter(x => x.value === undefined && !x.failed).map(x => x.name),
-      accounts: h ? h.accounts.map(a => cardOf(a, to, sure, p, drawn, spansOf(a.key), lastOf(a.key), now)).sort((a, b) => Number(!!a.gone) - Number(!!b.gone) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key)) : null,
+      accounts: h ? h.accounts.map(a => cardOf(a, to, sure, p, drawn, spansOf(a.key), lastOf(a.key), lastOf(a.key, hub.at), now)).sort((a, b) => Number(!!a.gone) - Number(!!b.gone) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key)) : null,
       plan_at: p?.at ?? null, empty_at: drawn ? p?.empty_at ?? null : null, since: known ?? null, served_at: served.value ? served.at : null, loose: spansOf(""), loose_last: lastOf(""),
-      order: h ? { at: hub.at, state, off, rule, when: h.when, fable: name(h.fable ?? undefined), other: h.fable ? h.accounts.find(a => a.key !== h.fable)?.name ?? null : null,
+      order: h ? { at: before?.at ?? hub.at, state, off, rule, when: h.when, fable: name(h.fable ?? undefined), other: h.fable ? h.accounts.find(a => a.key !== h.fable)?.name ?? null : null,
         since: turned?.at ?? null, actor: turned?.actor ?? null, notice: noticeOf(h) } : null,
       off: h ? offStretches(h.events, off, now).filter(([, b]) => b > now - 30 * DAY) : [], log, lost: h ? h.lost : 0,
       bars: Object.fromEntries(Object.entries(list(bars, n => n)).map(([k, v]) => [k, { at: v.at, first: known ?? null, hours: v.value.hours, starts: v.value.starts,
@@ -291,8 +293,9 @@ export function routingAnswer(store: Store, source: {
 
   /** The answer: what is known, at once. Only the very first waits for the numbers, and not for long. */
   async function answer(force = false, long = false): Promise<RoutingAnswer> {
-    firstAsked ||= Date.now();
-    for (const x of partsOf(long)) x.ask(force);
+    const now = Date.now();
+    firstAsked ||= now;
+    for (const x of partsOf(long)) x.ask(force, now);
     // The plan is that of Usage limits: when that page has one, it is here too.
     if (numbers.some(x => x.running && (x === plan ? !source.limits.plan() : x.value === undefined))) {
       let timer: ReturnType<typeof setTimeout>;
