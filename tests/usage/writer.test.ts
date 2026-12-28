@@ -32,13 +32,14 @@ test('fresh writer processes share one counted use query every five minutes and 
   try {
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, 'ship.env'), 'CLICKHOUSE_URL=http://store.invalid');
+    // SQL counts every daily request in the week too. Omitting r7 would seed a corrupt cache on each tick.
     await writeFile(preload, `
       Date.now = () => Number(process.env.NOW);
       Bun.spawn = () => ({ stdout: new Blob(['{"files":[]}']).stream(), exited: Promise.resolve(0) });
       globalThis.fetch = async () => {
         console.log('query');
         return process.env.FAIL_STORE === 'true' ? new Response('', {status: 503})
-          : Response.json({data: [{v:'codex', r1:3}, {v:'antigravity', s7:4}]});
+          : Response.json({data: [{v:'codex', s1:1, s7:1, r1:3, r7:3}, {v:'antigravity', s7:4}]});
       };
     `);
     const runs = [];
@@ -55,6 +56,9 @@ test('fresh writer processes share one counted use query every five minutes and 
         JSON.stringify({ vendors: { codex: { use: { ...good.codex.use, observed_at } },
           antigravity: { use: { ...good.antigravity.use, observed_at } } } })),
       ...[{ observed_at: new Date(start + 30 * 60000).toISOString() },
+        ...['sessions', 'requests', 'input_tokens', 'output_tokens'].map(key => ({
+          '24h': { ...good.antigravity.use['24h'], [key]: good.antigravity.use['7d'][key] + 1 },
+        })),
         { source: 'other' }, { '7d': {} }, { '24h': { ...good.antigravity.use['24h'], requests: '3' } },
         { last_error: 'gap' }, { '24h': {} }, { extra: 'private' }].map(patch =>
         JSON.stringify({ vendors: { ...good, antigravity: { use: { ...good.antigravity.use, ...patch } } } })),
