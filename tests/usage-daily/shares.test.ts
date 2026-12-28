@@ -2,10 +2,11 @@ import { expect, test } from "bun:test";
 import type { ClickHouse } from "../../src/lib/clickhouse";
 import { refreshShares } from "../../src/usage-daily/shares";
 import { DAILY_COUNTERS } from "../../src/usage-daily/types";
+import { recentDay } from "../support/recent-day";
 
-const day = "2026-12-27", partition = "20261227";
+const day = recentDay(2), partition = day.replaceAll("-", "");
 const path = { machine: "fixture", path: "/fixture.jsonl" };
-const first = "20261227_1_1_0", second = "20261227_2_2_0";
+const first = `${partition}_1_1_0`, second = `${partition}_2_2_0`;
 
 // Copy the first insert (including ingested_at) into a spare table, then append
 // another distinct 100-token message to the original. EXCHANGE twice around
@@ -55,7 +56,7 @@ test("a checksum-only table exchange cannot pin 100 tokens over a stable 200", a
 
 test("a merge with identical rows keeps shares and trusts the merged part next time", async () => {
   const cached = await refreshShares(reader([first, second]).ch, null, day);
-  const merged = reader(["20261227_1_2_1"], false, 2);
+  const merged = reader([`${partition}_1_2_1`], false, 2);
   const next = await refreshShares(merged.ch, cached.state, day);
   expect(next.pathsRead).toBe(0);
   expect([...next.shares.values()][0]!.shares![0]!.input_tokens).toBe(200);
