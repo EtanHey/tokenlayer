@@ -11,9 +11,19 @@ export function recordGuard(max: number) {
   recordLimit(max);
   let bytes = 0;
   return (chunk: Uint8Array) => {
-    for (const c of chunk) {
-      bytes = c === 10 ? 0 : bytes + 1;
+    for (let start = 0; start < chunk.length;) {
+      // Include the possible LF immediately after the last allowed byte.
+      const end = start + Math.max(0, max - bytes) + 1;
+      const window = end < chunk.length ? chunk.subarray(0, end) : chunk;
+      const lf = window.indexOf(10, start);
+      if (lf >= 0) {
+        bytes = 0;
+        start = lf + 1;
+        continue;
+      }
+      bytes += window.length - start;
       if (bytes > max) throw Error(`history record exceeds ${max / HISTORY_DEFAULT_RECORD_BYTES} MiB`);
+      return;
     }
   };
 }
