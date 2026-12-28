@@ -405,7 +405,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             while (!deletedSize) {
               fd = openSync(path, "r");
               try {
-                const chunk = readCompleteLines(fd, offset, batchBytes, maxRecordBytes);
+                const chunk = readCompleteLines(fd, offset, batchBytes, maxRecordBytes, "ranges");
                 opened = chunk.opened;
                 if (!chunk.raw.length) break;
                 yield chunk;
