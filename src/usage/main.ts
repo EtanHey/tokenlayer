@@ -21,10 +21,12 @@ try {
   const body = await new Response(proc.stdout).text();
   if (await proc.exited !== 0) throw 0; // The outage fallback handles both transport and parse errors.
   const historyPath = join(dir, 'usage-history.jsonl');
-  const history = parseHistory(await Bun.file(historyPath).text().catch(() => ''));
-  const {history:nextHistory, ...published} = enrich(JSON.parse(body), history);
-  // History is best-effort; fresh hub telemetry must still publish.
-  await writeAtomic(historyPath, nextHistory.map(s => JSON.stringify(s)).join('\n') + '\n', 0o600).catch(() => {});
+  const history = await Bun.file(historyPath).text().catch(error => error?.code === 'ENOENT' ? '' : null);
+  const {history:nextHistory, ...published} = enrich(JSON.parse(body), parseHistory(history ?? ''));
+  // Publish fresh telemetry even when we cannot safely replace unread history.
+  if (history !== null) {
+    await writeAtomic(historyPath, nextHistory.map(s => JSON.stringify(s)).join('\n') + '\n', 0o600).catch(() => {});
+  }
   value = published;
 } catch {
   try {
