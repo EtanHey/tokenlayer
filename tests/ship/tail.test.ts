@@ -5,6 +5,7 @@ import { loadState } from "../../src/ship/state";
 import { errorClass } from "../../src/ship/heartbeat";
 import { join } from "node:path";
 import { readCompleteLines } from "../../src/ship/tail";
+import { RAW_BYTES } from "../../src/lib/clickhouse";
 import { shipOnce, type ShipOptions } from "../../src/ship/ship";
 import { aggregateLocalRoots } from "../../src/usage-daily/aggregate";
 
@@ -70,6 +71,42 @@ for (const mode of ["gone", "resume", "split", "replace", "shorten", "rewrite", 
       expect(loadState(statePath).files[path]).toEqual(checkpoint);
     });
 }
+
+test("plain shipping decodes only LF-inclusive ranges while text readers keep snapshots", async () => {
+  const path = join(dir, "mixed.jsonl"), statePath = join(dir, "state");
+  const a = '{"type":"user","text":"é🌱"}\r\n', b = '{"type":"user","text":"שלום"}\n';
+  const complete = Buffer.from("\n" + a + "\n" + b + "\n");
+  writeFileSync(path, Buffer.concat([complete, Buffer.from('{"text":"未')]));
+  const offsets = [1, 2 + Buffer.byteLength(a)];
+  const read = readCompleteLines(path, 0, 1024);
+  expect(read.raw).toEqual(complete);
+  expect(read.nextOffset).toBe(complete.length);
+  read.raw.fill(0);
+  expect(read.lines).toEqual([a, b].map((s, i) => ({
+    offset: offsets[i], bytes: Buffer.byteLength(s), text: s.slice(0, -1),
+  })));
+
+  type Row = { byte_offset: number; line_bytes: number; raw: string; [RAW_BYTES]: Buffer };
+  const rows: Row[] = [], conversions: string[] = [];
+  const original = Buffer.prototype.toString;
+  Buffer.prototype.toString = function (encoding, start, end) {
+    const value = original.call(this, encoding, start, end);
+    // Ignore harness detection on the file head and unrelated buffers.
+    if (encoding === "utf8" && this.equals(complete)) conversions.push(value);
+    return value;
+  };
+  try {
+    await shipOnce({
+      machine: "fixture", statePath, roots: [{ kind: "claude", dir }], rateBytesPerSec: 0,
+      clickhouse: { insert: async (_: string, batch: Row[]) => { rows.push(...batch); } } as ShipOptions["clickhouse"],
+    });
+  } finally { Buffer.prototype.toString = original; }
+  expect(loadState(statePath).files[path].offset).toBe(complete.length);
+  expect(rows.map(r => [r.byte_offset, r.line_bytes, r.raw, r[RAW_BYTES]])).toEqual(
+    [a, b].map((s, i) => [offsets[i], Buffer.byteLength(s), s, Buffer.from(s)]),
+  );
+  expect(conversions).toEqual([a, b]);
+});
 
 test("a lost offset fails instead of reporting EOF", () => {
   const path = join(dir, "short.jsonl");
