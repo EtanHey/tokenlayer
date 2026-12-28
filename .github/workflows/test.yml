@@ -30,11 +30,16 @@ jobs:
       - run: bun run typecheck
       # Main pushes only. Keep the cached archive separate from PATH and always fetch a fresh digest.
       - &clickhouse-package
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: ${{ runner.temp }}/clickhouse-common-static-${{ env.CH_RELEASE }}.${{ env.CH_BUILD }}-amd64.tgz
-          key: cleanup-ch-${{ env.CH_RELEASE }}.${{ env.CH_BUILD }}-amd64-tgz-v1
+          path: &archive-path ${{ runner.temp }}/clickhouse-common-static-${{ env.CH_RELEASE }}.${{ env.CH_BUILD }}-amd64.tgz
+          # Cache entries are immutable. Prefer the newest verified replacement over the legacy archive.
+          key: &archive-key cleanup-ch-${{ env.CH_RELEASE }}.${{ env.CH_BUILD }}-amd64-tgz-verified-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            cleanup-ch-${{ env.CH_RELEASE }}.${{ env.CH_BUILD }}-amd64-tgz-verified-
+            cleanup-ch-${{ env.CH_RELEASE }}.${{ env.CH_BUILD }}-amd64-tgz-v1
       - &clickhouse
+        id: clickhouse
         name: Install ClickHouse for required integrations
         # The release and build must match the package in ci.yml.
         run: |
@@ -43,18 +48,40 @@ jobs:
           cd "$RUNNER_TEMP/clickhouse-bin"
           pkg="clickhouse-common-static-${CH_RELEASE}.${CH_BUILD}-amd64.tgz"
           archive="$RUNNER_TEMP/$pkg"
+          fresh=false
+          download() {
+            curl -fsSLO "https://packages.clickhouse.com/tgz/stable/$pkg"
+            fresh=true
+          }
           if [[ -e "$archive" || -L "$archive" ]]; then
             [[ -f "$archive" && ! -L "$archive" ]] || exit 1
             mv -- "$archive" "$pkg"
           else
-            curl -fsSLO "https://packages.clickhouse.com/tgz/stable/$pkg"
+            download
           fi
           curl -fsSLO "https://packages.clickhouse.com/tgz/stable/$pkg.sha512"
-          sha512sum -c "$pkg.sha512"
+          verify() {
+            sha512sum -c "$pkg.sha512"
+          }
+          if ! verify; then
+            [[ "$fresh" == false ]] || exit 1
+            rm -- "$pkg"
+            download
+            verify
+          fi
           tar -xzf "$pkg" --strip-components=3 "${pkg%-amd64.tgz}/usr/bin/clickhouse"
           mv -- "$pkg" "$archive"
           rm -- "$pkg.sha512"
           echo "$RUNNER_TEMP/clickhouse-bin" >> "$GITHUB_PATH"
+          if [[ "$fresh" == true ]]; then
+            echo "fresh=true" >> "$GITHUB_OUTPUT"
+          fi
+      - &save-clickhouse-package
+        if: steps.clickhouse.outputs.fresh == 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: *archive-path
+          key: *archive-key
       # Same as ci.yml: without it, each local ClickHouse start can wait out a resolver timeout
       # for the runner's own hostname (about 5 s), which pushed #282's cold starts past test limits.
       - &runner-host
@@ -97,6 +124,7 @@ jobs:
       - *install
       - *clickhouse-package
       - *clickhouse
+      - *save-clickhouse-package
       - *runner-host
       - *scratch
       - run: bun scripts/test-temp-cleanup.ts serial
