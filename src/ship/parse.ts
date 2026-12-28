@@ -145,7 +145,17 @@ function codexColumns(o: Obj) {
  * The optional legacy state argument is ignored and never mutated.
  */
 export function parseLine(line: string, _legacyState?: FileState): ParsedLine {
+  return archiveColumns(line, tryParse(line));
+}
+
+export function parseProviderLine(line: string): { row: ParsedLine; fields: Obj } {
   const o = tryParse(line);
+  const row = archiveColumns(line, o);
+  // Even valid JSON can carry the invalid type. Keep the archive row but ignore provider fields.
+  return { row, fields: o && row.type !== "invalid" ? o : {} };
+}
+
+function archiveColumns(line: string, o: Obj | null): ParsedLine {
   if (!o) {
     return {
       ts: toClickHouseTime(0),

@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { parseLine, projectFromCwd, type FileState } from "./parse";
+import { parseProviderLine, projectFromCwd, type FileState } from "./parse";
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -33,9 +33,8 @@ export function kiroMetadata(path: string, previous = { cwd: "", model: "" }) {
 
 /** The observed usage_summary is per turn; context usage percentages are not billing usage. */
 export function parseKiro(line: string, state: FileState) {
-  const row = parseLine(line);
-  const o = row.type === "invalid" ? {} : obj(JSON.parse(line));
-  const p = obj(o.payload);
+  const { row, fields } = parseProviderLine(line);
+  const p = obj(fields.payload);
   const type = str(p.type);
   const summaries = Array.isArray(p.promptTurnSummaries) ? p.promptTurnSummaries : [];
   const credits = summaries.filter(s => obj(s).unit === "credit").map(s => obj(s).usage);
