@@ -1,4 +1,6 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
+import { judge } from "../../src/wake/filter";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -143,6 +145,23 @@ test("the serving file: when an outage began, and when the account came back by 
   expect([step(0, 0.5, []), step(1, 1, cold), step(2, 1, cold), step(3, 1, []), step(4, 0.1, [])]).toEqual([true, false, false, false, true]);
   expect(steps[4]!.outages.find(o => o.model === opus)).toEqual({ model: opus, from: iso(0), since: iso(4) });
   expect(steps[4]!.models[opus]!.since).toBe(iso(4));
+});
+test("a transient serving read failure preserves a sleeping Mac's return", () => {
+  const path = join(dir, "serving"), s = state(), accounts = [account("a")];
+  s.recovery = { a: { index: "a", result: "checked", checkedAt: at(2), idle: { at: at(2), five: 0, weekly: 0, fable: 0 } } };
+  const prior = publishServing(s, accounts, at(2), path);
+  prior.outages.push({ model: opus, from: iso(0), since: iso(2) });
+  const saved = JSON.stringify(prior);
+  writeFileSync(path, saved);
+  const read = spyOn(fs, "readFileSync").mockImplementationOnce(() => { throw Object.assign(Error("read failed"), { code: "EIO" }); });
+  try { expect(() => publishServing(s, accounts, at(3), path)).toThrow("read failed"); }
+  finally { read.mockRestore(); }
+  expect(readFileSync(path, "utf8")).toBe(saved);
+  const next = publishServing(s, accounts, at(4), path);
+  expect(judge([{ id: "test", title: "", project: "", source: "agent", model: opus, settled: false,
+    archived: false, snoozedUntil: null, snoozedByT3: false, resumes: false, parent: null, above: [],
+    latest: true, unstarted: false, stopped: false, run: 1, startedAt: at(0), refusedAt: at(1), refusal: { status: 503 } }],
+    next, {}, [], at(4))[0]).toMatchObject({ wake: true, since: iso(2) });
 });
 test("the serving file holds no account, and a damaged one starts over", () => {
   const path = join(dir, "hub-serving.json"); writeFileSync(path, "{");
