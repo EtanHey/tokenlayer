@@ -462,6 +462,13 @@
       try { paint(); } catch { /* The question still goes out, and its answer is drawn anew. */ }
     }
   }
+  // The first day belongs to the whole history, even when the week on screen is older or still loading.
+  function updateEarlier() {
+    let newest = shown();
+    for (const { a } of held.values()) if (a && (!newest || a.at > newest.at)) newest = a;
+    const first = newest?.first_day;
+    $("earlier").setAttribute("aria-disabled", String(span !== "week" || !first || (week ?? thisMonday()) <= mondayOf(first)));
+  }
   function paint() {
     const a = shown(), was = hand;
     bars = a ? a.periods : empty(span, week, today(now()));
@@ -472,10 +479,9 @@
     for (const r of a ? a.rows : []) for (const [k, name, n] of split3(r, by, family)) totals.set(k, [k, name, (totals.get(k)?.[2] ?? 0) + n]);
     ranked = [...totals.values()].sort((x, y) => y[2] - x[2]);
     for (const b of $("span").children) b.setAttribute("aria-pressed", String(b.dataset.value === span));
-    const first = [...held.values()].map((e) => e.a?.first_day).find(Boolean), monday = week ?? thisMonday();
     $("to-now").hidden = !week;
     $("later").setAttribute("aria-disabled", String(!week));
-    $("earlier").setAttribute("aria-disabled", String(span !== "week" || !first || monday <= mondayOf(first)));
+    updateEarlier();
     if (week || $("shown").textContent) put($("shown"), week ? days(week, plus(week, 6), today(now())) : "Now");
     ruler();
     card();
@@ -515,6 +521,7 @@
     e.running = false;
     e.failed = failed;
     if (k === key()) { busy = false; tell(); }
+    else updateEarlier();
   }
   const good = (e) => goodFor(e, week, now());
   /** The page's minute: its clock moves on, whether or not an answer comes. */
