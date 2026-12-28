@@ -12,7 +12,8 @@
 //
 // A run can see a temporary part. If a partition's signature differs before and after the checksum query, or if the
 // checksums read in the shares' own snapshot differ from that query, we forget its signature. The next run checks
-// that partition again even if the part has gone. A change undone between both signature reads can escape detection.
+// that partition again even if the part has gone. Check the checksum read's own part names too: a temporary
+// table exchange can be reversed between the signature reads. Equal names alone cannot detect different contents.
 //
 // The file is a cache. Nothing is ever added to it, so losing it, an older copy of it, or two runs that write it at once
 // cost time and never change a row. Missing, damaged, from other code or for another table: every path is read again.
@@ -61,12 +62,14 @@ const list = (values: readonly string[]) => values.map(sqlString).join(", ");
 export const pathPairs = (paths: readonly PathName[]) => paths.map((p) => `(${sqlString(p.machine)}, ${sqlString(p.path)})`).join(", ");
 const COUNTERS = DAILY_COUNTERS.flatMap((c) => [c, `gits_${c}` as const]);
 
-const SIGNATURES_SQL = `SELECT partition_id, hex(sipHash128(arraySort(groupArray((name, hash_of_all_files))))) AS signature
+const SIGNATURES_SQL = `SELECT partition_id, hex(sipHash128(arraySort(groupArray((name, hash_of_all_files))))) AS signature,
+       groupArrayIf(name, rows > 0) AS parts
 FROM system.parts WHERE database = 'tokenlayer' AND table = 'session_events' AND active
 GROUP BY partition_id`;
 
 /** One checksum per path and partition, over every column creditedCTEs reads except `raw`. NULL counts as the rule counts it. */
-const checksums = (rowFilter: string) => `SELECT e._partition_id AS partition, e.machine AS machine, e.path AS path,
+const checksums = (rowFilter: string, withParts = false) => `SELECT e._partition_id AS partition, e.machine AS machine, e.path AS path,
+       ${withParts ? "groupUniqArray(e._part) AS parts," : ""}
        toString(sum(cityHash64(e.generation, e.byte_offset, e.content_hash, e.ingested_at, e.ts, e.harness, e.session_id, e.cwd,
            e.type, e.role, ifNull(e.model, ''), e.message_id, e.token_total,
            ${DAILY_COUNTERS.map((c) => `ifNull(e.${c}, toUInt64(0))`).join(", ")}))) AS checksum,
@@ -75,7 +78,7 @@ FROM ${TABLE} AS e
 WHERE e.ts > toDateTime64(0, 3, 'UTC')${rowFilter}
 GROUP BY partition, machine, path`;
 
-export const checksumsSQL = (partitions: readonly string[]) => `${checksums(` AND e._partition_id IN (${list(partitions)})`)}
+export const checksumsSQL = (partitions: readonly string[]) => `${checksums(` AND e._partition_id IN (${list(partitions)})`, true)}
 ${readLimits()}`;
 
 /** The shares of some paths, and one more row per path (its `day` is empty) with the checksums of the rows they came from. */
@@ -115,9 +118,9 @@ async function originOf(ch: ClickHouse): Promise<{ origin: string; maxText: numb
   };
 }
 
-async function readSignatures(ch: ClickHouse): Promise<Record<string, string>> {
-  const rows = await ch.queryJSON<{ partition_id: string; signature: string }>(SIGNATURES_SQL);
-  return Object.fromEntries(rows.map((r) => [r.partition_id, r.signature]));
+async function readSignatures(ch: ClickHouse) {
+  const rows = await ch.queryJSON<{ partition_id: string; signature: string; parts: string[] }>(SIGNATURES_SQL);
+  return Object.fromEntries(rows.map((r) => [r.partition_id, r]));
 }
 
 export function loadState(file: string): State | null {
@@ -209,23 +212,32 @@ export async function refreshShares(ch: ClickHouse, stored: State | null, sinceD
   const { origin, maxText } = await originOf(ch);
   const usable = stored !== null && stored.origin === origin && stored.sinceDay <= sinceDay ? stored : null;
   const before = await readSignatures(ch);
-  const partitions = { ...before };
+  const partitions = Object.fromEntries(Object.entries(before).map(([id, row]) => [id, row.signature]));
   const known = usable?.partitions ?? {};
-  const unchanged = (id: string) => id in before && known[id] === before[id];
+  const unchanged = (id: string) => id in before && known[id] === before[id]!.signature;
   const changed = Object.keys(before).filter((id) => !unchanged(id)).sort();
 
   const sums = new Map<string, PathName & { seen: Record<string, Seen> }>();
   if (changed.length > 0) {
-    const rows = await ch.queryJSON<{ partition: string; machine: string; path: string; checksum: string; last_day: string; n: string | number }>(checksumsSQL(changed));
+    const rows = await ch.queryJSON<{ partition: string; machine: string; path: string; checksum: string; last_day: string; n: string | number; parts: string[] }>(checksumsSQL(changed));
     const after = await readSignatures(ch);
     for (const id of Object.keys(before)) {
-      if (before[id] !== after[id]) delete partitions[id];
+      if (before[id]!.signature !== after[id]?.signature) delete partitions[id];
     }
+    const observed = new Map(changed.map(id => [id, new Set<string>()]));
     for (const r of rows) {
+      for (const name of r.parts) observed.get(r.partition)!.add(name);
       const key = pathKey(r.machine, r.path);
       const entry = sums.get(key) ?? { machine: r.machine, path: r.path, seen: {} };
       entry.seen[r.partition] = [r.checksum, r.last_day, Number(r.n)];
       sums.set(key, entry);
+    }
+    for (const [id, names] of observed) {
+      // Missing timestamps are stored at the epoch. Such parts can be invisible to
+      // the checksum WHERE clause in either the daily or the old monthly layout.
+      if (id === "19700101" || id === "197001") continue;
+      const expected = before[id]!.parts;
+      if (names.size !== expected.length || expected.some(name => !names.has(name))) delete partitions[id];
     }
   }
 
