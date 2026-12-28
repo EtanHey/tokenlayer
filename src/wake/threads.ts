@@ -124,18 +124,25 @@ const NOTE = "i.type = 'system_notice' AND i.turn_item_id LIKE '%:signal:server-
  * Threads whose newest cut turn was cut by the relaunch: by the old server while it shut down (at or after `previous`,
  * its own start), or by the new one while it started. A Stop, by a person or by the parent, leaves a request on the turn
  * even when the relaunch then cut it; that is how the two are told apart.
+ * An earlier restart between observations needs its own evidence. The run must have begun on or after
+ * the previous server start, otherwise that server itself could have recovered it during our first look.
  */
-export function cutThreads(path: string, previous: number, startedAt: number, only?: string): Cut[] {
+export function cutThreads(path: string, previous: number, startedAt: number, only?: string): (Cut & { earlierRestart: boolean })[] {
   using db = new Database(path, { readonly: true });
-  const rows = db.query<Row & { run: number; later: number; continued: number; continuation: number; stop: number; turn: string | null; asked: number }, Record<string, string>>(`
+  const rows = db.query<Row & { run: number; earlier: number; later: number; continued: number; continuation: number; stop: number; turn: string | null; asked: number }, Record<string, string>>(`
 WITH f AS (
-  SELECT r.thread_id, max(r.ordinal) AS ordinal FROM orchestration_v2_projection_runs r
+  SELECT r.thread_id, max(r.ordinal) AS ordinal,
+    max(CASE WHEN r.completed_at < $started AND json_extract(i.payload_json, '$.title') = 'Server restarted' THEN r.ordinal END) AS earlier
+  FROM orchestration_v2_projection_runs r
   JOIN orchestration_v2_projection_turn_items i ON i.run_id = r.run_id AND ${NOTE}
   WHERE r.status = 'cancelled' AND r.completed_at >= $previous ${only === undefined ? "" : "AND r.thread_id = $only"}
-    AND (json_extract(i.payload_json, '$.title') = 'Server shut down' OR r.completed_at >= $started)
+    AND (json_extract(i.payload_json, '$.title') = 'Server shut down' OR r.completed_at >= $started
+      OR (json_extract(i.payload_json, '$.title') = 'Server restarted'
+        AND json_extract(r.payload_json, '$.startedAt') >= $previous
+        AND json_extract(r.payload_json, '$.startedAt') < r.completed_at))
   GROUP BY r.thread_id
 )
-SELECT ${THREAD}, r.ordinal AS run,
+SELECT ${THREAD}, r.ordinal AS run, f.earlier IS r.ordinal AS earlier,
   EXISTS (SELECT 1 FROM orchestration_v2_projection_runs l WHERE l.thread_id = r.thread_id AND l.ordinal > r.ordinal) AS later,
   EXISTS (SELECT 1 FROM orchestration_v2_projection_runs l WHERE l.thread_id = r.thread_id AND l.ordinal > r.ordinal
     AND json_extract(l.payload_json, '$.restartContinuationOfRunId') = r.run_id) AS continued,
@@ -147,7 +154,7 @@ SELECT ${THREAD}, r.ordinal AS run,
     AND i.type IN ('approval_request', 'user_input_request', 'secret_request')) AS asked
 FROM f ${FROM}`).all({ $previous: iso(previous), $started: iso(Math.max(previous, startedAt - 5 * 60_000)), ...(only === undefined ? {} : { $only: only }) });
   const thread = threadOf(db);
-  return rows.map((r): Cut => ({ ...thread(r), run: r.run, latest: !r.later, cutAt: time(r.completed_at), byT3: !!r.continued, continuation: !!r.continuation,
+  return rows.map(r => ({ ...thread(r), earlierRestart: !!r.earlier, run: r.run, latest: !r.later, cutAt: time(r.completed_at), byT3: !!r.continued, continuation: !!r.continuation,
     stopped: !!r.stop, over: r.turn !== null && ["completed", "failed", "interrupted"].includes(r.turn), asked: !!r.asked }));
 }
 

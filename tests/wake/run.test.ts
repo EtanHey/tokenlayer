@@ -109,6 +109,43 @@ test("wake batch on a stable server reads once at entry and once per message", a
   expect(reads).toBe(4);
 });
 
+test("an unseen six-minute boot leaves its restart cut open until the next server has had five minutes", async () => {
+  await pass(deps()); // A is the last server the helper sees before C.
+  runs(202, start); alive = [202];
+  const recovered = { ...cut(start + 500, "Server restarted"), began: start - minute };
+  t3State(state, [
+    { id: "work", runs: [recovered] },
+    { id: "stopped", runs: [{ ...recovered, stop: true }] },
+    { id: "failed", runs: [{ status: "failed", at: start - minute }] },
+    { id: "progress", runs: [recovered, { status: "completed", at: start + minute }] },
+    { id: "before-A", runs: [{ ...cut(start - 10 * hour + 500, "Server restarted"), began: start - 11 * hour }] },
+  ]);
+  restart(6, WAIT_MS - 1);
+  await pass(deps());
+  expect(sent).toEqual([]);
+  const observed = json("wake-relaunch.json").relaunch;
+  now++;
+  await pass(deps());
+  expect(sent).toEqual(["work"]);
+  expect(observed).toMatchObject({ cut: 0, olderOpen: 1 });
+  now += 12 * minute;
+  await pass(deps());
+  expect(sent).toEqual(["work"]);
+});
+
+test("an observed restart keeps its recorded interval when the next boot is six minutes later", async () => {
+  await relaunched([{ id: "work", runs: [{ ...cut(start + 500, "Server restarted"), began: start - minute }] }]);
+  restart(6);
+  await pass(deps());
+  expect(json("wake-memory.json").open.work.relaunch).toBe(iso(start));
+  expect(json("wake-relaunch.json").relaunch).toMatchObject({ cut: 0, olderOpen: 1 });
+  now += WAIT_MS;
+  await pass(deps());
+  await pass(deps());
+  expect(sent).toEqual(["work"]);
+  expect(json("wake-memory.json").continued.work.relaunch).toBe(iso(start));
+});
+
 test("another restart during T3's grace period keeps the cut and gives T3 five minutes again", async () => {
   await relaunched([interrupted()]);
   restart(2); await pass(deps());
