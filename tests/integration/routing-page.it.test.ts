@@ -35,6 +35,24 @@ afterAll(async () => {
   finally { home?.[Symbol.dispose](); }
 });
 
+test("future requests cannot displace a current session in either routing list", async () => {
+  const { sessionsSQL } = await import("../../src/dashboard/advice");
+  const now = Math.floor(Date.now() / H) * H;
+  await writer.exec("TRUNCATE TABLE tokenlayer.proxy_usage");
+  const current = Array.from({ length: 10 }, (_, i) => "current-" + i);
+  await writer.insert("proxy_usage", [...current, "future"].map((session_id, i) => ({
+    execution_id: session_id, session_id, provider: "claude", model: "claude-opus-5-5", total_tokens: i + 1,
+    ts: new Date(now + (i === 10 ? MIN : -MIN)).toISOString().replace("T", " ").replace("Z", ""),
+  })));
+  const lists = [];
+  for (const hours of [3, 24]) {
+    const rows = await reader.queryJSON<{ session_id: string }>(sessionsSQL(hours, now));
+    lists.push(rows.map(r => r.session_id).sort());
+  }
+  await writer.exec("TRUNCATE TABLE tokenlayer.proxy_usage");
+  expect(lists).toEqual([current, current]);
+}, 40_000);
+
 test("every part is answered through the hub's reader login, and who served is what the requests say", async () => {
   const now = Date.now(), sql = (ms: number) => new Date(ms).toISOString().replace("T", " ").replace("Z", "");
   const rows = (["a", "b"] as const).flatMap((id) => Array.from({ length: 30 }, (_, i) => ({ t: now - (id === "a" ? 6 : 3) * H + i * 5 * MIN, id, failed: false, status: 0 })))
