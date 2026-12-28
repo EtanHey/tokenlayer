@@ -1,11 +1,18 @@
-import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { afterEach, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { listJsonl } from "../../src/ship/ship";
 
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
 function tree() {
   mkdirSync(".local", { recursive: true });
-  return mkdtempSync(join(process.cwd(), ".local/discovery-"));
+  const dir = mkdtempSync(join(process.cwd(), ".local/discovery-"));
+  dirs.push(dir);
+  return dir;
 }
 
 function read(dir: string) {
