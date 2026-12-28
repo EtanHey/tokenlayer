@@ -15,8 +15,10 @@ export function kiroT3Sessions(path?: string, exists: (path: string) => boolean 
   try {
     if (!db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'orchestration_v2_projection_provider_threads'").get()) return new Set();
     const rows = db.query<{ id: string }, []>(`SELECT json_extract(payload_json, '$.nativeThreadRef.nativeId') AS id
-      FROM orchestration_v2_projection_provider_threads WHERE driver = 'kiro' AND json_type(payload_json, '$.nativeThreadRef.nativeId') = 'text'`).all();
-    return new Set(rows.map(r => r.id));
+      FROM orchestration_v2_projection_provider_threads WHERE driver = 'kiro' AND json_type(payload_json, '$.nativeThreadRef.nativeId') = 'text'`);
+    const ids = new Set<string>();
+    for (const { id } of rows.iterate()) ids.add(id);
+    return ids;
   } finally { db.close(); }
 }
 
