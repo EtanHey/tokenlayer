@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { ClickHouse, fixed } from "../lib/clickhouse";
-import { installErrorHandlers, writeErr, writeOut } from "../lib/egress";
+import { installErrorHandlers, writeBackfillReport, writeErr, writeOut } from "../lib/egress";
 import { expandHome, loadEnvFiles } from "../lib/env";
 import type { ShipRoot } from "../ship/ship";
 import { backfillDaily, formatClientMonthTable, formatHarnessMonthTable, formatLowerGroup } from "./backfill";
@@ -178,7 +178,7 @@ if (import.meta.main) {
       });
 
       if (parsed.json) {
-        writeOut(JSON.stringify(res, null, 2));
+        writeBackfillReport(res);
       } else {
         writeOut(
           `backfill-daily mode=${res.mode} replace=${res.replace} allow_lower=${res.allowLower} machine=${res.machine} since=${res.since ?? "all"} cutoff_day=${res.cutoffDay ?? "none"} agy_cutoff_day=${res.agyCutoffDay ?? "none"}`,
