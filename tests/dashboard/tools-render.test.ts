@@ -6747,9 +6747,17 @@ limitsTest("the hub comes back with the same accounts: Claude's missing days are
   const named = (await (await fetch(s.url + "api/limits")).json()).cards[0];
   // The server starts anew while the hub is silent. The page goes on naming the same two accounts.
   s.state.silent = true;
-  s.state.reply = (body) => { body.cards[0] = named; return Response.json(body); };
+  // Keep the page's first answer in flight through the first look back. The saved answer is already on screen.
+  const first = Promise.withResolvers<void>();
+  let held = false;
+  s.state.reply = async (body) => {
+    if (!held) { held = true; await first.promise; }
+    body.cards[0] = named;
+    return Response.json(body);
+  };
   s.swap("usual");
   await shared.goto(s.url);
+  await asksFor(() => held);
   await limitsView((m) => m.claude.left.startsWith("66%"));
   await step("earlier");
   await backView((m) => m.bands === 1 && m.still === 1);
@@ -6759,9 +6767,14 @@ limitsTest("the hub comes back with the same accounts: Claude's missing days are
     // The server gives its last answer at once and works out the next: have that one ready before the page asks.
     for (let i = 0; i < 100 && (await (await fetch(s.url + "api/limits")).json()).at < clock; i++) await Bun.sleep(5);
     await pageClock(ms);
-    const before = s.state.asked;
     await lookAway(false);
-    await asksFor(() => s.state.asked > before);
+    first.resolve();
+    // A busy page ignores the look. Try again until it saves this answer, even if the pending request supplied it.
+    for (const end = performance.now() + 5000; (await keptAnswer()).at < clock && performance.now() < end;) {
+      await Bun.sleep(5);
+      await lookAway(false);
+    }
+    expect((await keptAnswer()).at).toBe(clock);
     await Bun.sleep(60);
     return s.state.earlier.length - asked;
   };
