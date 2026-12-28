@@ -7,7 +7,7 @@ const H = 3_600_000, DAY = 24 * H, WEEK = 7 * DAY;
 const israelHour = (t: number) => Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", hour: "2-digit", hourCycle: "h23" }).format(t));
 /** Three days after Israel's clocks last changed, so that the change lies in the first days asked for. */
 const TODAY = (() => { let t = Math.floor(Date.now() / DAY) * DAY; while (israelHour(t) === israelHour(t - DAY)) t -= DAY; return t + 2 * DAY; })(), NOW = TODAY + 15 * H;
-type Read = { id: string; at: number; left: number; reset: number };
+type Read = { id: string; at: number; left: number; reset: number; window?: string };
 /** One reading an hour over weeks that each go from 100 to `low` and end at `reset` or whole weeks from it. */
 const weeks = (id: string, from: number, to: number, reset: number, low = 30): Read[] => Array.from({ length: Math.ceil((to - from) / H) }, (_, i) => {
   const at = from + i * H, end = reset + Math.ceil((at + 1 - reset) / WEEK) * WEEK;
@@ -33,7 +33,7 @@ function dashboard(rows: Read[], accounts = ["one"], held: string[] = [], averag
       const [from, until] = [...sql.matchAll(/fromUnixTimestamp64Milli\((\d+)\)/g)].map((m) => Number(m[1])) as [number, number];
       asked.push({ table, from, until });
       return own.filter((r) => r.at >= from && r.at < until).map((r) => claude ? { credential: name(r), meter: "weekly", at: r.at, u: (100 - r.left) / 100, reset: r.reset, available: r.at }
-        : { vendor: name(r), window: "7d", at: r.at, pct: 100 - r.left, reset: r.reset }) as T[];
+        : { vendor: name(r), window: r.window ?? "7d", at: r.at, pct: 100 - r.left, reset: r.reset }) as T[];
     } } });
   const get = (query = "", headers = {}) => handler(new Request("https://example.test/api/limits" + query, { headers: { "Tailscale-User-Login": "viewer", ...headers } }));
   const earlier = async (before: number) => { const r = await get("?before=" + before); expect(r.status).toBe(200); return await r.json() as any; };
@@ -238,6 +238,24 @@ test("a hub that has not answered since the start: the vendors have their line, 
   const both = await d.earlier(before);
   expect(at(d.card(both, "claude"), before - 2 * DAY)).toBe(at(d.card(both, "codex"), before - 2 * DAY));
   expect(d.card(both, "codex")).toEqual(d.card(alone, "codex"));
+});
+
+test("an earlier week keeps its meter window when a refresh changes it during the read", async () => {
+  const rows = weeks("codex", TODAY - 28 * DAY, NOW, TODAY + 2 * DAY), before = TODAY - WEEK;
+  const d = dashboard(rows, undefined, undefined, false), gate = Promise.withResolvers<void>();
+  const left = async () => d.card(await (await d.get()).json(), "codex").left;
+  expect(await left()).toBe(rows.at(-1)!.left);
+  d.state.slow = gate.promise;
+  const early = d.earlier(before);
+  for (let i = 0; i < 100 && !d.days("vendor_usage").includes("first"); i++) await Bun.sleep(1);
+  expect(d.days("vendor_usage")).toContain("first");
+  rows.push({ id: "codex", at: NOW + 1, left: 13, reset: TODAY + DAY, window: "5h" });
+  setSystemTime(NOW + 60_000);
+  for (let i = 0; i < 100 && await left() !== 13; i++) await Bun.sleep(1);
+  expect(await left()).toBe(13);
+  gate.resolve();
+  expect(at(d.card(await early, "codex"), before - DAY)).toBe(rows.find(r => r.at === before - DAY)!.left);
+  expect(d.card(await d.earlier(before), "codex").past).toEqual([]);
 });
 
 test("the hub comes back while an earlier read is under way: Claude's line is still missing, not empty", async () => {
