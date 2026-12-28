@@ -1,7 +1,7 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test";
 import { createHandler } from "../../src/dashboard/server";
 import { labelHash } from "../../src/lib/hash";
-import { H } from "../../src/limits/project";
+import { DAY, H } from "../../src/limits/project";
 
 test("failed warmup retries on the first request, with Grok allowances and the All models block", async () => {
   let calls = 0;
@@ -204,8 +204,12 @@ async function renewed(handler: (r: Request) => Promise<Response>) {
   return (await (await handler(viewer(false))).json() as any).cards;
 }
 
-test("a reading made just before the full hour and stored after it is not lost; the hour closes ten minutes late", async () => {
-  const hour = Math.floor(Date.now() / H) * H, asked: number[] = [];
+// At 00:10 UTC the average week also reads the newly closed day.
+const midnight = () => Math.floor(Date.now() / DAY) * DAY;
+const afternoon = () => midnight() + 13 * H;
+
+async function lateReading(hour: number) {
+  const asked: number[] = [];
   const rows = [{ vendor: "antigravity-gemini-weekly", window: "7d", at: hour - 2*H, pct: 20, reset: hour + 50*H }];
   const handler = createHandler({
     logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
@@ -226,8 +230,16 @@ test("a reading made just before the full hour and stored after it is not lost; 
     // Until ten past from the start of the hour before, then from the full hour. The late row stays.
     asked.length = 0;
     for (const minutes of [9, 11, 12]) expect(await left(minutes * 60_000)).toBe(55);
-    expect(asked).toEqual([-1, -1, -168, 0]);
+    return asked;
   } finally { setSystemTime(); }
+}
+
+test("a reading made just before the full hour and stored after it is not lost; the hour closes ten minutes late", async () => {
+  expect(await lateReading(afternoon())).toEqual([-1, -1, -168, 0]);
+});
+
+test("at ten past midnight the hour and the UTC day both close without losing the late reading", async () => {
+  expect(await lateReading(midnight())).toEqual([-1, -1, -168, -96, 0, 0]);
 });
 
 test("unmatched M1 readings stay separate through snapshot loss and M4 return", async () => {
@@ -306,7 +318,7 @@ test("hourly reads retry after failure and recover late vendor and Claude rows w
 });
 
 test("busy hour keeps all cards current and retries each failed week every five minutes", async () => {
-  const hour = Math.floor(Date.now()/H)*H, reset = hour + 40*H;
+  const hour = afternoon(), reset = hour + 40*H;
   let minute = 9;
   const attempts: number[] = [], stale: number[] = [], levels: number[] = [];
   const handler = createHandler({

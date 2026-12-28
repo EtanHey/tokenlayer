@@ -1,6 +1,6 @@
 // The Usage limits page without a browser: what the server adds to the answer for it, and the page's own reading of an
 // answer (src/dashboard/limits.js). The page in Chrome is tested at the end of tools-render.test.ts.
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
@@ -278,11 +278,19 @@ test("an answer with one value it cannot have is refused whole; its kept copy is
   expect(let_in).toEqual([]);
 });
 
+// The server dates its queries with Date.now(). Keep it on the same Saturday as the readings and the page.
+async function saturdayAnswer(scene: "busy" | "usual") {
+  setSystemTime(now);
+  try {
+    const d = limitsDashboard({ scene });
+    let r = await d.ask("/api/limits");
+    for (let i = 0; i < 100 && r.headers.has("X-Tokenlayer-Pending"); i++) { await settle(); r = await d.ask("/api/limits"); }
+    return await r.text();
+  } finally { setSystemTime(); }
+}
+
 test("an average week: read whole or the answer is refused, none in an answer from before it; the readout stops at its end, a view of earlier weeks has none", async () => {
-  const d = limitsDashboard({ scene: "busy", now: () => now });
-  let r = await d.ask("/api/limits");
-  for (let i = 0; i < 100 && r.headers.has("X-Tokenlayer-Pending"); i++) { await settle(); r = await d.ask("/api/limits"); }
-  const text = await r.text(), l = TL.usable(JSON.parse(text)).cards[0].limits[0], of = (b: any) => b.cards[0].limits[0];
+  const text = await saturdayAnswer("busy"), l = TL.usable(JSON.parse(text)).cards[0].limits[0], of = (b: any) => b.cards[0].limits[0];
   expect(plain(l.average)).toEqual(of(JSON.parse(text)).average);
   expect(Object.keys(l.average)).toEqual(["weeks", "per_h", "empty_at", "future"]);
   const damage: ((b: any) => void)[] = [(b) => { of(b).average.per_h = "1.4"; }, (b) => { delete of(b).average.empty_at; }, (b) => { of(b).average.future[1] = [now, null]; }, (b) => { of(b).average = 3; }];
@@ -351,7 +359,7 @@ test("the earlier stretches meet without a gap: what is still missing is asked f
 });
 
 test("an earlier view says nothing of what is ahead, and shows every reset once", async () => {
-  const answer = await (await limitsDashboard({ now: () => now }).ask("/api/limits")).json() as any, l = answer.cards[0].limits[0], reset = l.past_resets[0].t;
+  const answer = JSON.parse(await saturdayAnswer("usual")), l = answer.cards[0].limits[0], reset = l.past_resets[0].t;
   const older = { from: reset - 2 * DAY, until: reset + H, past: [{ kind: "read", pts: [[reset - 2 * DAY, 90], [reset, 20], [reset, 70], [reset + H, 69]] }],
     past_resets: [{ account: "x", t: reset, gain: 50, used_saved: false }] };
   const seen = plain(TL.pastOnly(l, [older]));
