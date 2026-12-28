@@ -230,6 +230,53 @@ test("ship daemon and deploy renderer include Homebrew in PATH", async () => {
 });
 
 
+const block = 256 * 1024;
+function fakeDecoder(input: Buffer, exit = 0): typeof spawnZstd {
+ return () => ({
+  stdout: (async function* () {
+   for (let i = 0; i < input.length; i += 4096) yield Buffer.from(input.subarray(i, i + 4096));
+  })(),
+  exited: Promise.resolve(exit), kill() {},
+ } as unknown as ReturnType<typeof spawnZstd>);
+}
+
+test.each([0, 4, block + 8])("resume discards complete prefix blocks at boundary + %i bytes", async extra => {
+ const prefix = 16 * block, offset = prefix + extra;
+ const input = Buffer.alloc(prefix + block + 8, 120);
+ for (let i = block - 1; i < input.length; i += block) input[i] = 10;
+ input.write("old\n", prefix);
+ input.set([0xff, 13, 10, 10, 97, 98, 99, 10], prefix + block);
+ // With a budget above the suffix size, the last concat is readZstd's final carry.
+ const concat = Buffer.concat;
+ let retained = { parts: 0, backingBytes: 0 };
+ Buffer.concat = (chunks, length) => {
+  const stores = new Set(chunks.map(chunk => chunk.buffer));
+  retained = { parts: chunks.length, backingBytes: [...stores].reduce((n, b) => n + b.byteLength, 0) };
+  return concat(chunks, length);
+ };
+ const batches = [];
+ try {
+  for await (const batch of readZstd("fixture", offset, 2 * block, fakeDecoder(input))) batches.push(batch);
+ } finally { Buffer.concat = concat; }
+ const eof = offset === input.length;
+ expect(batches).toHaveLength(eof ? 0 : 1);
+ if (!eof) {
+  expect(batches[0].raw.equals(input.subarray(offset))).toBe(true);
+  expect(batches[0].lines[0].offset).toBe(offset);
+  expect(batches[0].nextOffset).toBe(input.length);
+ }
+ expect(retained).toEqual(eof ? { parts: 0, backingBytes: 0 } : { parts: 2, backingBytes: block + 8 });
+});
+
+test("fully skipped blocks still enforce record limits, validation and decoder errors", async () => {
+ const input = Buffer.alloc(block, 120);
+ const read = (exit: number, blocks?: string[], cap?: number) =>
+  readZstd("fixture", block, 1, fakeDecoder(input, exit), blocks, cap).next();
+ await expect(read(0, undefined, 32)).rejects.toThrow("history record exceeds");
+ await expect(read(0, ["changed"])).rejects.toThrow("stream changed after validation");
+ await expect(read(1)).rejects.toThrow("zstd decode failed");
+});
+
 test("decoder copies chunks only linearly while building batches", async () => {
  const o=options("linear"),p=join(o.roots[0].dir,"r.jsonl.zst");
  const input=Buffer.from(('x'.repeat(1000)+'\n').repeat(20000)); compressed(p,input);
