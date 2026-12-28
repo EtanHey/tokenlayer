@@ -38,7 +38,7 @@ export type Step = {
   /** What verify proves, in words, for the dry-run listing. */
   checks: string;
   /** A second read-only check that runs on another Mac (the M4 ship's heartbeat lands in the M1's ClickHouse). */
-  health?: { mac: Mac; script: string; checks: string };
+  health?: { mac: Mac; script: string; checks: string; afterRestart?: string };
   /** Printed, never run. $BEFORE is replaced with what capture read. */
   rollback: string;
 };
@@ -194,8 +194,31 @@ wait_idle() {
 }
 fresh_runs() { [[ $2 =~ ^[0-9]+$ ]] && interval_sample "$1" fresh "$2"; }
 ran_ok() { interval_sample "$1" loaded; }`,
-    // The newest ship heartbeat of Mac $1 in the last 2 min is ok.
-    "beat_ok() { [[ $(chq \"SELECT argMax(result, ingested_at) FROM tokenlayer.ship_heartbeat WHERE machine = '$1' AND ingested_at > now() - 120\") == ok ]]; }",
+    // Health runs on M1 after the new PID check on either Mac (and after /ping for a store restart).
+    // Freeze the store's clock once, even if we have to retry the first read. No shared backup folder.
+    `beat_ok() {
+  local now result
+  if (( APPLIED )) && [[ -z $since ]]; then
+    now=$(chq "SELECT toUnixTimestamp64Milli(now64(3))") || return 1
+    [[ $now =~ ^[0-9]+$ ]] || return 1
+    since=" AND ingested_at > fromUnixTimestamp64Milli($now)"
+  fi
+  result=$(chq "SELECT argMax(result, ingested_at) FROM tokenlayer.ship_heartbeat WHERE machine = '$1' AND ingested_at > now() - 120$since") || return 1
+  [[ $result == ok ]]
+}
+wait_beat() {
+  local since=
+  if (( APPLIED )); then within 300 beat_ok "$1"; else within 120 beat_ok "$1"; fi
+}`,
+    // Rollback can be printed even for a failed apply. Publish only a complete copy.
+    `backup() {
+  local dest="$B/\${1##*/}" tmp
+  tmp=$(mktemp "$dest.XXXXXX") || return 1
+  if cp -p "$1" "$tmp" && cmp -s "$1" "$tmp" && mv -f "$tmp" "$dest"; then return 0; fi
+  echo "Could not back up $1" >&2
+  rm -f "$tmp"
+  return 1
+}`,
     'ping_ok() { curl -fsS -m 5 http://127.0.0.1:8123/ping >/dev/null; }',
     // The M4's private thread-title file landed on this Mac: non-empty, mode 600, written in the last 11 min (it sends at most every 10).
     'm4_titles_ok() { local f="$HOME/.config/tokenlayer/threads-m4.json"; [[ -s $f && $(stat -f %Lp "$f") == 600 ]] && (( $(date +%s) - $(stat -f %m "$f") < 660 )); }',
@@ -225,7 +248,7 @@ function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { 
     capture: interval ? `echo $(lf ${label} runs)` : `echo $(lf ${label} pid)`,
     apply: [
       'mkdir -m 700 -p "$B"',
-      `cp -p ${plist} "$B/"`,
+      `backup ${plist}`,
       drain ? `if plist_stale ${plist}; then action=repoint; else action=restart; fi; /opt/homebrew/bin/bun "$APP/scripts/deploy/jobs.ts" drain "$action"` :
         // setup.sh reloads what it renders. Reload an unchanged plist too: an earlier run may have stopped before its reload.
         // But not while the job is running: the bootout would kill that run (for hubupdate, perhaps mid-upgrade).
@@ -295,12 +318,13 @@ function bundle(o: Options, mac: Mac, name: string, entry: string, extra: { from
         '(cd "$APP" && /opt/homebrew/bin/bun build src/usage/m4-main.ts --target=bun --outfile "$TL/bin/.threads-m4.js.new")',
       ] : []),
       `{ ${digest(true)}; } > ${receipt} || exit 1`,
+      // Back up both files before replacing either one.
+      `if cmp -s "$TL/bin/.${name}.js.new" "${live}"; then changed=0; else changed=1; if [[ -e "${live}" || -L "${live}" ]]; then backup "${live}"; fi; fi`,
       ...(withTitles ? [
-        `if [[ -f "${titles}" ]]; then cp -p "${titles}" "$B/threads-m4.js"; fi`,
+        `if [[ -e "${titles}" || -L "${titles}" ]]; then backup "${titles}"; fi`,
         `mv -f "$TL/bin/.threads-m4.js.new" "${titles}"`,
       ] : []),
-      `if cmp -s "$TL/bin/.${name}.js.new" "${live}"; then changed=0; rm "$TL/bin/.${name}.js.new"; echo "${name}.js unchanged"; ` +
-        `else changed=1; cp -p "${live}" "$B/${name}.js" 2>/dev/null || true; mv "$TL/bin/.${name}.js.new" "${live}"; fi`,
+      `if (( changed )); then mv "$TL/bin/.${name}.js.new" "${live}"; else rm "$TL/bin/.${name}.js.new"; echo "${name}.js unchanged"; fi`,
       // Exclude every run started through this sample, even one just after the rename.
       `interval_sample ${label} baseline > "$B/${label}.runs" || exit 1`,
       `if (( changed )); then launchctl kickstart "$D/${label}"; fi`,
@@ -455,11 +479,11 @@ save_view 009 v_provider_usage_compare`,
     // ── Ship code on both Macs after the heartbeat table, before the ratchet snapshot (H1's order) ──
     launchJob(o, 'm1', 'ship', {
       title: 'M1 ship on the pinned release (writer login, R8 resume, R9 retry, H1 heartbeat)', from: 'R10 §4 B, R6, R8, R9, H1 deploy steps', after: ['m1-schema'],
-      health: { mac: 'm1', script: 'within 120 beat_ok m1', checks: 'an ok ship_heartbeat from m1 within 120 s' },
+      health: { mac: 'm1', script: 'wait_beat m1', checks: 'an ok ship_heartbeat from m1 within 120 s if skipped', afterRestart: 'a new ok heartbeat from m1 within 300 s' },
     }),
     launchJob(o, 'm4', 'ship', {
       title: 'M4 ship on the pinned release (waits for #192/#195; writer login)', from: 'R10 §4 (M4 after #192/#195), R6 §3, R8, R9, H1', after: ['m4-pin', 'm4-writer-env', 'm1-schema'],
-      health: { mac: 'm1', script: 'within 120 beat_ok m4', checks: 'an ok ship_heartbeat from m4 within 120 s (read on the M1)' },
+      health: { mac: 'm1', script: 'wait_beat m4', checks: 'an ok ship_heartbeat from m4 within 120 s if skipped', afterRestart: 'a new ok heartbeat from m4 on m1 within 300 s' },
     }),
     // ── The other M1 jobs on the checkout ──
     launchJob(o, 'm1', 'drain', { title: 'drain on the pinned release (writer login)', from: 'R10 §4 B, R6', after: ['m1-ship'] }),
@@ -486,7 +510,7 @@ save_view 009 v_provider_usage_compare`,
     launchJob(o, 'm1', 'modelcheck', { title: 'model and account check rendered from its template if installed (keeps its outbox)', from: 'docs/pinned-installs.md', after: ['m1-pin'] }, 'optional'),
     ...(o.clickhouseWindow ? [launchJob(o, 'm1', 'clickhouse', {
       title: 'ClickHouse server on the pinned release (restarts it: approved window only)', from: 'R10 §4 B (window only)', after: ['m1-dashboard', 'm1-drain', 'm4-ship'],
-      health: { mac: 'm1', script: 'within 60 ping_ok && within 120 beat_ok m1', checks: '/ping ok, then heartbeats land again' },
+      health: { mac: 'm1', script: 'within 60 ping_ok && wait_beat m1', checks: '/ping ok, then an ok m1 heartbeat within 120 s if skipped', afterRestart: '/ping to succeed, then a new ok heartbeat from m1 within 300 s' },
     })] : []),
     // ── Bundles ──
     bundle(o, 'm1', 'jev', 'src/jev/main.ts', { title: 'jev drain bundle (M1)', from: 'J2, Sol §5', after: ['m1-schema'] }),
@@ -505,7 +529,7 @@ save_view 009 v_provider_usage_compare`,
       idleJob: job('usage'),
       markerValid: '[[ $(plutil -extract ProgramArguments.0 raw "$LA/com.tokenlayer.usage.plist") == /opt/homebrew/bin/bun && $(lf com.tokenlayer.usage program) == /opt/homebrew/bin/bun ]]',
       capture: 'log="$HOME/Library/Logs/tokenlayer/usage.log"; if [[ -f $log ]]; then stat -f "%i %z" "$log"; else echo "0 0"; fi',
-      apply: ['mkdir -m 700 -p "$B"', 'cp -p "$LA/com.tokenlayer.usage.plist" "$B/"', 'wait_idle com.tokenlayer.usage || exit 1', '"$APP/scripts/deploy/setup.sh" usage'],
+      apply: ['mkdir -m 700 -p "$B"', 'backup "$LA/com.tokenlayer.usage.plist"', 'wait_idle com.tokenlayer.usage || exit 1', '"$APP/scripts/deploy/setup.sh" usage'],
       verify: `[[ $(plutil -extract ProgramArguments.0 raw "$LA/com.tokenlayer.usage.plist") == /opt/homebrew/bin/bun ]] || exit 1
 within 90 ran_ok com.tokenlayer.usage
 log="$HOME/Library/Logs/tokenlayer/usage.log"
@@ -742,7 +766,7 @@ free=$(df -g / | awk 'NR==2{print $4}')
         else if (isDone.code === 3) log('      state: known only once an earlier step has run: an apply run decides then');
         else log(`      state: ${already ? 'already in place: apply would be skipped' : s.apply.length ? 'would apply' : 'check only'}`);
         if (s.apply.length) log(`      commands:\n${indent(s.apply.join('\n'), '        $ ')}`);
-        log(`      check: ${s.checks}${s.health ? `; ${s.health.mac}: ${s.health.checks}` : ''}`);
+        log(`      check: ${s.checks}${s.health ? `; ${s.health.mac}: ${(!already && s.health.afterRestart) || s.health.checks}` : ''}`);
         if (s.rollback) log(`      rollback: ${paste(s.rollback, o, before[s.id])}`);
         if (!s.apply.length) {
           const v = await o.exec(s.mac, script(s.mac, s.verify), 'probe', s.id);
@@ -772,9 +796,11 @@ free=$(df -g / | awk 'NR==2{print $4}')
       if (v.out) log(indent(v.out));
       if (v.code !== 0) { failed = s; log(`      CHECK FAILED (exit ${v.code}): ${s.checks}`); break; }
       if (s.health) {
+        const waiting = applied && s.health.afterRestart;
+        if (waiting) log(`      waiting for ${waiting}`);
         const h = await o.exec(s.health.mac, script(s.health.mac, s.health.script, before[s.id], applied), 'verify', s.id);
         if (h.out) log(indent(h.out));
-        if (h.code !== 0) { failed = s; log(`      CHECK FAILED on ${s.health.mac} (exit ${h.code}): ${s.health.checks}`); break; }
+        if (h.code !== 0) { failed = s; log(`      CHECK FAILED on ${s.health.mac} (exit ${h.code}): ${waiting || s.health.checks}`); break; }
       }
       if (s.apply.length && (!already || s.done)) {
         const path = `"$MARK/${s.id}"`;

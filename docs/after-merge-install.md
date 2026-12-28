@@ -19,6 +19,7 @@ heavy-run --lane tokenlayer-install -- bun scripts/after-merge-install.ts --comm
   - **Never prints a secret value.** Env files are read only inside subshells.
 - Fix the cause of a failure and rerun. Completed jobs are skipped as long as their plists still follow `app/current`.
 - Each printed rollback removes that step's marker first. Jev on both Macs and usage on M4 compare installed bytes with SHA-256 checksums of the build outputs on every retry. This includes `threads-m4.js`. Missing or mismatched files or checksums trigger a rebuild.
+- Before replacing bundles or plists, the installer checks each backup byte for byte and stops if a copy fails or differs.
 - After installing the files, the bundle step records launchd’s run count before requesting a start. A later run must finish with exit 0 within 90 seconds. A run started during the build cannot qualify. A run started between the move and the sample also waits for the next scheduled run. A plain kickstart leaves an active job alone.
 - Matching files alone cannot finish the M4 usage plist or M1 ratchet step. After setup reloads the job, launchd must show Homebrew Bun and a completed run with exit 0. Ratchet saves a `.loaded` receipt as soon as setup succeeds so retrying the heartbeat checks leaves the posting job alone. Rollback clears that receipt too.
 
@@ -37,7 +38,7 @@ is missing. If a retry reused the snapshot, its rollback points to the first run
 | 7 | M1 | `setup.sh config` | the reader profile must be live before R5's views (R4, R5, R6) | live = render; 8 GiB server, 2 GiB reader query, window order, writer profile unchanged; no restart |
 | 8 | M4 | writer env | before the M4 ship restarts on the writer login (R6) | mode 600, user name |
 | 9 | M1 | [repo rule](repo-attribution.md) functions, schema 016 and its first fill, then 008a, 006, 009, 010a, 012 | view 006 copies the rule when it is created; the dashboard reads 016's table; prepare first-ingest storage and heartbeats before ship and ratchet-live | the rule names the repo in both T3 worktree layouts, tables and materialized views exist, 016's table is filled, view markers match and both views bind |
-| 10–11 | both | ship | before the ratchet snapshot (H1) | KeepAlive check and an ok heartbeat in 120 s |
+| 10–11 | both | ship | before the ratchet snapshot (H1) | After the new PID passes KeepAlive (or the restarted ClickHouse answers `/ping`), the installer samples ClickHouse time and waits up to 300 s for an OK heartbeat stored strictly later, keeping the 120 s check for skipped steps. |
 | 12–14 | M1 | drain, fable, dashboard | R10 §4 B, F3/F4, D1 | KeepAlive check, saved fable request applied, `/api/burn` returns rows |
 | 15–19 | M1 | hubupdate, agy-quota, forecast if installed, usage-daily, modelcheck if installed | scheduled jobs follow the pin and [their templates](#scheduled-jobs-follow-their-templates) | drift reads `ok <job>`, launchd uses `app/current` |
 | 20–21 | both | jev bundle | J2 | installed bundle matches the build and a run exits 0 |

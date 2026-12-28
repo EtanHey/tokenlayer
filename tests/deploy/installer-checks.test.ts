@@ -465,6 +465,105 @@ SETUP
   };
 }
 
+// Run the job and health scripts in independent shells. Only the M1 knows store time.
+for (const id of ['m1-ship', 'm4-ship', 'm1-clickhouse']) {
+  for (const scenario of ['old only', 'error then ok', 'skipped']) {
+    test(`restart heartbeat: ${id}, ${scenario}`, async () => {
+      const host = id === 'm4-ship' ? 'm4' : 'm1';
+      const label = 'com.tokenlayer.' + id.slice(3);
+      const m1 = retryFixture('m1-jev-bundle'), m4 = retryFixture('m4-jev-bundle');
+      const job = host === 'm4' ? m4 : m1;
+      const skipped = scenario === 'skipped';
+      const lines: string[] = [];
+      try {
+        expect(job.shell(`${prelude(host, options)}
+          echo "<string>$CUR/bin/job</string>" > "$LA/${label}.plist"
+          ${skipped ? `mkdir -p "$MARK"; touch "$MARK/${id}"` : ''}`).code).toBe(0);
+        let restarted = false, verified = false;
+        const outcome = await run({ ...options, clickhouseWindow: true, self: '/repo', apply: true,
+          log: line => { if (line.includes('waited=') || line.includes('waiting for')) lines.push(line); },
+          exec: async (mac, script, kind, key) => {
+            if (key !== id) return { code: 0, out: '' };
+            const health = kind === 'verify' && verified;
+            expect(mac).toBe(health ? 'm1' : host);
+            const fixture = mac === 'm1' ? m1 : m4;
+            const result = fixture.shell(script.replace('\nSELF=', `
+              sleep() { SECONDS=$((SECONDS + $1)); }
+              launchctl() {
+                if [[ $1 == kickstart ]]; then touch "$HOME/restarted"; return; fi
+                printf '\\tstate = running\\n\\tpid = %s\\n\\tprogram = %s/bin/job\\n' ${restarted ? 42 : 41} "$CUR"
+              }
+              ping_ok() { pinged=yes; }
+              chq() {
+                [[ $MAC == m1 ]] || return 1
+                if [[ $1 == 'SELECT toUnixTimestamp64Milli(now64(3))' ]]; then
+                  [[ ${id} != m1-clickhouse || \${pinged:-} == yes ]] || return 1
+                  echo $((500000 + SECONDS * 1000)); return
+                fi
+                [[ $1 == *"machine = '${host}'"* && $1 == *'ingested_at > now() - 120'* ]] || return 1
+                # Last OK arrives while kickstart stops the old PID, in the cutoff millisecond.
+                if [[ $1 != *'ingested_at > fromUnixTimestamp64Milli(500000)'* ]]; then echo ok
+                elif [[ ${quote(scenario)} == 'error then ok' ]]; then
+                  if (( SECONDS < 180 )); then echo error; else echo ok; fi
+                fi
+              }
+              ${health ? `trap 'echo waited=$SECONDS' EXIT` : ''}
+              SELF=`));
+            restarted = existsSync(join(job.home, 'restarted'));
+            if (kind === 'verify') verified = true;
+            return result;
+          } });
+        expect(restarted).toBe(!skipped);
+        expect(outcome.ok).toBe(scenario !== 'old only');
+        expect(lines.join('\n')).toContain('waited=' + (skipped ? 0 : scenario === 'old only' ? 300 : 180));
+        if (!skipped) expect(lines[0]).toContain(`heartbeat from ${host}`);
+        expect(existsSync(join(job.home, '.config/tokenlayer/after-merge', options.sha, id))).toBe(outcome.ok);
+      } finally { m1.close(); m4.close(); }
+    });
+  }
+}
+
+for (const file of ['usage.js', 'threads-m4.js', 'com.tokenlayer.usage.plist']) {
+  for (const code of [7, 0]) {
+    test(`rollback backup: partial ${file} copy returning ${code} stops before replacement`, () => {
+      const id = file.endsWith('.plist') ? 'm4-usage-plist' : 'm4-usage-bundle';
+      const f = retryFixture(id);
+      try {
+        const result = f.shell(`${prelude('m4', options)}
+          mkdir -p "$MARK"
+          echo old > "$TL/bin/threads-m4.js"
+          cp() {
+            if [[ $2 == */${file} ]]; then
+              local dest=$3
+              if [[ -d $dest ]]; then dest=$dest/${file}; fi
+              echo partial > "$dest"; return ${code}
+            fi
+            command cp "$@"
+          }
+          set +e
+          ( set -e
+            ${step(id).apply.join('\n')}
+          )
+          echo "exit=$?"
+          cat "$TL/bin/usage.js" "$TL/bin/threads-m4.js" "$LA/com.tokenlayer.usage.plist"
+          [[ ! -e "$B/${file}" ]]`);
+        expect(result.out).toMatch(/^exit=[1-9]\d*\nold\nold\nshim$/);
+        expect(result.code).toBe(0);
+        expect(f.actions()).toEqual(['old']);
+      } finally { f.close(); }
+    });
+  }
+}
+
+test('rollback backup: first install has no bundle to save', async () => {
+  const f = retryFixture('m4-usage-bundle');
+  try {
+    rmSync(join(f.home, '.config/tokenlayer/bin/usage.js'));
+    expect((await f.install()).ok).toBe(true);
+    expect(readFileSync(join(f.home, '.config/tokenlayer/bin/usage.js'), 'utf8')).toBe('built\n');
+  } finally { f.close(); }
+});
+
 for (const id of ['m4-usage-plist', 'm1-ratchet-live']) {
   test(`${id} retries after the file write, then skips a finished reload`, async () => {
     const f = retryFixture(id);
