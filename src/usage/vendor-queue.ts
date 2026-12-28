@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readdir, rm } from 'node:fs/promises';
 import { writeAtomic } from '../lib/atomic-write';
+import { writeErr } from '../lib/egress';
 import { join } from 'node:path';
 import { sendVendorBatch, type VendorEnvelope } from './vendor-transfer';
 
@@ -48,15 +49,21 @@ export async function queueVendorTransfer(config: string, snapshot: VendorEnvelo
 }
 
 /** Read a bounded set of delivered files. A collector acknowledges only after ClickHouse confirms the insert. */
-export async function readVendorInbox(config: string) {
+export async function readVendorInbox(config: string, log: (message: string) => void = writeErr) {
   const dir = join(config, 'vendor-inbox');
-  const files = (await readdir(dir).catch(() => [])).filter(name => inboxName.test(name)).sort().slice(0, 2);
-  const entries = await Promise.all(files.map(async name => ({
-    name, text: await readBounded(join(dir, name), (BATCH + 1) * VENDOR_SNAPSHOT_BYTES).catch(() => null),
-  })));
-  const readable = entries.filter(e => e.text !== null);
+  const files = (await readdir(dir).catch(() => [])).filter(name => inboxName.test(name)).sort();
+  const readable: string[] = [], snapshots: string[] = [];
+  let unreadable = 0;
+  for (const name of files) {
+    const text = await readBounded(join(dir, name), (BATCH + 1) * VENDOR_SNAPSHOT_BYTES).catch(() => null);
+    if (text === null) { unreadable++; continue; }
+    readable.push(name);
+    for (const line of text.split('\n')) if (line) snapshots.push(line);
+    if (readable.length === 2) break;
+  }
+  if (unreadable) log(`Unreadable vendor inbox files: ${unreadable}`);
   return {
-    snapshots: readable.flatMap(e => e.text!.split('\n').filter(Boolean)),
-    ack: async () => { await Promise.all(readable.map(e => rm(join(dir, e.name), {force:true}))); },
+    snapshots,
+    ack: async () => { await Promise.all(readable.map(name => rm(join(dir, name), {force:true}))); },
   };
 }

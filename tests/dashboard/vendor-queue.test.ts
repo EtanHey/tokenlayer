@@ -6,6 +6,30 @@ import { vendorCollector } from '../../src/dashboard/vendor-history';
 import { queueVendorTransfer, readVendorInbox } from '../../src/usage/vendor-queue';
 import { envelope, sendVendorBatch } from '../../src/usage/vendor-transfer';
 
+function reading(at: number, sent = at) {
+  return JSON.stringify(envelope({codex:{pct:12,window:'7d',observed_at:new Date(at).toISOString(),stale:false}}, sent));
+}
+
+test('unreadable batches stay and are counted once per pass without blocking two readable batches', async () => {
+  const root = await mkdtemp(join(tmpdir(),'vendor-inbox-'));
+  try {
+    const dir = join(root,'vendor-inbox'), now = Date.now();
+    await mkdir(dir);
+    for (const name of ['batch-000001','batch-000002']) await mkdir(join(dir,name));
+    for (const i of [3,4,5]) await Bun.write(join(dir,`batch-00000${i}`),reading(now-i*60000));
+    const logs:string[] = [], rows:unknown[] = [];
+    const collect = vendorCollector({queryJSON:async () => [], insert:async (_,batch) => { rows.push(...batch); }},
+      async () => ({error:'unavailable'}), () => now, async () => null,
+      {inbox:() => readVendorInbox(root, message => logs.push(message))});
+    await collect();
+    expect(rows).toHaveLength(2);
+    await collect();
+    expect(rows).toHaveLength(3);
+    expect(logs).toEqual(Array(2).fill('Unreadable vendor inbox files: 2'));
+    expect((await readdir(dir)).sort()).toEqual(['batch-000001','batch-000002']);
+  } finally { await rm(root,{recursive:true,force:true}); }
+});
+
 test('replays the M4 queue into durable M1 storage after downtime and waits for a confirmed insert', async () => {
   const temp = await mkdtemp(join(tmpdir(),'vendor-queue-'));
   const m1 = join(temp,'m1'), m4 = join(temp,'m4');
