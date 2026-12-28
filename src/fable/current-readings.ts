@@ -22,7 +22,10 @@ export function quotaKey(q: Observation["quota"]) {
 export function currentReadings(r: RecoveryCheck | undefined, c: Observation, now: number) {
   const FABLE = "claude-fable-5-2", isFable = (m = "") => m.startsWith("claude-fable-");
   const own = r?.index === c.auth_index ? r : undefined;
-  const waits = (c.cooldowns ?? []).filter(x => Date.parse(x.retry_at ?? "") > now || (x.remaining_seconds ?? 0) > 0);
+  const waits = (c.cooldowns ?? []).filter(x => {
+    const ms = Date.parse(x.retry_at ?? "");
+    return Number.isFinite(ms) ? ms > now : (x.remaining_seconds ?? 0) > 0;
+  });
   // The flag alone is a hold too: the hub need not date it.
   const held = c.quota_blocked || waits.some(x => x.reason === "quota");
   const old = held ? undefined : own?.superseded;
