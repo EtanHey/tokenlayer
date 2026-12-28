@@ -36,11 +36,14 @@ describe.skipIf(!clickhouseBinary())("ratchet row jev_unreconciled_24h → real 
   /** The row's own command against the local server; HOME is empty so no real credentials are read. */
   const measure = () => {
     const run = Bun.spawnSync(["bash", "-c", row!.command], {
+      timeout: 20_000,
       cwd: join(import.meta.dir, "../.."),
       env: childEnv({ HOME: join(dir, "home"), CLICKHOUSE_URL: ch.client.config.url, CLICKHOUSE_USER: "default", CLICKHOUSE_PASSWORD: "", CLICKHOUSE_DB: "tokenlayer" }),
     });
     expect({ exit: run.exitCode, stderr: run.stderr.toString().slice(-500) }).toEqual({ exit: 0, stderr: "" });
-    return Number(run.stdout.toString().trim().split("\n").pop());
+    const count = run.stdout.toString().trim().split("\n").pop()!;
+    expect(count).toMatch(/^\d+$/);
+    return Number(count);
   };
 
   test("the row exists, runs on the M1 and allows no unreconciled call", () => {
@@ -58,7 +61,7 @@ describe.skipIf(!clickhouseBinary())("ratchet row jev_unreconciled_24h → real 
     const value = measure();
     expect(value).toBe(1);
     expect(evaluate(row, value)).toBe(false);
-  });
+  }, 30_000);
 
   test("its late reconciliation clears the row", async () => {
     ledger([
@@ -71,7 +74,7 @@ describe.skipIf(!clickhouseBinary())("ratchet row jev_unreconciled_24h → real 
     const value = measure();
     expect(value).toBe(0);
     expect(evaluate(row, value)).toBe(true);
-  });
+  }, 30_000);
 
   test("FINAL keeps the measured cost and tokens after a ledger copy disappears", async () => {
     const reservation = line("reservation", 5, 30);
