@@ -1,6 +1,6 @@
 import { CLAUDE_LOOKBACK, measuredPace, predictClaude } from '../forecast/claude-prediction';
 import { authBlocked } from '../lib/credential-serving';
-import { sameWeek } from '../steer/weekly-order';
+import { matchesWeeklyReset } from '../fable/current-readings';
 import { claudeReading, claudeSummary, recoveryMeter } from './claude-meter';
 import { accountFreshness, snapshot, projection } from './snapshot';
 import { labelHash } from '../lib/hash';
@@ -38,7 +38,7 @@ function reading(quota: any, name: string, recovery: unknown, now: number) {
   };
   // Older transfers can still carry the previous week's meter.
   const m = name === '7d' && header.utilization === null && header.reset ? recoveryMeter(recovery, now) : null;
-  const past = m && m.observedAt <= header.observedAt && !sameWeek(m.reset, header.reset) ? m : null;
+  const past = m && header.reset && m.observedAt <= header.observedAt && !matchesWeeklyReset(m.reset, header.reset, now) ? m : null;
   const selected = claudeReading(header, past ? null : recovery, now);
   return {past, pct:selected.utilization === null ? null : round(selected.utilization*100),
     status:selected.status === 'unknown' ? null : selected.status,

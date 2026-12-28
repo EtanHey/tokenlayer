@@ -4,8 +4,16 @@ import { sameWeek } from "../steer/weekly-order";
 import { recoveryMeter } from "../usage/claude-meter";
 import type { Observation, RecoveryCheck } from "./core";
 
-// The usage writer runs these two functions on the hub from their own text (src/usage/recovery-transfer.ts), so they may
+// The usage writer runs these functions on the hub from their own text (src/usage/recovery-transfer.ts), so they may
 // call only each other, sha256Hex, the shared meter and header readers.
+/** The hub can still name the original deadline or have advanced to the inferred week. */
+export function matchesWeeklyReset(saved: number | null, header: number, now: number) {
+  if (sameWeek(saved, header)) return true;
+  if (saved === null || saved > now) return false;
+  const week = 7 * 86400000;
+  return sameWeek(saved + (Math.floor((now - saved) / week) + 1) * week, header);
+}
+
 /** One reading, exactly: when it was taken and every header in it. */
 export function quotaKey(q: Observation["quota"]) {
   return sha256Hex(JSON.stringify([q?.observed_at,
@@ -88,7 +96,7 @@ export function currentReadings(r: RecoveryCheck | undefined, c: Observation, no
     if (!scoped && other && other.observedAt <= time(q)) {
       // Read the reported deadline even if it has passed. Only the past keeps the older point.
       const { reset7dMs, util7d } = quotaFacts(account, 0, false);
-      if (util7d === null && reset7dMs && !sameWeek(other.reset, reset7dMs)) {
+      if (util7d === null && reset7dMs && !matchesWeeklyReset(other.reset, reset7dMs, now)) {
         measured.weekly = { utilization: other.utilization, observedAt: other.observedAt, reset: other.reset };
         return;
       }

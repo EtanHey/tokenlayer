@@ -1,7 +1,6 @@
 import type { Observation } from "../fable/core";
-import { currentReadings } from "../fable/current-readings";
+import { currentReadings, matchesWeeklyReset } from "../fable/current-readings";
 import type { ResetState } from "../fable/reset";
-import { sameWeek } from "../steer/weekly-order";
 import { claudeReading } from "../usage/claude-meter";
 import type { readVendorSnapshot } from "../dashboard/vendors";
 import { claudeLiveSQL, vendorLiveSQL, toMs, type ClaudeRow, type VendorRow } from "../forecast/history";
@@ -138,7 +137,7 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
           : { at: current.observedAt!, left: 100 - q.utilization! * 100, reset: toMs(q.reset) });
       if (selected === undefined && id === "weekly" && current.reset && current.observedAt) {
         const last = samples.filter(s => s.at <= now && validReading(s)).sort((a,b) => a.at - b.at).at(-1);
-        if (last && last.at <= current.observedAt && !sameWeek(last.reset, current.reset)) selected = null;
+        if (last && last.at <= current.observedAt && !matchesWeeklyReset(last.reset, current.reset, now)) selected = null;
       }
       const cool = Math.max(0, ...(c.cooldowns ?? []).filter(x => x.scope === "credential").map(x =>
         Math.max(Date.parse(x.retry_at ?? "") || 0, now + (x.remaining_seconds ?? 0) * 1000)));
