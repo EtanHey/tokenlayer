@@ -89,7 +89,7 @@ export async function inspectZstd(path: string, prefixEnd: number, spawn = spawn
 /** Explicit caps bound records; unset uses the legacy 64 MiB carry check. Offsets are decoded bytes. */
 export async function* readZstd(path: string, offset: number, budget: number, spawn = spawnZstd, blocks?: string[], maxRecordBytes?: number): AsyncGenerator<ReadResult> {
   const guard = maxRecordBytes === undefined ? undefined : recordGuard(maxRecordBytes);
-  let skipped = 0, size = 0;
+  let skipped = 0, size = 0, complete = 0, boundary = 0;
   let parts: Buffer[] = [];
   const target = Math.min(Math.max(1, budget), LEGACY_DECODED_BYTES);
   for await (const chunk of decode(path, spawn, blocks)) {
@@ -100,13 +100,20 @@ export async function* readZstd(path: string, offset: number, budget: number, sp
     const part = chunk.subarray(skip);
     parts.push(part); size += part.length;
     const end = part.lastIndexOf(10) + 1;
-    if (size >= target && end) {
-      parts[parts.length - 1] = part.subarray(0, end);
-      const raw = Buffer.concat(parts, size - part.length + end);
+    if (end) {
+      complete = size - part.length + end;
+      boundary = parts.length - 1;
+    }
+    // The last LF may be several blocks behind us when a long line spans the budget.
+    if (size >= target && complete) {
+      const raw = Buffer.concat(parts, complete);
+      parts = parts.slice(boundary);
+      size -= complete;
+      parts[0] = parts[0].subarray(parts[0].lastIndexOf(10) + 1);
+      if (!parts[0].length) parts.shift();
+      complete = 0;
       yield splitLines(raw, offset);
       offset += raw.length;
-      const tail = part.subarray(end);
-      parts = [tail]; size = tail.length;
     }
     if (!guard && size > LEGACY_DECODED_BYTES) throw new Error("decoded line exceeds 64 MiB limit");
   }
