@@ -1,5 +1,6 @@
 import { FIXTURE_HOME, recentDay } from "../support/recent-day";
-import { expect, test } from "bun:test";
+import { expect, onTestFinished, test } from "bun:test";
+import { rmSync } from "node:fs";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dryRun, manifest, sha256, type Inventory } from "../../src/archaeology/pipeline";
@@ -10,7 +11,12 @@ import { expectHeld } from "./hold";
 import { readCompleteLines } from "../../src/ship/tail";
 import { parseLine } from "../../src/ship/parse";
 
-const scratch = () => { mkdirSync(".local", { recursive: true }); return realpathSync(mkdtempSync(".local/archaeology-blockers-")); };
+const scratch = () => {
+  mkdirSync(".local", { recursive: true });
+  const dir = realpathSync(mkdtempSync(".local/archaeology-blockers-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+};
 const row = (member_path: string, bytes: Buffer, overrides: Partial<Inventory> = {}): Inventory => ({ machine: "m4", source_kind: "live", container: "", member_path, session_id: "session", harness: "claude", bytes: String(bytes.length), lines: "1", first_ts: recentDay(40), last_ts: recentDay(40), cwd: `${FIXTURE_HOME}/Gits/example`, sha256: sha256(bytes), mtime: "", ...overrides });
 const read = (bytes: Buffer) => async () => (async function* () { yield bytes; })();
 
@@ -44,6 +50,21 @@ for (const scenario of ["LF blanks", "BOM"] as const) test.skipIf(!clickhouseBin
     const lines=readCompleteLines(path,0,bytes.length).lines;
     const projected=lines.map(l=>({...parseLine(l.text),raw:bytes.subarray(l.offset,l.offset+l.bytes).toString(),byte_offset:l.offset,content_hash:sha256(bytes.subarray(l.offset,l.offset+l.bytes)),line_bytes:l.bytes}));
     expect(projected).toHaveLength(4);
+    const expected = [
+      (scenario === "BOM" ? "\ufeff" : "") + '{"sessionId":"session","type":"user"}\n',
+      '{"sessionId":"session","type":"assistant"}\r\n', "\r\n", " \n",
+    ];
+    expect(projected.map(r => r.raw)).toEqual(expected);
+    const shipped = await local.client.queryJSON<{ content_hash: string }>(
+      "SELECT content_hash FROM tokenlayer.session_events FINAL ORDER BY byte_offset");
+    expect(shipped.map(r => r.content_hash)).toEqual(expected.map(line => sha256(Buffer.from(line))));
+    const report = await dryRun(manifest([row(path, bytes)], [], { m4: [dir] }), {
+      existing: shipped.map(r => ["m4", "session", path, r.content_hash, 1]),
+      read: read(bytes),
+    });
+    expect(report.live_rows).toBe(expected.length);
+    expect(report.skip_live).toBe(expected.length);
+    expect(report.needs_shipper_backfill).toBe(0);
     const fields = "ts,session_id,session_alias,project,cwd,type,role,model,message_id,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,reasoning_tokens,raw,byte_offset,content_hash,line_bytes";
     const stored = await local.client.queryJSON(`SELECT ${fields} FROM tokenlayer.session_events FINAL ORDER BY byte_offset`);
     expect(projected.map(r => Object.fromEntries(fields.split(",").map(k => [k, Reflect.get(r, k)])))).toEqual(stored);
