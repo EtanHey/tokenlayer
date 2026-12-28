@@ -1,4 +1,5 @@
 import { redactText, redactVerifiedFilePath } from './redact';
+import type { BackfillResult } from '../usage-daily/backfill';
 import { closeSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, dirname, isAbsolute } from 'node:path';
@@ -55,6 +56,12 @@ export function formatError(error: unknown): string {
 }
 export function writeOut(message: string): void {
   process.stdout.write(sanitizeOutput(message) + '\n');
+}
+
+// Keep numeric sessions and reasoning_tokens out of the text assignment matcher.
+export function writeBackfillReport(report: BackfillResult): void {
+  process.stdout.write(JSON.stringify(report, (_key, value: unknown) =>
+    typeof value === 'string' ? sanitizeOutput(value) : value, 2) + '\n');
 }
 
 export type ReadCostReceipt = {
