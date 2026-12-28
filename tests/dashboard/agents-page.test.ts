@@ -36,6 +36,26 @@ function daysOf(sql: string, now: number) {
 const asked = (d: ReturnType<typeof agentsDashboard>, now: number) => d.state.asked.splice(0).map((sql) => daysOf(sql, now)!);
 const hourAt = (a: AgentsAnswer, t: number, id: Mac | "both" = "m4") => a.hours[id][Math.floor((t - a.hours.from) / H)];
 
+test("combined hours exclude writes after the last good heartbeat of a missing Mac", async () => {
+  const now = midnight(Date.now(), 1) + 12 * H, hour = now - H, words = heardFrom(now);
+  words.m1 = { ...words.m1, last: hour - 90 * MIN };
+  const a = await answer({ now: () => now, words, writes: [
+    write("m1", "late", hour + 10 * MIN), write("m4", "present", hour + 10 * MIN),
+  ] });
+  expect([hourAt(a, hour, "m1"), hourAt(a, hour, "m4"), hourAt(a, hour, "both")]).toEqual([null, 1, 1]);
+});
+
+test("the running hour and six-hour bar count only the Mac still reporting", async () => {
+  const now = midnight(Date.now(), 1) + 12 * H + 30 * MIN, words = heardFrom(now);
+  words.m4 = { ...words.m4, last: now - H };
+  const a = await answer({ now: () => now, words, writes: [
+    write("m4", "late", now - MIN), write("m1", "present", now - MIN),
+  ] });
+  for (const bars of [a.hours, a.six])
+    expect([bars.m1.at(-1), bars.m4.at(-1), bars.both.at(-1)]).toEqual([1, null, 1]);
+  expect([a.both.now, a.both.hour]).toEqual([1, 1]);
+});
+
 // ---------- the server's part ----------
 test("a conversation seen on both Macs counts once for both, and only counts leave the server", async () => {
   const now = SATURDAY + 37 * MIN, d = agentsDashboard({ now: () => now, words: heardFrom(now), writes: [

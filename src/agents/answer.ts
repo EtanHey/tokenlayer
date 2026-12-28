@@ -215,9 +215,13 @@ export function agentsAnswer(store: Store, warm = false) {
     }
     const missing = (t: number) => unread.some(([a, z]) => t >= a && t < z);
     const seen = MACS.filter(m => known[m][1] > 0), late = (m: Mac) => known[m][1] < now, live = seen.filter(m => !late(m));
-    /** A bar's count: null outside what is known or read. Both together: null only where no Mac is known. */
-    const bar = (cell: Cell | undefined, who: typeof ALL[number], start: number, end: number) =>
-      !missing(start) && (who === "both" ? MACS : [who]).some(m => end > known[m][0] && start <= known[m][1]) ? cell?.[who] ?? 0 : null;
+    /** The distinct union can include writes after a Mac's last good word. Use it only when both Macs cover the bar. */
+    const bar = (cell: Cell | undefined, who: typeof ALL[number], start: number, end: number) => {
+      if (missing(start)) return null;
+      const macs = (who === "both" ? MACS : [who]).filter(m => end > known[m][0] && start <= known[m][1]);
+      if (!macs.length) return null;
+      return cell?.[macs.length === 2 ? "both" : macs[0]!] ?? 0;
+    };
     const usual = (who: typeof ALL[number]) => {
       const macs = who === "both" ? seen : [who], all: number[] = [];
       if (!macs.length || macs.some(m => !live.includes(m))) return null; // the last hour is not known either
