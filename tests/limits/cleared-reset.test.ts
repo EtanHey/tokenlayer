@@ -56,6 +56,17 @@ for (const kind of ["refused", "held"] as const) test("a new refusal or renewed 
   for (const l of (await answer(kind)).limits) expect(l.left).toBe(0);
 });
 
+test("a past retry date beats a stale countdown after a confirmed clear", () => {
+  const now = Date.now(), a = observed("a", 1, 1);
+  Object.assign(a, { provider: "claude", account_type: "oauth" });
+  a.quota!.observed_at = new Date(now - H).toISOString();
+  a.quota!.signals!["Anthropic-Ratelimit-Unified-7d-Status"] = "rejected";
+  a.quota_blocked = false;
+  a.cooldowns = [{ scope: "credential", reason: "quota", retry_at: new Date(now - 1000).toISOString(), remaining_seconds: 120 }];
+  const check: RecoveryCheck = { index: "a", checkedAt: now - 10 * 60_000, result: "cleared", superseded: [quotaKey(a.quota)] };
+  expect(currentReadings(check, a, now).shown.quota).toBeUndefined();
+});
+
 test("a clear changes only its own share of both pools", async () => {
   for (const l of (await answer("unused", true)).limits) expect(l.left).toBe(180);
 });
