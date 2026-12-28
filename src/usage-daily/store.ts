@@ -1,3 +1,6 @@
+import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { replaceFileSync } from "../lib/atomic-write";
 import { fixed, type ClickHouse } from "../lib/clickhouse";
 import { sha256Hex } from "../lib/hash";
 import {
@@ -170,6 +173,8 @@ export async function readExistingDaily(
 
 export type WriteDailyOptions = {
   kind: UsageDailySource;
+  statePath?: string;
+  onWarning?: (message: string) => void;
   machine: string;
   sinceDay?: string | null;
   cutoffDay?: string | null;
@@ -188,11 +193,57 @@ export type WriteDailyResult = {
   lastDay: string | null;
 };
 
+// The totals don't contain the original window or distinct path count. Keep that
+// receipt locally until acknowledged, and stamp every month with one server time.
+const batchKeys = (rows: Parameters<typeof dailyRowKey>[0][]) =>
+  sha256Hex(JSON.stringify(rows.map(dailyRowKey).sort()));
+const writing = new Set<string>();
+
+async function repairReceipts(ch: ClickHouse, prefix: string) {
+  const dir = dirname(prefix);
+  let names: string[];
+  try { names = readdirSync(dir); } catch (err) {
+    if (["ENOENT", "ENOTDIR", "EACCES"].includes((err as NodeJS.ErrnoException).code ?? "")) return;
+    throw err;
+  }
+  for (const name of names) {
+    if (!name.startsWith(basename(prefix)) || !/^[a-f0-9-]{36}$/.test(name.slice(basename(prefix).length))) continue;
+    const file = join(dir, name);
+    let saved;
+    try { saved = JSON.parse(readFileSync(file, "utf8")); } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw err;
+    }
+    // A second rollup can start while the first is still inserting months.
+    // Leave its pending receipt alone until that writer finishes or exits.
+    const { row, keys, pid } = saved;
+    if (writing.has(file)) continue;
+    if (Number.isSafeInteger(pid) && pid > 0 && pid !== process.pid) {
+      try { process.kill(pid, 0); continue; } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err;
+      }
+    }
+    if (row.kind !== "rollup" || typeof row.ran_at !== "string" || typeof row.machine !== "string" ||
+        !/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}$/.test(row.ran_at)) throw new Error("invalid pending receipt");
+    const machine = assertValidMachine(row.machine);
+    const stored = await ch.queryJSON<Parameters<typeof dailyRowKey>[0] & { logged: number }>(
+      `SELECT day, machine, harness, client, project, model,
+        (SELECT count() FROM tokenlayer.usage_daily_runs WHERE kind = 'rollup' AND machine = '${machine}' AND ran_at = '${row.ran_at}') AS logged
+       FROM tokenlayer.usage_daily FINAL WHERE source = 'rollup' AND updated_at = '${row.ran_at}'
+       ${machine === "all" ? "" : `AND machine = '${machine}'`}`,
+    );
+    if (stored.length && !Number(stored[0].logged) && stored.length === row.rows_written && batchKeys(stored) === keys) {
+      await ch.insert("usage_daily_runs", [row], sha256Hex(name));
+    }
+    rmSync(file, { force: true });
+  }
+}
+
 /**
  * Diff computed rows against existing `usage_daily FINAL`, write only changed/new rows (and zeroed
  * tombstones for vanished keys in refreshed rollup or `--replace` backfill windows) grouped per monthly
  * partition with per-run dedup tokens, and record one run-provenance row if anything changed.
- * A rerun with no changes inserts 0 rows into both `usage_daily` and `usage_daily_runs`.
+ * A rerun with no changes writes only a missing receipt for a completed batch.
  */
 export async function writeDailyDiff(
   ch: ClickHouse,
@@ -201,6 +252,8 @@ export async function writeDailyDiff(
 ): Promise<WriteDailyResult> {
   fixed(ch, "usage_daily");
   fixed(ch, "usage_daily_runs");
+  const prefix = opts.statePath && `${opts.statePath}.receipt-${sha256Hex(ch.config.url)}-`;
+  if (prefix) await repairReceipts(ch, prefix);
 
   const nextByKey = new Map<string, UsageDailyRow>();
   for (const r of rows) nextByKey.set(dailyRowKey(r), r);
@@ -260,11 +313,6 @@ export async function writeDailyDiff(
   }
 
   const runNonce = opts.runNonce ?? `${Date.now()}:${crypto.randomUUID()}`;
-  for (const [month, batch] of [...byMonth].sort(([a], [b]) => a.localeCompare(b))) {
-    const token = sha256Hex(`usage-daily:v2:${opts.kind}:${opts.machine}:${month}:${runNonce}:${JSON.stringify(batch)}`);
-    await ch.insert("usage_daily", batch, token);
-  }
-
   const runRow = {
     kind: opts.kind,
     machine: opts.machine,
@@ -275,7 +323,31 @@ export async function writeDailyDiff(
     source_paths: opts.sourcePaths,
     rows_written: toWrite.length,
   };
-  await ch.insert("usage_daily_runs", [runRow]);
+  let pending: string | undefined;
+  let stamp: string | undefined;
+  if (prefix) {
+    const [{ at }] = await ch.queryJSON<{ at: string }>("SELECT toString(now64(3, 'UTC')) AS at");
+    const file = prefix + crypto.randomUUID();
+    try {
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      replaceFileSync(file, JSON.stringify({ row: { ...runRow, ran_at: at }, keys: batchKeys(toWrite), pid: process.pid }), 0o600);
+      writing.add(file);
+      pending = file;
+      stamp = at;
+    } catch {
+      opts.onWarning?.("could not write pending rollup receipt");
+    }
+  }
+  try {
+    for (const [month, batch] of [...byMonth].sort(([a], [b]) => a.localeCompare(b))) {
+      const token = sha256Hex(`usage-daily:v2:${opts.kind}:${opts.machine}:${month}:${runNonce}:${JSON.stringify(batch)}`);
+      await ch.insert("usage_daily", stamp ? batch.map(r => ({ ...r, updated_at: stamp })) : batch, token);
+    }
+    await ch.insert("usage_daily_runs", [stamp ? { ...runRow, ran_at: stamp } : runRow], pending ? sha256Hex(basename(pending)) : undefined);
+    if (pending) rmSync(pending, { force: true });
+  } finally {
+    if (pending) writing.delete(pending);
+  }
 
   return { rowsWritten: toWrite.length, tombstonesWritten, firstDay, lastDay };
 }

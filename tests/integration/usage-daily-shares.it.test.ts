@@ -115,6 +115,37 @@ function line(o: Partial<Line> & { path: string; day: string; at?: number; n?: n
   };
 }
 
+test("a rollup repairs a missing receipt once without rewriting the totals", async () => {
+  const t = await setUp();
+  try {
+    const day = recentDay(1);
+    const event = () => line({ day, path: "/example.jsonl" });
+    const writes: string[] = [];
+    let interrupt = true;
+    t.kept.before = sql => {
+      if (sql === "INSERT usage_daily_runs" && interrupt) throw new Error("lost before receipt");
+      if (sql.startsWith("INSERT ")) writes.push(sql);
+    };
+    const receipts = () => t.ch.queryJSON("SELECT kind, machine, first_day, last_day, rows_written, source_paths FROM tokenlayer.usage_daily_runs");
+    await t.ch.insert("session_events", [event()]);
+    await expect(t.run()).rejects.toThrow("lost before receipt");
+    expect(await t.ch.queryJSON("SELECT messages FROM tokenlayer.usage_daily")).toEqual([{ messages: 1 }]);
+    expect(await receipts()).toEqual([]);
+    interrupt = false;
+    expect((await t.run()).rowsWritten).toBe(0);
+    expect(await receipts()).toEqual([{ kind: "rollup", machine: "all", first_day: day, last_day: day, rows_written: 1, source_paths: 1 }]);
+    expect((await t.run()).rowsWritten).toBe(0);
+    expect(writes).toEqual(["INSERT usage_daily", "INSERT usage_daily_runs"]);
+    await t.ch.insert("session_events", [event()]);
+    expect((await t.run()).rowsWritten).toBe(1);
+    expect((await t.run()).rowsWritten).toBe(0);
+    expect(writes.slice(2)).toEqual(["INSERT usage_daily", "INSERT usage_daily_runs"]);
+    expect(await receipts()).toHaveLength(2);
+  } finally {
+    await t.stop();
+  }
+}, 40_000);
+
 test("a run reads only the files that changed, and first fill, late lines, relabelling and lost rows match the full computation", async () => {
   const t = await setUp();
   try {

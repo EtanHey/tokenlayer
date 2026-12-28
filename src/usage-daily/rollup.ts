@@ -561,6 +561,8 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
 
   const writeRes = await writeDailyDiff(ch, rows, {
     kind: "rollup",
+    statePath: opts.statePath,
+    onWarning: opts.onWarning,
     machine: opts.machine ?? "all",
     sinceDay: windowStartDay ?? null,
     cutoffDay: null,
