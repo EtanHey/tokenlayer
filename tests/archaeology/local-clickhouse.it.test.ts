@@ -71,7 +71,7 @@ for (const queryLog of [false, true]) for (const listener of ["http", "tcp"]) te
       } finally { http.stop(true); tcp.stop(true); }
     });
     try {
-      expect(attempts).toBeGreaterThanOrEqual(2); // three if the second try exits early by chance
+      expect([2, 3]).toContain(attempts); // three if the second try exits early by chance
       expect(await ch.client.queryJSON("SELECT 1 AS ok")).toEqual([{ ok: 1 }]);
     } finally { await ch.stop(); }
   } catch (error) {
@@ -95,7 +95,7 @@ test.skipIf(!clickhouseBinary())("local ClickHouse starts again at once when a s
       try { own.push(http.port); return { http: http.port, tcp: tcp.port }; } finally { http.stop(true); tcp.stop(true); }
     });
     try {
-      expect(own.length).toBeGreaterThanOrEqual(2); // three if the second try exits early by chance
+      expect([2, 3]).toContain(own.length); // three if the second try exits early by chance
       expect(await ch.client.queryJSON("SELECT 1 AS ok")).toEqual([{ ok: 1 }]);
     } finally { await ch.stop(); }
   } finally { spawned.mockRestore(); }
