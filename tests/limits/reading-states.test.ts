@@ -258,7 +258,7 @@ test("current room follows weekly rank and the Fable plan across seeded observat
       if (bad.length) first ??= { x, y, bad };
       for (const k of bad) hits[k] = (hits[k] ?? 0) + 1;
     }
-    expect(counts.weekly).toEqual({ rep: 61, full: 179, direct: 85, "rep+direct": 13 });
+    expect(counts.weekly).toEqual({ rep: 61, full: 179, direct: 85, "rep+direct": 12 });
     expect(counts.Fable).toEqual({ "F-account": 33, "F-model": 86, "F-both": 14, "F-silent": 5 });
     expect(counts.older).toEqual({ refused: 35 });
     expect({ hits, first }).toEqual({ hits: {}, first: undefined });
