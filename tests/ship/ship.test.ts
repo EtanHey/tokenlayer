@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ClickHouse } from "../../src/lib/clickhouse";
 import { RetryingClickHouse } from "../../src/lib/clickhouse-retry";
+import { toClickHouseTime } from "../../src/lib/time";
 import { shipOnce, type ShipOptions } from "../../src/ship/ship";
 import { loadState, saveState } from "../../src/ship/state";
 
@@ -83,6 +84,28 @@ async function afterFileBackoff(options: ShipOptions, path: string) {
 }
 
 describe("shipOnce", () => {
+  test("an impossible epoch keeps its raw line and the next event reaches the checkpoint", async () => {
+    const now = Date.now();
+    const lines = [now * 1e6, new Date(now).toISOString()].map(timestamp => JSON.stringify({ type: "user", timestamp }));
+    const body = lines.join("\n") + "\n";
+    writeFileSync(claudeFile(), body);
+    await shipOnce(opts);
+    expect(db.rows.map(r => r.raw)).toEqual(lines.map(line => line + "\n"));
+    expect(db.rows.map(r => r.ts)).toEqual([toClickHouseTime(0), toClickHouseTime(now)]);
+    expect(loadState(opts.statePath).files[claudeFile()].offset).toBe(Buffer.byteLength(body));
+  });
+
+  test("dates outside DateTime64 use the unreadable timestamp fallback for both numbers and text", async () => {
+    const now = Date.now();
+    const times = [now * 10, now * 1000, -now * 2].flatMap(ms => [ms, new Date(ms).toISOString()]);
+    times.push(now);
+    const body = times.map(timestamp => JSON.stringify({ type: "user", timestamp }) + "\n").join("");
+    writeFileSync(claudeFile(), body);
+    await shipOnce(opts);
+    expect(db.rows.map(r => r.ts)).toEqual(times.map(t => toClickHouseTime(t === now ? now : 0)));
+    expect(loadState(opts.statePath).files[claudeFile()].offset).toBe(Buffer.byteLength(body));
+  });
+
   const cloudLine = JSON.stringify({ type: "user", client_platform: "synthetic-cloud-platform", sessionId: "cse_synthetic", session_id: "cse_other", message: { role: "user", content: [] } });
   test("cloud fresh shipping, appends, checkpoint loss and full state loss retain harness and identity", async () => {
     writeFileSync(claudeFile(), `${cloudLine}\n`);
