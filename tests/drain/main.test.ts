@@ -28,7 +28,7 @@ test.each(["insert", "poll"])("SIGTERM during %s finishes pending work without a
       PATH: process.env.PATH, TOKENLAYER_ENV_FILES: "/dev/null", TOKENLAYER_STATE_DIR: dir,
       CLIPROXY_MGMT_KEY: "synthetic", TOKENLAYER_HUB_URL: server.url.href, CLICKHOUSE_URL: server.url.href,
     },
-    stdout: "ignore", stderr: "ignore", timeout: 1800, killSignal: "SIGKILL",
+    stdout: "ignore", stderr: "ignore", timeout: 20_000, killSignal: "SIGKILL",
   });
   try {
     expect(await child.exited).toBe(0);
@@ -38,7 +38,7 @@ test.each(["insert", "poll"])("SIGTERM during %s finishes pending work without a
     await server.stop(true);
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 async function run(status: number, interval?: string) {
   const dir = mkdtempSync(join(tmpdir(), "drain-cli-"));

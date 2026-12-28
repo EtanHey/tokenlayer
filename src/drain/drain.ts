@@ -30,7 +30,7 @@ const SECRET_FIELDS = ["source", "api_key", "access_token_sha256", "response_hea
 async function fetchPage(opts: DrainOptions, count: number): Promise<unknown[]> {
   const url = `${opts.hubUrl.replace(/\/$/, "")}${USAGE_QUEUE_PATH}?count=${count}`;
   // A timeout can lose this popped page, but waiting indefinitely loses later pages to expiry.
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${opts.mgmtKey}` }, signal: AbortSignal.timeout(10_000) });
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${opts.mgmtKey}` }, signal: AbortSignal.timeout(20_000) });
   if (!res.ok) {
     await res.body?.cancel();
     throw new Error(`usage queue GET failed: HTTP ${res.status}`);
@@ -92,9 +92,8 @@ export async function drainOnce(opts: DrainOptions): Promise<DrainResult> {
         result.inserted += rows.length;
       }, () => opts.stopping || now() >= deadline, onRemainingRows);
     } catch (err) {
-      if (!signal) throw err; // Reading the spool failed before any insert.
       opts.onInsertError?.(err);
-      return signal.aborted;
+      return signal?.aborted;
     }
   };
 

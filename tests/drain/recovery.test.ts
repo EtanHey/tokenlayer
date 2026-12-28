@@ -28,7 +28,7 @@ test("queue deadline covers a trickling body and the next pass can read a full p
   try {
     await expect(drainOnce(options)).rejects.toMatchObject({ name: "TimeoutError" });
     expect(chunks).toBeGreaterThan(1);
-    expect(clock.mock.calls).toEqual([[10_000]]);
+    expect(clock.mock.calls).toEqual([[20_000]]);
     expect((await drainOnce({ ...options, maxPages: 1 })).inserted).toBe(1000);
     expect(polls).toBe(2);
   } finally {
@@ -122,7 +122,7 @@ test("a late success after abort keeps the second batch and the newly polled row
       }
     };
     const result = await drainOnce({ ...options, onInsertError: err => errors.push(err) });
-    expect(timeout.mock.calls).toEqual([[45_000], [45_000], [10_000]]);
+    expect(timeout.mock.calls).toEqual([[45_000], [45_000], [20_000]]);
     expect(errors).toEqual([abort.signal.reason]);
     expect(sent).toEqual([first, second]);
     expect(result).toEqual({ inserted: 1, drained: 1, spooled: 2, rejected: 0 });
