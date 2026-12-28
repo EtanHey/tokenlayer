@@ -40,6 +40,7 @@ if (!release) {
 process.once("exit", release);
 
 const opts = {
+  stopping: false,
   hubUrl: env.TOKENLAYER_HUB_URL ?? "http://127.0.0.1:8317",
   mgmtKey,
   hub: env.TOKENLAYER_HUB ?? "m1",
@@ -49,8 +50,7 @@ const opts = {
 };
 const once = process.argv.includes("--once");
 
-let stopping = false;
-for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => (stopping = true));
+for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => (opts.stopping = true));
 
 do {
   const started = Date.now();
@@ -65,5 +65,5 @@ do {
   }
   if (once) break;
   const wait = Math.max(0, intervalMs - (Date.now() - started));
-  for (let waited = 0; waited < wait && !stopping; waited += 250) await Bun.sleep(Math.min(250, wait - waited));
-} while (!stopping);
+  for (let waited = 0; waited < wait && !opts.stopping; waited += 250) await Bun.sleep(Math.min(250, wait - waited));
+} while (!opts.stopping);

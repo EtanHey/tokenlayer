@@ -16,6 +16,7 @@ export type DrainOptions = {
   spool: Spool;
   pageSize?: number;
   maxPages?: number;
+  stopping?: boolean;
   nowMs?: () => number;
   insertTimeoutMs?: number;
   onInsertError?: (err: unknown) => void;
@@ -89,17 +90,17 @@ export async function drainOnce(opts: DrainOptions): Promise<DrainResult> {
         await opts.clickhouse.insert("proxy_usage", rows, token, signal);
         signal.throwIfAborted();
         result.inserted += rows.length;
-      }, () => now() >= deadline, onRemainingRows);
+      }, () => opts.stopping || now() >= deadline, onRemainingRows);
     } catch (err) {
       if (!signal) throw err; // Reading the spool failed before any insert.
       opts.onInsertError?.(err);
-      return signal?.aborted;
+      return signal.aborted;
     }
   };
 
   const timedOut = await flush();
 
-  for (let page = 0; page < maxPages; page++) {
+  for (let page = 0; page < maxPages && !opts.stopping; page++) {
     // Match appendLine's open before the destructive GET. Space can still run out later.
     closeSync(openSync(spool.file, "a+", 0o600));
     const items = await fetchPage(opts, pageSize);
@@ -122,7 +123,7 @@ export async function drainOnce(opts: DrainOptions): Promise<DrainResult> {
   // main holds drain.lock across the pass. Only the final flush knows the post-poll count.
   // On failure, reread after onInsertError, which may itself change the spool.
   let remaining: number | undefined;
-  if (!timedOut) await flush(count => { remaining = count; });
+  if (!timedOut && !opts.stopping) await flush(count => { remaining = count; });
   result.spooled = remaining ?? spool.batches().reduce((n, b) => n + b.rows.length, 0);
   return result;
 }
