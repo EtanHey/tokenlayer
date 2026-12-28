@@ -5,6 +5,7 @@ import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import { constants as osConstants, homedir } from "node:os";
 import { join } from "node:path";
 import { writeErr, writeOut } from "../lib/egress";
+import { flockLock } from "../lib/flock";
 
 export const AGY_POOLS = [["gemini", "Gemini models"], ["other", "Claude and GPT models"]] as const;
 export type PoolId = typeof AGY_POOLS[number][0];
@@ -285,28 +286,34 @@ export const LOCK_MAX_AGE_MS = 5 * 60_000;
 /** A lock just created but not yet holding its pid belongs to a reader that is starting. */
 const LOCK_FRESH_MS = 5_000;
 
-/** One reader at a time: a lock file holding the owner's pid. A lock is taken over once when its owner is gone or
- * when it is older than LOCK_MAX_AGE_MS (a reboot or pid reuse can make an old pid look alive). */
+/** Refresh watches the PID marker disappear. Keep the kernel lock on a separate, stable file
+ * so a delayed stale-owner check cannot remove a running reader's marker. */
 export async function withLock<T>(dir: string, run: () => Promise<T>, now: () => number = Date.now): Promise<T> {
   const lock = join(dir, "agy-quota.lock");
-  for (let attempt = 0; ; attempt++) {
-    try {
-      const fd = await open(lock, "wx", 0o600);
-      try { await fd.writeFile(String(process.pid)); } finally { await fd.close(); }
-      break;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST" || attempt) throw new AgyError("busy");
-      const age = now() - ((await stat(lock).catch(() => null))?.mtimeMs ?? 0);
-      const text = (await readFile(lock, "utf8").catch(() => "")).trim();
-      if (!text && age < LOCK_FRESH_MS) throw new AgyError("busy");
-      const pid = Number(text);
-      let alive = false;
-      try { alive = Number.isInteger(pid) && pid > 0 && process.kill(pid, 0); } catch {}
-      if (alive && age < LOCK_MAX_AGE_MS) throw new AgyError("busy");
-      await rm(lock, { force: true });
-    }
+  const seen = await stat(lock).catch(() => null);
+  if (seen) {
+    const age = now() - seen.mtimeMs;
+    const text = (await readFile(lock, "utf8").catch(() => "")).trim();
+    if (!text && age < LOCK_FRESH_MS) throw new AgyError("busy");
+    const pid = Number(text);
+    let alive = false;
+    try { alive = Number.isInteger(pid) && pid > 0 && process.kill(pid, 0); } catch {}
+    if (alive && age < LOCK_MAX_AGE_MS) throw new AgyError("busy");
   }
-  try { return await run(); } finally { await rm(lock, { force: true }); }
+  const release = flockLock(lock + ".flock");
+  if (!release) throw new AgyError("busy");
+  try {
+    if (seen) {
+      const current = await stat(lock).catch(() => null);
+      if (current?.ino !== seen.ino || current.ctimeMs !== seen.ctimeMs) throw new AgyError("busy");
+      await rm(lock);
+    }
+    const fd = await open(lock, "wx", 0o600).catch(() => { throw new AgyError("busy"); });
+    try {
+      try { await fd.writeFile(String(process.pid)); } finally { await fd.close(); }
+      return await run();
+    } finally { await rm(lock, { force: true }); }
+  } finally { release(); }
 }
 
 /** The caller holds the lock through the receipt and any quota-file write. */

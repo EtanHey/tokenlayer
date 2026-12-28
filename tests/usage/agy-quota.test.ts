@@ -1,4 +1,5 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs/promises";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -153,6 +154,36 @@ test("one reader at a time: a live lock refuses, a dead owner's lock is taken ov
   writeFileSync(join(dir, "agy-quota.lock"), "999999");
   expect(await withLock(dir, async () => 7)).toBe(7);
   expect(existsSync(join(dir, "agy-quota.lock"))).toBe(false);
+});
+
+test("a delayed reader cannot reclaim a dead owner's lock twice", async () => {
+  const dir = scratch(), lock = join(dir, "agy-quota.lock");
+  writeFileSync(lock, "999999");
+  const observed = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const files: { readFile(path: string, encoding: "utf8"): Promise<string> } = fs;
+  const read = files.readFile;
+  const gate = spyOn(files, "readFile").mockImplementationOnce(async (path, encoding) => {
+    const text = await read(path, encoding);
+    observed.resolve();
+    await resume.promise;
+    return text;
+  });
+  const entered: string[] = [];
+  const delayed = code(withLock(dir, async () => entered.push("B")));
+  try {
+    await Promise.race([observed.promise, delayed.then(() => { throw Error("missed stale read"); })]);
+    await withLock(dir, async () => {
+      entered.push("A");
+      resume.resolve();
+      expect(await delayed).toBe("busy");
+      expect(readFileSync(lock, "utf8")).toBe(String(process.pid));
+    });
+    expect(entered).toEqual(["A"]);
+  } finally {
+    resume.resolve();
+    await delayed;
+    gate.mockRestore();
+  }
 });
 
 test("an old lock is stale even when its pid is alive again (reboot, pid reuse); a just-created empty lock is busy", async () => {
