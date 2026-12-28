@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Serving } from "../fable/serving";
 import { parseServing } from "../fable/serving";
-import { backLine, heldOf, byHandOf, needsPerson, newestReturn, NOBODY, parseBack, SAME_MS, wokenFor, type Back } from "./back";
+import { backLine, dueTitles, heldOf, byHandOf, needsPerson, newestReturn, NOBODY, parseBack, SAME_MS, validKeys, wokenFor, type Back } from "./back";
 import { BATCH, EXCLUDE, judge, planReturns, type Exclude, type Source, type Stopped, type Verdict, type Woken } from "./filter";
 import { judgeCut, line, notice, parseSeen, sameServer, tally, type Continued, type Cut, type CutVerdict, type Interval, type OpenCuts, type Relaunch, type Seen, type Server } from "./relaunch";
 
@@ -87,7 +87,8 @@ type Memory = {
   /** A warning was posted for this relaunch, but its counts are still owed. */
   warned?: Partial<Record<Machine, string>>;
   /** The last return told, and the one still to tell: its first end when it came and went, and when this Mac first saw it. */
-  back?: { told: string | null; next: { since: string; first: string; seen: string } | null };
+  back?: { told: string | null; next: { since: string; first: string; seen: string } | null;
+    promised?: Record<Machine, string[]> };
 };
 const read = (path: string) => existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) as unknown : undefined;
 const time = (v: unknown) => typeof v === "string" && Number.isFinite(Date.parse(v));
@@ -113,6 +114,7 @@ function readMemory(path: string): Memory {
   const isMap = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object" && !Array.isArray(value);
   if (!isMap(woken) || !isMap(continued) || !isMap(posted) || back !== undefined && !((back.told === null || time(back.told)) &&
+    (back.promised === undefined || isMap(back.promised) && validKeys(back.promised.m4) && validKeys(back.promised.m1)) &&
     (next === null || !!next && time(next.since) && time(next.first) && time(next.seen))) || !Object.values(woken).every(w => time(w?.at) && time(w?.since) && Number.isInteger(w.run)) ||
     !Object.values(continued).every(c => time(c?.at) && time(c?.relaunch) && (c.run === undefined || Number.isInteger(c.run))) ||
     !Object.values(woken).every(w => w.refusedAt === undefined || Number.isFinite(w.refusedAt)) ||
@@ -356,17 +358,29 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
       back.next = { since, first: same?.first ?? since, seen: same?.seen ?? iso() };
     }
     const next = back?.next;
+    const remote = other?.back && Math.abs(d.now() - ms(other.back.at)) < STALE_MS ? other.back : undefined;
     // Gone again before it was told: then the next return is the one to tell.
     if (next && (!serving || serving.outages.some(o => o.since === next.since && serving.models[o.model]?.serves))) {
       if (!mine) try { mine = existsSync(path("back")) ? parseBack(readFileSync(path("back"), "utf8")) : undefined; } catch { /* Then the line says so. */ }
       const looked = (b?: Back) => b && b.since !== null && ms(b.since) >= ms(next.since) ? b : undefined;
       // Counts that are not from now would be told as if they were.
-      const M4 = looked(mine), M1 = looked(other?.back && Math.abs(d.now() - ms(other.back.at)) < STALE_MS ? other.back : undefined);
+      const M4 = looked(mine), M1 = looked(remote);
       if (M4?.ready && M1?.ready || d.now() >= Math.max(ms(next.first) + LATE_MS, ms(next.seen) + LOOKS_MS)) try {
         const text = backLine(next.since, { M4, M1 }, d.now());
         if (!d.dryRun) d.post(inbox, `\n${text}\n`);
         posted.push(text);
         back!.told = next.since; back!.next = null;
+        back!.promised = { m4: M4?.byHand.parkedKeys ?? [], m1: M1?.byHand.parkedKeys ?? [] };
+      } catch (error) { trouble(error, "the inbox could not be written"); }
+    } else if (!next && back?.promised && back.told && since !== undefined && d.now() - ms(back.told) >= SAME_MS) {
+      // Use fresh observations of this return only. A distinct return gets its own ordinary line instead.
+      const M4 = mine?.since === since ? mine : undefined, M1 = remote?.since === since ? remote : undefined;
+      const local = dueTitles(M4, back.promised.m4), peer = dueTitles(M1, back.promised.m1);
+      if (local.record || peer.record) try {
+        const text = backLine(null, { M4: local.record, M1: peer.record }, d.now());
+        if (!d.dryRun) d.post(inbox, `\n${text}\n`);
+        posted.push(text);
+        back.promised = { m4: local.remaining, m1: peer.remaining };
       } catch (error) { trouble(error, "the inbox could not be written"); }
     }
     if (JSON.stringify(memory.back) !== before) save("memory", memory);
