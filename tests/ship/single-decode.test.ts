@@ -31,13 +31,14 @@ test("Kiro decodes once and preserves credit, metadata and original bytes", () =
 
 test("Antigravity decodes once and carries only valid timestamps", () => {
   const state = newFileState("antigravity-cli", "antigravity", 0);
-  const raw = ' {"created_at":1700000000,"model":"λ","input_tokens":4.8,"output_tokens":2,"cache_read_tokens":1} ';
-  const ts = "2023-11-14 22:13:20.000";
+  const seconds = Math.floor(Date.now() / 1000);
+  const raw = ` {"created_at":${seconds},"model":"λ","input_tokens":4.8,"output_tokens":2,"cache_read_tokens":1} `;
+  const ts = new Date(seconds * 1000).toISOString().replace("T", " ").slice(0, -1);
   expect(decodeOnce(() => parseAntigravity(raw, state))).toMatchObject({
     raw, ts, model: "λ", input_tokens: 4, output_tokens: 2, cache_read_tokens: 1,
   });
   expect(parseAntigravity('{"created_at":"bad"}', state).ts).toBe(ts);
-  expect(state.lastTsMs).toBe(1700000000000);
+  expect(state.lastTsMs).toBe(seconds * 1000);
 });
 
 test("invalid rows ignore provider fields even when the sentinel is valid JSON", () => {
