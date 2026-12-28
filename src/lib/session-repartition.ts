@@ -309,10 +309,14 @@ async function detachedProblem(ch: ClickHouse, table: string): Promise<string | 
   return `${names.length} detached part${names.length > 1 ? "s" : ""} of ${table}: this run does not copy them, and finishing it would delete them with the table. ` +
     "See system.detached_parts; ATTACH the ones to keep (or DROP DETACHED PART), then rerun";
 }
-/** Names of the WINDOW_SETTINGS `table` still carries (a run that died before its reset). */
-async function windowSettingsLeft(ch: ClickHouse, table: string): Promise<string[]> {
+/** The copy sets and resets the whole window at once. A partial match can be intentional. */
+async function windowSettingsLeft(ch: ClickHouse, table: string, log: (line: string) => void): Promise<string[]> {
   const engine = await ch.exec(`SELECT engine_full FROM system.tables WHERE database = 'tokenlayer' AND name = '${table}'`);
-  return Object.entries(WINDOW_SETTINGS).filter(([n, v]) => new RegExp(`\\b${n} = ${v}\\b`).test(engine)).map(([n]) => n);
+  const settings = Object.entries(WINDOW_SETTINGS);
+  const matches = settings.filter(([n, v]) => new RegExp(`\\b${n} = ${v}\\b`).test(engine)).map(([n]) => n);
+  if (matches.length === settings.length) return matches;
+  if (matches.length) log(`left ${matches.join(", ")} unchanged on ${table}: only part of the copy window matches`);
+  return [];
 }
 
 /** Migration 011's session_events statements (settings, then TTL), aimed at `table`. */
@@ -414,7 +418,7 @@ export async function repartitionSessionEvents(ch: ClickHouse, options: Repartit
       : keys.has("session_events_monthly") ? "session_events_monthly" : undefined;
     const freeNow = await free();
     if (!source) {
-      const left = await windowSettingsLeft(db, "session_events");
+      const left = await windowSettingsLeft(db, "session_events", log);
       return { state: "already-daily", freeBytes: freeNow, floorBytes, needBytes: floorBytes, copied, remaining: [],
         ...(left.length ? { actions: [`RESET SETTING ${left.join(", ")} on session_events, left by an earlier run`] } : {}) };
     }
@@ -483,7 +487,7 @@ export async function repartitionSessionEvents(ch: ClickHouse, options: Repartit
   if (keys.has("session_events_daily_next")) throw new Error("session_events_daily_next left over next to a daily session_events; inspect before retrying");
   if (!keys.has("session_events_monthly")) {
     // A run that died between the archive's drop and its reset leaves the window settings on the live table.
-    const left = await windowSettingsLeft(ch, "session_events");
+    const left = await windowSettingsLeft(ch, "session_events", log);
     if (left.length) {
       await ch.exec(`ALTER TABLE ${LIVE} RESET SETTING ${left.join(", ")}`);
       log(`reset ${left.join(", ")} on ${LIVE}, left by an earlier run`);
