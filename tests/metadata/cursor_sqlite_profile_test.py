@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -15,15 +16,15 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / 'src/metadata/cursor_sqlite.py'
 SPEC = importlib.util.spec_from_file_location('profile_reader', SOURCE)
 reader = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(reader)
 IDE = 'ide-512mib-v1'
 
 
 class ProfileTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.fixture = ROOT / '.local/cursor-sqlite-tests' / ('profile-' + uuid.uuid4().hex)
-        cls.fixture.mkdir(mode=0o700, parents=True)
+        cls.fixture = Path(cls.enterClassContext(TemporaryDirectory(prefix='profile-'))).resolve()
+        with patch.dict(os.environ, HOME=str(cls.fixture)):
+            SPEC.loader.exec_module(reader)
         cls.db, cls.records = cls.fixture / 'owned.db', []
         cls.writer = sqlite3.connect(cls.db)
         cls.writer.execute('PRAGMA journal_mode=WAL')
@@ -46,6 +47,7 @@ class ProfileTests(unittest.TestCase):
         run = self.fixture.name + '-' + uuid.uuid4().hex
         try:
             result = reader.acquire(self.db, run, pending_bytes=options.pop('pending_bytes', 0), **options)
+            self.assertEqual(Path(result['output']), self.fixture / '.config/tokenlayer/history-intake' / run)
             self.records.append({k: result[k] for k in ('status', 'output', 'limits', 'selectionDigest')})
             return result
         except reader.Refusal as error:
@@ -115,7 +117,8 @@ class ProfileTests(unittest.TestCase):
                 if profile is not None:
                     args += ['--profile', profile]
                 result = subprocess.run(args, capture_output=True, timeout=5,
-                                        env=os.environ | dict(PYTHONPATH=str(self.fixture), PYTHONDONTWRITEBYTECODE='1'))
+                                        env=os.environ | dict(HOME=str(self.fixture), PYTHONPATH=str(self.fixture),
+                                                              PYTHONDONTWRITEBYTECODE='1'))
                 self.records.append(dict(cliProfile=profile, exitCode=result.returncode,
                                          stdout=result.stdout.decode(), stderr=result.stderr.decode()))
                 self.assertEqual(result.stderr, b'')
