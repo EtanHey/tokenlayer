@@ -6,7 +6,6 @@ import fixture from "../fixtures/usage-queue.json";
 import { drainOnce } from "../../src/drain/drain";
 import { Spool } from "../../src/drain/spool";
 import { ClickHouse } from "../../src/lib/clickhouse";
-import { redactDeep } from "../../src/lib/redact";
 
 type Insert = { query: string; token: string | null; rows: unknown[]; user: string | null };
 
@@ -56,15 +55,10 @@ const ch = (port: number | undefined) =>
 
 // Build the wire text directly so the fake hub never has to stringify it.
 function deepItem(): string {
-  for (let depth = 1024; depth <= 1 << 20; depth *= 2) {
-    const text = "[".repeat(depth) + '"private evidence"' + "]".repeat(depth);
-    const item = JSON.parse(text);
-    try { redactDeep(item); } catch (error) {
-      if (error instanceof RangeError) return text;
-      throw error;
-    }
-  }
-  throw new Error("could not reproduce redaction overflow");
+  // The first overflow at collection (32K levels on Bun) can fit once walk warms up.
+  // Leave stack headroom for that variation while keeping the wire item near 128 KiB.
+  const depth = 1 << 16;
+  return "[".repeat(depth) + '"private evidence"' + "]".repeat(depth);
 }
 
 describe("drainOnce", () => {
