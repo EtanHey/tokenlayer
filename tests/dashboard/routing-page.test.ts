@@ -32,9 +32,15 @@ test("a gap in merged service spans leaves a late order first in line", async ()
   const slots = [at - 24 * MIN, last].map(t => ({ key: c.key, slot: Math.floor(t / (5 * MIN)) }));
   c.served = stretches(slots).get(c.key)!.map(([x, y]) => [x, Math.min(y, now)]);
   c.last = last;
+  c.order_last = at - 24 * MIN;
   a.order.at = at;
   a.served_at = now;
   expect(R.status(a, c, now).strong).toBe("First in line at 12:00");
+  c.order_last = "noon";
+  expect(R.usable(a)).toBeNull();
+  delete c.order_last;
+  const old = R.usable(a);
+  expect(R.status(old, old.accounts[0], now).strong).toBe("First in line at 12:00");
 });
 
 test("each card says in a few words what its account does, in every state", async () => {
@@ -111,13 +117,19 @@ test("what could not be read again is said with its time, and never as now", asy
 
 test("an old order is joined with the requests of its own quarter of an hour, never with later ones", async () => {
   const a = await answer("usual"), at = NOW - 9 * MIN, later = NOW + MIN; // only the looks at the hub have failed since `at`
-  const says = (served: number[][], serves = "all", more = {}) => { const x = { ...a, ...more, order: { ...a.order, at }, accounts: a.accounts.map((c: any, i: number) => i ? c : { ...c, serves, served, last: NOW }) }, s = R.status(x, x.accounts[0], later); return [s.strong, s.rest].filter(Boolean).join(", "); };
-  const from = (x: number, y: number) => [[at + x * MIN, at + y * MIN]];
+  const says = ({ served, order_last }: { served: number[][]; order_last: number | null }, serves = "all", more = {}) => {
+    const x = { ...a, ...more, order: { ...a.order, at }, accounts: a.accounts.map((c: any, i: number) => i ? c : { ...c, serves, served, order_last, last: NOW }) };
+    const s = R.status(x, x.accounts[0], later);
+    return [s.strong, s.rest].filter(Boolean).join(", ");
+  };
+  const from = (x: number, y: number, last: number | null = null) => ({
+    served: [[at + x * MIN, at + y * MIN]], order_last: last === null ? null : at + last * MIN,
+  });
   expect([says(from(4, 9)), says(from(4, 9), "none")]).toEqual(["First in line at 17:28", "waited at 17:28"]); // the one request came after it
   expect(says(from(-2, 9))).toBe("First in line at 17:28"); // the slot of that moment: before or after it is not known
-  expect([says(from(-60, 9)), says(from(-60, 9), "none"), says(from(-60, -14))]).toEqual(["Served at 17:28", "Still used at 17:28", "Served at 17:28"]);
-  expect([says(from(-60, -16)), says([])]).toEqual(["First in line at 17:28", "First in line at 17:28"]);
-  for (const served_at of [null, at - 6 * MIN]) expect(says(from(-60, -7), "all", { served_at })).toBe("First in line at 17:28");
+  expect([says(from(-60, 9, -5)), says(from(-60, 9, -5), "none"), says(from(-60, -14, -14))]).toEqual(["Served at 17:28", "Still used at 17:28", "Served at 17:28"]);
+  expect([says(from(-60, -16, -16)), says({ served: [], order_last: null })]).toEqual(["First in line at 17:28", "First in line at 17:28"]);
+  for (const served_at of [null, at - 6 * MIN]) expect(says(from(-60, -7, -7), "all", { served_at })).toBe("First in line at 17:28");
 });
 
 test("a time the hub named is the same on the card, over the chart and beside the hand", async () => {

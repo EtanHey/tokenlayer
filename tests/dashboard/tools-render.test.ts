@@ -7102,6 +7102,8 @@ routeTest("a pre-switch reply in another tab cannot offer Turn off after switchi
     const m = await routeView(x => !x.busy);
     expect([m.order.state === "On", m.order.press === "Turn off"]).toEqual([false, false]);
   } finally { await shared.evaluate("window.other?.close(); true"); }
+  // A hidden tab waits to ask again until it is visible.
+  expect((await routeView(x => x.order.state === "Off")).order.press).toBe("Turn on");
 });
 
 routeTest("a change that failed is said, and stays said, beside what the hub has", async (s) => {

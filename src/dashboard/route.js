@@ -61,12 +61,12 @@
   const RECENT = 15 * MIN;
   function lately(a, c, at) {
     if (a.served_at === null || a.failed.includes("served") || at - a.served_at > LATE) return null;
-    const near = (t) => t !== null && t > a.served_at - RECENT;
+    const near = (t) => t !== null && t <= a.served_at && t > a.served_at - RECENT;
     return near(c.last) ? "own" : near(a.loose_last) ? null : a.accounts.some((x) => x !== c && near(x.last)) ? "other" : "nobody";
   }
-  /** Whether an account served in the quarter of an hour that ended at `at`, by its stretches: `last` may be from after it. A
-   * stretch is of five-minute slots, so one that began in the slot of `at` may be from after it too, and is not counted. */
-  const servedBy = (a, c, at) => a.served_at !== null && at - a.served_at <= LATE && c.served.some(([x, y]) => x + 5 * MIN <= at && y > at - RECENT);
+  // Chart stretches bridge quiet slots. On older answers only the last request can prove service.
+  const servedBy = (a, c, at) => a.served_at !== null && at - a.served_at <= LATE &&
+    [c.order_last, c.last].some(t => t != null && t <= at && t > at - RECENT);
   /** The card's line under its number: [what it does, the words after it]. `on`: it serves now. `serves` is where the hub sends
    * new work; threads that began elsewhere stay there. So only an account with requests of its own is said to serve. */
   function status(a, c, now) {
@@ -226,8 +226,10 @@
   /** The answer after a change made here, `to` "off" or "partition", over at `at` on the server's clock. What was read of the
    * hub before that is the order of before: until a newer one is there the order is what the change's own answer confirmed
    * (`applied`; null: it gave none), and who serves is not known. */
+  // A switch is dated at the change itself while the hub has yet to confirm it.
+  const readBack = (o, change) => o.at > change.at || o.at === change.at && o.state !== "changing";
   function after(a, change) {
-    if (!change || !a.order || a.order.at >= change.at) return a;
+    if (!change || !a.order || readBack(a.order, change)) return a;
     const { at, to, applied } = change, state = APPLIED[applied] || "unknown";
     return { ...a, empty_at: null, accounts: a.accounts.map((c) => ({ ...c, serves: null, line: [], plan: [] })),
       order: { ...a.order, at, state, off: applied === "OFF", rule: null, since: state === "unknown" ? null : at, notice: null, held: to } };
@@ -260,6 +262,7 @@
     left: or(part)(c.left), reset: or(time)(c.reset), read_at: or(time)(c.read_at), fable: or(part)(c.fable), fable_until: or(time)(c.fable_until),
     past: list(c.past, (s) => ({ kind: oneOf(["read", "same", "unknown"])(s.kind), pts: line(s.pts) })), back: list(c.back, (r) => ({ t: time(r.t), saved: flag(r.saved) })),
     line: line(c.line), plan: list(c.plan, span), served: list(c.served, span), last: or(time)(c.last), week: or(time)(c.week),
+    order_last: c.order_last === undefined ? null : or(time)(c.order_last),
     saved: { left: or(size)(c.saved.left), kind: oneOf([null, "fable", "weekly"])(c.saved.kind), until: or(time)(c.saved.until), used: or(time)(c.saved.used), checked: or(time)(c.saved.checked) } });
   const barsOf = (b) => { const starts = list(b.starts, time), row = (v) => { const r = list(v, size); return r.length === starts.length ? r : bad(); };
     return { at: time(b.at), first: or(time)(b.first), starts, by: Object.fromEntries(Object.entries(b.by).map(([k, v]) => [word(k), { fam: family(row)(v.fam), limits: or(row)(v.limits) }])) }; };
@@ -293,7 +296,7 @@
     }
     if (a.served_at === null && was.served_at !== null && was.accounts) {
       for (const k of ["served_at", "loose", "loose_last"]) out[k] = was[k];
-      out.accounts = out.accounts.map((c) => { const { served, last } = was.accounts.find((x) => x.key === c.key) || c; return { ...c, served, last }; });
+      out.accounts = out.accounts.map((c) => { const { served, last, order_last } = was.accounts.find((x) => x.key === c.key) || c; return { ...c, served, last, order_last }; });
     }
     if (a.since === null) out.since = was.since;
     return out;
@@ -859,14 +862,22 @@
   // ---------- draw and ask ----------
   /** An account keeps its card, so an open panel, a revealed address and the focus outlive a new answer. */
   function show(got) {
+    // A newer plan can still carry an order from before a switch in another tab.
+    // A switch here has its own confirmation, applied below by after().
+    const switched = marked();
+    const stale = got.order && got.order.at < switched && (!change || change.at < switched);
+    if (stale && raw?.order && raw.order.at >= switched) return false;
+    if (stale) got = blank(Date.now());
     raw = got;
-    if (change && got.order && got.order.at >= change.at) change = null;
-    if (change && writing) return; // the hub is being read after the change: the cards wait for that one answer
+    if (change && got.order && readBack(got.order, change)) change = null;
+    if (change && writing) return !stale; // the cards wait for the read after the change
     const a = answer = after(got, change);
     const box = $("cards"), old_ = new Map([...box.querySelectorAll(".pool[data-p]")].map((el) => [el.dataset.p, el]));
     const next = (a.accounts || []).map((c) => { const el = old_.get(c.key), same = el && el.querySelector("h2").textContent === c.name; if (same) old_.delete(c.key); return same ? el : build(c); });
     for (const el of old_.values()) el.dispatchEvent(new Event("closepanel"));
-    if (a.accounts) {
+    if (!a.accounts) {
+      for (const el of old_.values()) el.remove();
+    } else {
       if ([...box.children].some((el, i) => el !== next[i]) || box.children.length !== next.length) {
         const held = next.findIndex((el) => el.contains(document.activeElement));
         for (const el of [...box.children]) if (!next.includes(el)) el.remove();
@@ -875,6 +886,7 @@
       if (!next.length) box.innerHTML = '<p class="card pool nothing">The hub has no Claude account.</p>';
     }
     tell();
+    return !stale;
   }
   /** No account is known yet: where two will stand, or that the hub did not say. */
   function empty() {
@@ -927,7 +939,7 @@
   });
 
   /** Reads once. True while the server works on a newer answer than the one it gave. */
-  async function get(force, mine) {
+  async function get(force, mine, first = false) {
     const sent = Date.now(), r = await fetch("/api/routing-page" + (long() ? "?projects=30d" : ""), { cache: "no-store", signal: AbortSignal.timeout(20e3), headers: force ? { "X-Tokenlayer-Refresh": "1" } : {} });
     if (!r.ok) throw Error("HTTP " + r.status);
     // The question reached the server at `came` on its clock, and left here at `sent`: a change of before that, on the server's
@@ -945,7 +957,8 @@
     if (!raw.blank && got.at < raw.at) return more;
     const a = filled(got, raw), was = raw;
     missed = false;
-    try { show(a); } catch (e) { show(was); throw e; } // one that cannot be drawn is a failed read: what stood there stays
+    // Retry a held pre-switch reply once, then only while the server reports pending work.
+    try { if (show(a) === false) return first || more; } catch (e) { show(was); throw e; }
     try {
       const other = kept(), { threads, projects, ...rest } = a; // another tab may have kept a newer one
       if (a.accounts && !change && a.order.at >= marked() && (!other || other.at <= a.at)) localStorage.setItem(KEPT, JSON.stringify(rest));
@@ -964,7 +977,7 @@
     running = true;
     let failed = false;
     try {
-      let more = await get(force, mine);
+      let more = await get(force, mine, true);
       for (const ms of AGAIN) {
         if (!more || mine !== turn) break;
         await new Promise((r) => setTimeout(r, ms));
@@ -992,7 +1005,7 @@
   };
   /** The last change made in this browser, on the server's clock, beside the kept answer: another tab may still hold, and keep,
    * an answer of before it. `was`: the time this page had put there for the same change. A later one of another tab stays. */
-  const marked = () => Number(localStorage.getItem(CHANGED)) || 0;
+  function marked() { try { return Number(localStorage.getItem(CHANGED)) || 0; } catch { return 0; } }
   function mark(at, was) { try { const t = marked(); if (t === was || t < at) localStorage.setItem(CHANGED, String(at)); } catch { /* No store: nothing is kept there either. */ } }
   /** The answer of the last visit, unless it is too old to help, from a clock that was wrong, or from before the last change. */
   function kept() {

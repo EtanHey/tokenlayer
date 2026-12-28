@@ -11,7 +11,7 @@ import { labelHash } from "../../src/lib/hash";
 import { applySchema } from "../../src/lib/schema";
 import { spanBuckets } from "../../src/dashboard/overview";
 import { metricsSQL } from "../../src/dashboard/server";
-import { routingAnswer } from "../../src/routing/answer";
+import { routingAnswer, servedSQL } from "../../src/routing/answer";
 import { beforeAll, test } from "../support/clickhouse-gate";
 import { deployServer } from "../support/deploy-server";
 import { temporaryHome } from "../support/temporary-home";
@@ -51,6 +51,20 @@ test("future requests cannot displace a current session in either routing list",
   }
   await writer.exec("TRUNCATE TABLE tokenlayer.proxy_usage");
   expect(lists).toEqual([current, current]);
+}, 40_000);
+
+test("a fast clock cannot hide an earlier success in its slot, and the next read picks it up", async () => {
+  const at = Math.floor(Date.now() / H) * H + MIN;
+  await writer.insert("proxy_usage", [at, at + 3000].map((t, i) => ({
+    execution_id: "slot-" + i, provider: "claude", credential: "a",
+    ts: new Date(t).toISOString().replace("T", " ").replace("Z", ""),
+  })));
+  try {
+    for (const end of [at, at + 3000]) {
+      const rows = await reader.queryJSON<{ last: number }>(servedSQL(at, end));
+      expect(rows.map(r => Number(r.last))).toEqual([end]);
+    }
+  } finally { await writer.exec("TRUNCATE TABLE tokenlayer.proxy_usage"); }
 }, 40_000);
 
 test("every part is answered through the hub's reader login, and who served is what the requests say", async () => {

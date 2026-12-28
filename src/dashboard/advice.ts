@@ -58,7 +58,7 @@ export function outsideDelta(before: number | null, after: number | null, reques
   return requests === 0 && before !== null && after !== null && after > before ? (after - before) * 100 : null;
 }
 export function sessionsSQL(hours: number, at?: number) {
-  const now = at === undefined ? "now()" : momentSQL(at); // the asker's clock, or the store's own
+  const now = momentSQL(at); // the asker's clock, or the store's own
   if (hours !== 3 && hours !== 24) throw Error("Invalid window");
   return `WITH u AS (
  SELECT session_id, count() AS requests, sum(total_tokens) AS tokens,
@@ -67,14 +67,14 @@ export function sessionsSQL(hours: number, at?: number) {
  ${modelTokenSums("model", "total_tokens")},
  groupUniqArray(credential) AS credentials, min(ts) AS first_at, max(ts) AS last_at
  FROM tokenlayer.proxy_usage FINAL
- WHERE ts > ${now} - INTERVAL ${hours} HOUR AND provider = 'claude'
+ WHERE ts > ${now} - INTERVAL ${hours} HOUR AND ts <= ${now} AND provider = 'claude'
  GROUP BY session_id ORDER BY tokens DESC LIMIT 10
  ), s AS (
  WITH (ts, e.machine, e.harness, e.project, e.cwd) AS event_order
  SELECT session_id, argMax(e.machine, event_order) AS machine, argMax(e.harness, event_order) AS harness,
  argMaxIf(e.project, event_order, e.project != '') AS project, argMaxIf(e.cwd, event_order, e.cwd != '') AS cwd
  FROM tokenlayer.session_events AS e
- WHERE ts > ${now} - INTERVAL 1 DAY AND session_id IN (SELECT session_id FROM u)
+ WHERE ts > ${now} - INTERVAL 1 DAY AND ts <= ${now} AND session_id IN (SELECT session_id FROM u)
  GROUP BY session_id
  ) SELECT u.*, s.machine, s.harness, s.project, s.cwd,
  if(tokens = 0, 0, round(100 * fable_tokens / tokens, 1)) AS fable_pct
