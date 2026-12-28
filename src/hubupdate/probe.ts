@@ -5,6 +5,7 @@ import { blindSpots, idle, owners, parseNettop, sidecars, versions, type Idle, t
 /**
  * `env` entries override the inherited environment; an `undefined` value removes that variable. Stdin is /dev/null.
  * `onSpawn` receives the child PID as soon as it exists, so a caller can record it before waiting.
+ * If recording fails, report that error after exit so rollback cannot race a running upgrade.
  * `onFailureOutput` lets a caller parse bounded stdout when the child exits unsuccessfully.
  * On timeout the child gets SIGTERM, then SIGKILL 10 s later, and the promise settles only after it has exited.
  */
@@ -16,14 +17,19 @@ export const runner: Runner = ([command, ...args], timeout = 15000, extra = {}, 
   let child: ChildProcess;
   try { child = spawn(command, args, { env, stdio: ["ignore", "pipe", "pipe"] }); } catch (error) { reject(error); return; }
   let out = "", size = 0, settled = false, failure: string | undefined, kill: ReturnType<typeof setTimeout> | undefined;
+  let spawnCallbackFailure: { error: unknown } | undefined;
   const settle = (error?: unknown) => {
     if (settled) return;
     settled = true; clearTimeout(timer); clearTimeout(kill);
+    if (spawnCallbackFailure) return reject(spawnCallbackFailure.error);
     if (error) { onFailureOutput?.(out); reject(error); } else resolve(out);
   };
   const stop = (code: string) => { failure ??= code; child.kill("SIGTERM"); kill ??= setTimeout(() => child.kill("SIGKILL"), 10_000); };
   const timer = setTimeout(() => stop("ETIMEDOUT"), timeout);
-  child.on("error", error => settle(error));
+  child.on("error", error => {
+    // A failed kill can emit an error while the child is still running.
+    if (!spawnCallbackFailure) settle(error);
+  });
   child.stdout!.setEncoding("utf8");
   child.stdout!.on("data", (chunk: string) => { size += chunk.length; if (size > MAX_OUTPUT) stop("ENOBUFS"); else out += chunk; });
   child.stderr!.resume();
@@ -32,7 +38,10 @@ export const runner: Runner = ([command, ...args], timeout = 15000, extra = {}, 
     // A grandchild may hold stdout open; never wait on it for more than 2 s after the child itself exited.
     if (child.stdout!.readableEnded) done(); else { child.stdout!.once("end", done); setTimeout(done, 2_000); }
   });
-  if (child.pid !== undefined) onSpawn?.(child.pid);
+  if (child.pid !== undefined) {
+    try { onSpawn?.(child.pid); }
+    catch (error) { spawnCallbackFailure = { error }; }
+  }
 });
 export class CommandError extends Error {
   constructor(readonly step: string, readonly kind: "timed_out" | "nonzero" | "spawn_failed") { super("command_failure"); }
