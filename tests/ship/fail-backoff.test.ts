@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { appendFileSync, chmodSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ClickHouse } from "../../src/lib/clickhouse";
@@ -33,7 +33,24 @@ function fixture() {
     recover: () => { failure = undefined; }, advance: (ms: number) => { now += ms; }, now: () => now };
 }
 
-for (const mode of ["stuck", "idle", "mixed", "recovery", "unreadable", "occasional"]) test(`15-minute heartbeat during file backoff: ${mode}`, async () => {
+function canReadDeniedFile() {
+  const dir = mkdtempSync(join(tmpdir(), "ship-permissions-"));
+  try {
+    const path = join(dir, "probe");
+    writeFileSync(path, "probe");
+    chmodSync(path, 0);
+    try { readFileSync(path); return true; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EACCES") return false;
+      throw error;
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+const privileged = canReadDeniedFile();
+for (const mode of ["stuck", "idle", "mixed", "recovery", "unreadable", "occasional"]) test.skipIf(
+  privileged && (mode === "unreadable" || mode === "occasional")
+)(`15-minute heartbeat during file backoff: ${mode}`, async () => {
   const f = fixture();
   const beats: HeartbeatRow[] = [];
   const heartbeat = new Heartbeat({ async insert(_table, rows) { beats.push(rows[0] as HeartbeatRow); } }, "m1");
