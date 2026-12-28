@@ -48,12 +48,12 @@ export async function queueVendorTransfer(config: string, snapshot: VendorEnvelo
   await Promise.all(delivered.map(name => rm(join(dir, name), {force:true})));
 }
 
-// Acknowledgement removes a whole file. Wait for its last transfer, even inside the
-// collector's minute of tolerance. Beyond retention, today's readings would have expired.
+// Acknowledgement removes a whole file. Wait for transfers up to an hour ahead.
+// Let the collector reject larger skews now so older readings in the file don't expire.
 function pendingTransfer(line: string, now: number) {
   try {
     const at = Date.parse(JSON.parse(line)?.observed_at ?? '');
-    return at > now && at <= now + VENDOR_RETENTION_DAYS * 86_400_000;
+    return at > now && at <= now + 3_600_000;
   } catch { return false; } // Malformed lines cannot yield a row.
 }
 
