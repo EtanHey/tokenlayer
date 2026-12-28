@@ -13,7 +13,7 @@ export const materializedColumns = () => columnLines().filter((m) => /\bMATERIAL
   .map((m) => ({ name: m[1], definition: m[0].trim().replace(/,$/, "") }));
 const expectedColumns = () => expectedTypes().map((c) => c.name);
 
-export async function verifySessionSchema(ch: ClickHouse): Promise<void> {
+async function sessionSchemaMatches(ch: ClickHouse): Promise<boolean> {
   fixed(ch);
   const tables = await ch.queryJSON<{ sorting_key: string; engine: string }>(
     "SELECT sorting_key, engine FROM system.tables WHERE database='tokenlayer' AND name='session_events'",
@@ -21,8 +21,13 @@ export async function verifySessionSchema(ch: ClickHouse): Promise<void> {
   const columns = await ch.queryJSON<{ name: string; type: string }>(
     "SELECT name, type FROM system.columns WHERE database='tokenlayer' AND table='session_events'",
   );
-  if (tables[0]?.sorting_key !== key || tables[0]?.engine !== "ReplacingMergeTree" ||
-      expectedTypes().some(({ name, type }) => columns.find((c) => c.name === name)?.type.replace(/\s/g, "") !== type.replace(/\s/g, ""))) {
+  if (!tables.length || !columns.length) throw new Error("session_events schema mismatch; metadata missing");
+  return tables[0].sorting_key === key && tables[0].engine === "ReplacingMergeTree" &&
+    expectedTypes().every(({ name, type }) => columns.find((c) => c.name === name)?.type.replace(/\s/g, "") === type.replace(/\s/g, ""));
+}
+
+export async function verifySessionSchema(ch: ClickHouse): Promise<void> {
+  if (!await sessionSchemaMatches(ch)) {
     throw new Error("session_events schema mismatch; stop shippers and run bun run schema:apply");
   }
 }
@@ -41,9 +46,7 @@ export async function migrateSessionSchema(ch: ClickHouse): Promise<void> {
     const old = installed.find(c => c.name === name)?.type;
     if (old === (name === "model" ? "LowCardinality(String)" : "UInt64")) await ch.exec(`ALTER TABLE tokenlayer.session_events MODIFY COLUMN ${name} ${type}`);
   }
-  let current = true;
-  try { await verifySessionSchema(ch); } catch { current = false; }
-  if (current) {
+  if (await sessionSchemaMatches(ch)) {
     // Metadata only, so an ALTER failure here must surface, never fall through to the rebuild below.
     for (const { definition } of materializedColumns()) {
       await ch.exec(`ALTER TABLE tokenlayer.session_events ADD COLUMN IF NOT EXISTS ${definition}`);
