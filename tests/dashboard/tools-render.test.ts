@@ -5777,8 +5777,9 @@ limitsTest("old links land on the page, at their provider", async (s) => {
     await shared.goto("about:blank");
     await shared.goto(s.url + hash);
     await limitsView((m) => m.claude.left.startsWith("66%"));
+    if (hash === "#limits") expect(await shared.evaluate("location.hash")).toBe("");
+    else expect(await shared.evaluate(`document.querySelector(":target")?.id`)).toBe(hash.slice(1));
   }
-  expect(await shared.evaluate(`document.querySelector(":target")?.id ?? location.hash`)).toBe(await shared.evaluate(`document.getElementById("grok") && "grok"`));
 });
 
 limitsTest("a late answer never replaces a newer one, on the page or in the store", async (s) => {
