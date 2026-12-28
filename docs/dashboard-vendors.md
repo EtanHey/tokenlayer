@@ -238,14 +238,15 @@ Backfilled rows expire on the normal 30-day TTL (about 21–30 Dec for this impo
 
 ## Runtime sign-in reveal
 
-Each verified sign-in shows a six-character account alias and a fixed masked
-address. Reveal sends the provider and full opaque handle to `POST /api/identity`.
+On the Usage limits page a card's account panel names a Claude account by its short name, or by `Account` and six
+characters of its id when it has none, and another provider's as `Signed-in account`. **Show email** stands beside a
+sign-in whose handle is known. It sends the provider and full opaque handle to `POST /api/identity`.
 The dashboard checks the login allowlist, exact Origin and login-bound CSRF token.
 The response has `Cache-Control: no-store`.
 
 Each Mac creates a private 32-byte key at `~/.config/tokenlayer/account-mask.key`
 with mode 0600. Handles are the first 128 bits of an HMAC-SHA256 over a scoped
-account tuple. The same sign-in keeps its alias across reloads, benign cache
+account tuple. The same sign-in keeps its handle across reloads, benign cache
 rewrites and service restarts. Rotating the key changes that installation’s handles.
 The key stays on its source Mac.
 
@@ -266,9 +267,9 @@ signing out or selecting a custom instance invalidates the old selection.
 Older snapshots still display usage. Vendor reveal becomes available after
 the updated M4 writer publishes and the updated dashboard serves it.
 
-Antigravity’s usage command omits the sign-in email. The card explains this
-beside the pools. Hide, Escape, account changes, refresh, filter, collapse and
-navigation clear revealed text and cancel pending reads. Reload starts masked.
+Antigravity’s usage command omits the sign-in email, so its card has no Show email. Hide, closing the panel, a change of
+account and leaving or hiding the page clear a revealed address and cancel a read under way. A new reading of the same
+account does not: press Hide before you share your screen. Reload starts masked.
 
 The legacy Routing APIs (`/api/accounts`, `/api/state`, `/api/metrics`,
 `/api/sessions` and `/api/burn`) retain their existing account-key contracts.

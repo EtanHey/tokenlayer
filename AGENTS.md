@@ -5,7 +5,7 @@ Plan: `~/Gits/orchestrator/docs.local/plans/2026-10-28-cliproxy-telemetry/PLAN.m
 
 - `src/fable/` — the hub account switch, the only writer of per-credential `priority`: soonest weekly reset first.
 - `src/steer/` — read-only: poll `GET /v8/management/credentials`, rank, report.
-- `src/drain/` — drain `/observability/usage/queue` into ClickHouse `proxy_usage`.
+- `src/drain/` — drain `/v8/management/observability/usage/queue` into ClickHouse `proxy_usage`.
 - `src/ship/` — tail Claude/Codex/T3 session JSONL on each Mac into ClickHouse `session_events`.
 
 Rules:

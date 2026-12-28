@@ -1,7 +1,8 @@
 # Dashboard data API
 
 Every endpoint requires the existing Tailscale login allowlist and returns `Cache-Control: no-store`.
-The GETs perform reads only.
+No GET changes the hub. `GET /api/accounts`, `/api/recommendation` and `/api/burn` can save a sample of use outside the hub
+in `outside-use.json`, beside the controller's state file.
 
 ## Usage limits: `GET /api/limits`
 
@@ -14,8 +15,9 @@ on the line, and when the forecast is above 0 again ("Back"); it rounds what it 
   request carries `X-Tokenlayer-Refresh: 1`. While it does, or reads the average weeks, the answer has the header
   `X-Tokenlayer-Pending: 1`, and the page comes back for the newer one, up to five times within about 9 s. A forced read
   that finds one being worked out, also the very first, is followed by another that starts after it.
-- Closed hours of the past are read once and kept. An hour closes ten minutes after its end, because a reading made just
-  before the full hour is stored only after it.
+- Closed hours of the past are kept until the next hour closes. Then the last week is read again, for rows that came late; if
+  that fails, again after five minutes. An hour closes ten minutes after its end, because a reading made just before the
+  full hour is stored only after it.
 - The page asks once a minute while it is visible, and at once when it is looked at again with an answer older than 15 s.
   Hidden, it asks for nothing. A late answer never replaces a newer one: not when something was asked after it, and not
   when its `at` is before that of the drawn one.
@@ -25,6 +27,7 @@ on the line, and when the forecast is above 0 again ("Back"); it rounds what it 
 - Between two answers the Now line and the ruler move with the browser's clock; the readings stay at their times.
 - In Fable an account counts 0 while its All models week is empty, now (`each[].blocked_by`) and in the forecast: from the
   moment the All models forecast has it run out until its All models reset. What it had left then comes back.
+  While there is no All models forecast, because a level or a reset is not known, the forecast part does not apply.
 - `left: null` means the level is not known, and the page says "No reading". An unknown is never sent or drawn as 0.
 - `stale_since` marks a card whose source failed: it keeps its last numbers, and the page shows when they were read.
 - `cards[].who` maps each `each[].account` to what the page calls it: `name` (the short account name every view shows; the
@@ -151,9 +154,9 @@ in `session_events`. `/api/agents` and `/api/overview` are unchanged.
   the full eight after a success. A day that fails alone is a hole of its own: the days before it are read all the same, and
   it is tried again, alone, after 5 minutes, then 10, and so on up to an hour. Two days failing in a row mean the store is
   at fault: nothing but today is read for 5 minutes.
-- **At most two questions at a time** go to the store. The login may have eight, so the dashboard shares six places
-  across all pages in arrival order and leaves two for other programs. The
-  older days wait until today's answer is out, and then use one of the two places, also for the counts of late Macs they find.
+- **The page asks at most two questions at a time**, two of the six places that all pages of the dashboard share in arrival
+  order. The login may have eight; the other two are left for other programs. The older days wait until today's answer is
+  out, and then use one of the page's two, also for the counts of late Macs they find.
 - Each question asks for the two threads the `tokenlayer` login may have ([memory cap](telemetry.md)); ClickHouse refuses
   one that asks for more.
 - The last answer is handed out at once, however old. One older than 20 seconds starts the next read behind it, and
@@ -792,8 +795,8 @@ versioned assets can stay in the browser's private cache for a year. Unversioned
 URLs revalidate with an ETag.
 
 The dashboard process keeps a short per-login cache, keyed by endpoint and validated window.
-Routing metrics and sessions use 15 seconds (Routing reads them every 30 and 60 seconds), overview uses 20
-seconds (Usage, Agents and Spend poll every minute), and vendors and the tools fallback use 25 seconds
+Sessions use 15 seconds. Routing metrics use 15 seconds for 48 hours, 60 for 7 days and 120 for 30 days. Overview uses 20
+seconds, and vendors and the tools fallback use 25 seconds
 (the vendor collector and M4 reader run at minute-scale). This shares work across nearby navigations
 and overlapping requests. Each key has one refresh in flight. Between one and two TTLs, the server
 can serve the prior response with `X-Tokenlayer-Data-Stale: refreshing`. At two TTLs, or when the
@@ -838,7 +841,7 @@ Routing state, account readback, recommendation and writes stay uncached. A fini
 
 ## Refresh usage (`POST /api/refresh`)
 
-The Antigravity card's **Refresh usage** button asks agy for its quota now. It is the scheduled
+The Usage limits page's one **Refresh** also asks agy for its quota now. It is the scheduled
 collector's own run (docs/agy-quota.md): `agy usage --json` under the same lock, 30-second deadline,
 receipt and atomic file write. It sends no prompt and changes no sign-in. The POST goes through the
 same login, `Origin` and CSRF checks as every dashboard write, and its body must be exactly
@@ -851,27 +854,14 @@ good read, `stored` (whether the reading is in the history already, or comes wit
 Overlapping clicks from any tab share one run; the later ones answer with `joined: "click"`. When the
 scheduled job holds the lock, the request waits up to 35 seconds for that run and reports its result
 as `joined: "scheduled"` without starting agy again; if it is still running then, the outcome is
-`busy`. A failure keeps the last good reading, which the card names with its time.
+`busy`. A failure keeps the last good reading.
 
 A read of `/api/vendors` or `/api/usage` that started before a refresh finished still answers its own
 caller, but it never refills either server copy and no request that arrives after the refresh joins it.
 
-The card then reloads the vendors read, past the browser's HTTP cache. Page reads and that reload
-share one order, by when each started: the card's agy reading comes from the newest response that
-carried one, whichever answers first, and an absent file in a later response clears it. So a page
-read that started before the reload cannot put an older file back or clear the new one, and a reload
-that answers after a later page read cannot bring back a file that read found gone.
-
-It says "Refreshed" only when the card took a usable reading (pools and a read time) from this
-reload, as recent as the read agy reported; an equal or earlier read time is fine when the card holds
-that very file. Otherwise it says why and what the card shows: the reload failed, the dashboard has
-no agy reading now, the dashboard answered with an earlier reading, or a later page read had already
-updated the card. With no reading on the card it says "No earlier reading is displayed." If the
-POST's answer never arrives, the card says it is not known whether agy read; it never sends a second
-request on its own. The card keeps focus on the button, the chosen pace, collapsed cards and account
-masks across the refresh.
-
-Claude, Codex and Grok Build have no Refresh usage button yet; see the PR for what each source can do.
+After the POST the page only looks at whether the HTTP answer was a success. It reads `/api/limits` when you press, and once
+more after a success. It shows none of the fields above, so a finished Refresh does not prove a new reading: for that, look
+at `outcome`, `read_at` and `stored`. Only Antigravity is asked anew; there is no such request for Claude, Codex or Grok Build.
 
 ## Antigravity hand readings
 
@@ -889,11 +879,7 @@ bin/tokenlayer hand-reading antigravity --show
 A write replaces `~/.config/tokenlayer/hand-readings.json` atomically with a mode-600 file and prints
 the stored values. `--show` prints the current file's validated values and exits nonzero when no valid
 reading exists. The authenticated `GET /api/vendors` response includes the validated Antigravity
-entry as `hand_reading`, even when the M4 snapshot is missing. A current live reading takes precedence.
-The card shows the lower remaining percentage among the windows that still apply in each pool, with
-the observation time in Israel time. Each window expires at its entered reset time or after its full
-length (five hours or seven days), whichever comes first. The card adds the elapsed age after seven days.
-Hand readings do not enter quota history or pace calculations. When the JSON usage command has succeeded in
-the last 30 minutes (docs/agy-quota.md), the card shows that reading instead and says "read automatically". After that, a hand
-reading takes over only if it is newer than every automatic reading and T3 Code has sent no current one; the card then
-names why the automatic one is not shown. Otherwise the automatic card stays, with the age of its old readings.
+entry as `hand_reading`, even when the M4 snapshot is missing. `GET /api/usage` falls back to it when no automatic reading
+is current ([rules](#usage-summary-for-menu-bar-apps-get-apiusage-srcdashboardusage-apits)). Each window expires at its
+entered reset time or after its full length (five hours or seven days), whichever comes first.
+Hand readings do not enter quota history or pace calculations, so the Usage limits page does not show them.

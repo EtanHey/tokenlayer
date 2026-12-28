@@ -52,7 +52,7 @@ CLI payloads and diagnostics stay out of the receipt.
 
 ## Refresh usage
 
-The usage limits card's **Refresh usage** button runs this same collector once on request
+The Usage limits page's **Refresh** runs this same collector once on request
 (`refreshAgy`, `POST /api/refresh`, docs/dashboard-data.md). It takes the same lock and writes the same
 file and receipt. When the scheduled run holds the lock, the request waits for that run and reports
 what it saved rather than starting agy a second time. The receipt does not record which of the two
@@ -60,22 +60,15 @@ started a run.
 
 ## Where it shows
 
-- The usage limits card shows the pool's reported models and meters. A window past its reset shows "Refreshed"
-  until the next reading. A disabled window shows its reported status. An unreported window shows "Not reported".
-  Every pool always shows both named windows. While the reading is under 30 minutes old, each window it gives a
-  number (0 included) or a disabled status comes from it. A window it did not report, or one past its refresh,
-  comes from the M4 transfer's current reading of that window (T3 Code's own agy read) when there is one. After
-  30 minutes, each window comes from that transfer reading when it is newer, and otherwise from agy's last
-  reading marked with its age; it never counts as current.
-  A window past its refresh time shows "Refreshed"; one no source has read says so. A full window whose refresh
-  is exactly one window after the read is shown as not started. The card head names the last good read, its
-  age, and the latest attempt when it failed. The hand reading shows only when it is newer than every
-  automatic source.
+- The Usage limits page draws two lines, Gemini and "Claude and GPT": the weekly level of each pool, from the readings
+  stored in `vendor_usage`. A pool's five-hour limit has no line of its own. It caps the
+  pace of the forecast, and while it is empty the forecast waits for its reset. The page does not use hand readings.
 - The history collector records numeric meters as used percentages (100 − left), dated at the CLI read time.
   It skips disabled and unreported meters.
 - `GET /api/vendors` carries the saved reading and per-pool history under `agy_quota`.
-- `GET /api/usage` picks each window from the same source as the card, as `source: "live"`, and reports only
-  current values: an aged window is null. Its `read_at` is the read time of the window that binds the lab. A
+- `GET /api/usage` takes each window from this file while its reading is at most 30 minutes old, else from the M4
+  transfer (T3 Code's own agy read), else from a hand reading ([rules](dashboard-data.md#usage-summary-for-menu-bar-apps-get-apiusage-srcdashboardusage-apits)).
+  It reports only current values: an aged window is null. Its `read_at` is the read time of the window that binds the lab. A
   window with no current source has null usage and reset values. A disabled window also has an `off` reason.
 
 ## Install (the lead, on the M1)
