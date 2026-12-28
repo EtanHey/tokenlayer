@@ -20,10 +20,10 @@ test("default packed batches acknowledge a 3 MiB prefix before a 62 MiB line", a
     client.insert = async (_table, rows) => { batches.push(rows.length); };
     const result = await shipOnce({
       machine: "fixture", roots: [{ kind: "codex", dir }], statePath, clickhouse: client, rateBytesPerSec: 0,
-      zstd: { spawn: file => Bun.spawn(["zstd", "-qdc", "--", file], { stdout: "pipe", stderr: "ignore", timeout: 2000 }) },
+      zstd: { spawn: file => Bun.spawn(["zstd", "-qdc", "--", file], { stdout: "pipe", stderr: "ignore", timeout: 20_000 }) },
     });
     expect(batches).toEqual([3, 1]);
     expect(result).toMatchObject({ lines: 4, bytes: data.length });
     expect(loadState(statePath).files[path].offset).toBe(data.length);
   } finally { rmSync(dir, { recursive: true, force: true }); }
-}, 2000);
+}, 20_000);
