@@ -84,17 +84,20 @@ export const ownsSessionPath = (path: string, compressed: boolean, plainExists =
 
 export function listJsonl(dir: string, compressed = false, read = folderReader(undefined, Date.now)): string[] {
   const out: string[] = [];
-  let entries;
-  try {
-    entries = read(dir).entries;
-  } catch {
-    return out;
+  function visit(folder: string) {
+    let entries;
+    try {
+      entries = read(folder).entries;
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const p = join(folder, e.name);
+      if (e.isDirectory()) visit(p);
+      else if (ownsSessionPath(p, compressed)) out.push(p);
+    }
   }
-  for (const e of entries) {
-    const p = join(dir, e.name);
-    if (e.isDirectory()) out.push(...listJsonl(p, compressed, read));
-    else if (ownsSessionPath(p, compressed)) out.push(p);
-  }
+  visit(dir);
   return out;
 }
 
