@@ -7,21 +7,24 @@ import { parseTimestampMs, toClickHouseTime } from "../lib/time";
 /** Cursor's project directory encoding is lossy. Prefer exact registry paths over decoding. */
 export const cursorEncode = (cwd: string) => cwd.replace(/[^a-zA-Z0-9-]/g, "-").replace(/^-/, "");
 export function cursorWorkspaces(path?: string, exists: (path: string) => boolean = existsSync): Map<string, string> {
-  const byKey = new Map<string, Set<string>>();
-  if (!path || !exists(path)) return new Map();
+  const byKey = new Map<string, string>();
+  if (!path || !exists(path)) return byKey;
   const db = new Database(path, { readonly: true });
   try {
     const has = (name: string) => !!db.query("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(name);
-    const paths: string[] = [];
-    if (has("projection_projects")) paths.push(...db.query<{ cwd: string }, []>("SELECT workspace_root AS cwd FROM projection_projects").all().map(r => r.cwd));
-    if (has("orchestration_v2_projection_threads")) paths.push(...db.query<{ cwd: string }, []>("SELECT json_extract(payload_json, '$.worktreePath') AS cwd FROM orchestration_v2_projection_threads WHERE json_valid(payload_json)").all().map(r => r.cwd));
-    for (const cwd of paths) if (typeof cwd === "string" && cwd.startsWith("/")) {
-      const key = cursorEncode(cwd), set = byKey.get(key) ?? new Set<string>();
-      set.add(cwd); byKey.set(key, set);
-    }
+    const collect = (sql: string) => {
+      for (const { cwd } of db.query<{ cwd: unknown }, []>(sql).iterate()) {
+        if (typeof cwd !== "string" || !cwd.startsWith("/")) continue;
+        const key = cursorEncode(cwd), previous = byKey.get(key);
+        // A collision stays ambiguous even if the original path appears again.
+        if (previous === undefined) byKey.set(key, cwd);
+        else if (previous !== cwd) byKey.set(key, "");
+      }
+    };
+    if (has("projection_projects")) collect("SELECT workspace_root AS cwd FROM projection_projects");
+    if (has("orchestration_v2_projection_threads")) collect("SELECT json_extract(payload_json, '$.worktreePath') AS cwd FROM orchestration_v2_projection_threads WHERE json_valid(payload_json)");
   } finally { db.close(); }
-  // Never choose arbitrarily when two real paths share the same encoding.
-  return new Map([...byKey].map(([key, paths]) => [key, paths.size === 1 ? [...paths][0] : ""]));
+  return byKey;
 }
 
 export function cursorIdentity(root: string, path: string, workspaces = new Map<string, string>()) {
