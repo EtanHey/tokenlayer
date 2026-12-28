@@ -9,16 +9,31 @@ type Step = { uses?: string; with?: Record<string, string>; env?: Env; run?: str
 function steps(name: string, yaml = readFileSync(`.github/workflows/${name}.yml`, "utf8")) {
   const { env, jobs } = Bun.YAML.parse(yaml) as { env?: Env; jobs: Record<string, { env?: Env; steps?: Step[] }> };
   return { file: `${name}.yml`, steps: Object.values(jobs).flatMap((job) => {
-    const runs = (job.steps ?? []).map((step) => step.run ?? "").join("\n");
-    // A script can replace an inherited value (through $GITHUB_ENV for later steps), so such a name counts as not set.
-    const inherited = Object.fromEntries(Object.entries({ ...env, ...job.env })
-      .filter(([name]) => !new RegExp(`\\b${name}(=|<<)`).test(runs)));
-    return (job.steps ?? []).map((step) => ({ ...step, env: { ...inherited, ...step.env } }));
+    const inherited: Env = { ...env, ...job.env };
+    return (job.steps ?? []).map((step) => {
+      const own: Env = { ...inherited, ...step.env };
+      const { run = "" } = step;
+      // A name that a script may have changed counts as not set: in the script itself, and through $GITHUB_ENV after it.
+      for (const name of Object.keys(own)) if (changes(run, name)) delete own[name];
+      if (/GITHUB_ENV|github\.env/.test(run)) {
+        for (const name of Object.keys(inherited)) if (new RegExp(`\\b${name}\\b`).test(run)) delete inherited[name];
+      }
+      return { ...step, env: own };
+    });
   }) };
 }
 
-const shellName = /\$\{(\w+)\}/g;
+/** Whether a command of the script has the name without a `$`, as `NAME=4`, `export NAME=4` and `read NAME` do. Printing it is no change. */
+function changes(run: string, name: string) {
+  return run.replaceAll("\\\n", " ").split(/\n|;|&&|\|\|/).some((command) =>
+    !/^\s*(?:(?:then|else|do|\{)\s+)*(?:#|echo\b|printf\b(?!\s+-v))/.test(command) && new RegExp(`(?<![\\w$]|\\$\\{)${name}\\b`).test(command));
+}
+
+/** The shell puts no value into a text in single quotes; the first half takes such a text whole, without a name. */
+const shellName = /'[^']*'|\$\{(\w+)\}/g;
 const contextName = /\$\{\{\s*env\.(\w+)\s*\}\}/g;
+/** Every expression but the ones that cannot stand for a version. A name that is not set is still one after `fill`. */
+const openExpression = /\$\{\{(?!\s*(?:(?:runner|github)\.[\w.]+|hashFiles\([^)]*\))\s*\}\}).*/;
 
 /** Puts the values of `env` into a text. A name that is not set, or is empty, stays as it is written. */
 function fill(text: string, names: RegExp, env: Env = {}) {
@@ -135,16 +150,17 @@ function checkClickHouse(workflows: ReturnType<typeof steps>[]) {
   });
   const version = sameVersion(versions);
   for (const { file, steps } of workflows) {
-    const caches = steps.filter((step) => /^actions\/cache(?:\/restore)?@/.test(step.uses ?? ""))
-      .map((step) => ["key", "restore-keys", "path"].map((input) => fill(String(step.with?.[input] ?? ""), contextName, step.env)))
+    const caches = steps.filter((step) => /^actions\/cache(?:\/(?:restore|save))?@/.test(step.uses ?? ""))
+      .map((step) => [...["key", "restore-keys", "path"].map((input) => fill(String(step.with?.[input] ?? ""), contextName, step.env)), step.uses!])
       .filter((inputs) => inputs.some((input) => /-ch-|clickhouse/.test(input)));
-    if (file === "ci.yml") expect(caches.length).toBeGreaterThan(0);
+    const restored = caches.filter(([, , , uses]) => !uses!.startsWith("actions/cache/save@"));
+    if (file === "ci.yml") expect(restored.length, `${file}: restored ClickHouse caches`).toBeGreaterThan(0);
     for (const [key, restoreKeys, path] of caches) {
       // GitHub takes the newest cache whose key starts with a fallback key, so each of them names the whole version too.
       const fallbacks = restoreKeys!.split("\n").map((line) => line.trim()).filter(Boolean);
       for (const each of [key, ...fallbacks]) expect(each, `${file}: cache key`).toContain(`-ch-${version}-`);
       for (const [found] of path!.matchAll(/\d+(?:\.\d+){2,}/g)) expect(found, `${file}: cache path`).toBe(version!);
-      expect([key, restoreKeys, path].join("\n").match(contextName), `${file}: names that are not set`).toBeNull();
+      expect([key, restoreKeys, path].join("\n").match(openExpression), `${file}: a name that is not set, or an unknown expression`).toBeNull();
     }
   }
 }
@@ -218,6 +234,35 @@ test("ClickHouse accepts one version, at the top of a workflow, in its jobs or w
 
 const install = "- &install\n";
 const tools = "- &tools\n";
+const pkgLine = 'pkg="clickhouse-common-static-${CH_RELEASE}.${CH_BUILD}-amd64.tgz"';
+const before = (script: string): [from: string, to: string] => [tools, `- run: |\n          ${script}\n      ${tools}`];
+const inInstall = (script: string): [from: string, to: string] => [pkgLine, `${script}\n          ${pkgLine}`];
+const save = (key: string): [from: string, to: string] => [install,
+  `- uses: actions/cache/save@v4\n        with: { path: ~/bin, key: "${key}" }\n      ${install}`];
+
+const accepted: [name: string, yaml: string, from: string, to: string][] = [
+  ["a whole version in single quotes", writtenOut, `"clickhouse-common-static-${release}.5-amd64.tgz"`, `'clickhouse-common-static-${release}.5-amd64.tgz'`],
+  ["a script that only prints a pin", topPins, ...inInstall('echo "CH_BUILD=$CH_BUILD"')],
+  ["a pin written for steps after the last use", topPins, "  again:\n", '      - run: echo "CH_BUILD=4" >> "$GITHUB_ENV"\n  again:\n'],
+  ["another name written for later steps", topPins, ...before('echo "OTHER=4" >> "$GITHUB_ENV"')],
+  ["a pin changed inside an earlier step only", topPins, ...before("CH_BUILD=4")],
+  ["the right version in a saved cache", topPins, ...save(`linux-ch-${pin}-tools`)],
+  ["the system and a file hash in the key", topPins, "-tools\n", "-tools-${{ runner.os }}-${{ hashFiles('bun.lock') }}\n"],
+  ["a runner folder in the path", topPins, "path: ~/", "path: ${{ runner.temp }}/"],
+];
+
+for (const [name, yaml, from, to] of accepted) {
+  test(`ClickHouse accepts ${name}`, () => {
+    const right = edit(yaml, from, to);
+    checkClickHouse([steps("ci", right), steps("test", right)]);
+  });
+}
+
+test("ClickHouse rejects a ci.yml that only saves the cache and never restores it", () => {
+  const broken = edit(topPins, "actions/cache@", "actions/cache/save@");
+  expect(() => checkClickHouse([steps("ci", broken), steps("test", topPins)])).toThrow(/ci\.yml/);
+});
+
 const refused: [name: string, yaml: string, from: string, to: string][] = [
   ["an old release at the top", topPins, release, [1, 2, 2].join(".")],
   ["an old build at the top", topPins, "CH_BUILD: 5", "CH_BUILD: 4"],
@@ -229,6 +274,17 @@ const refused: [name: string, yaml: string, from: string, to: string][] = [
   ["an old build in the cache step", topPins, tools, `${tools}        env: { CH_BUILD: 4 }\n`],
   ["an empty build in the cache step", topPins, tools, `${tools}        env: { CH_BUILD: }\n`],
   ["an old build from an earlier step", topPins, tools, `- run: echo "CH_BUILD=4" >> "$GITHUB_ENV"\n      ${tools}`],
+  ["pin names in single quotes", topPins, pkgLine, pkgLine.replaceAll('"', "'")],
+  ["a pin printed into GITHUB_ENV by an earlier step", topPins, ...before(`printf '%s=%s\\n' CH_BUILD 4 >> "$GITHUB_ENV"`)],
+  ["a pin written to the github.env file by an earlier step", topPins, ...before('echo "CH_BUILD=4" >> "${{ github.env }}"')],
+  ["a pin set inside the install script", topPins, ...inInstall("CH_BUILD=4")],
+  ["a pin exported inside the install script", topPins, ...inInstall("set -e; export CH_BUILD=4")],
+  ["a pin read inside the install script", topPins, ...inInstall("read -r CH_BUILD <<< 4")],
+  ["a pin of the install step that its script sets", topPins, `${install}        run: |\n`,
+    `${install}        env: { CH_BUILD: 5 }\n        run: |\n          CH_BUILD=4\n`],
+  ["an old version in a saved cache", topPins, ...save(`linux-ch-${release}.4-tools`)],
+  ["another expression for the version in the path", topPins, `path: ~/clickhouse-${pin}`, "path: ~/clickhouse-${{ vars.CH_VERSION }}"],
+  ["another expression for the version in the key", topPins, `key: linux-ch-${pin}`, "key: linux-ch-${{ vars.CH_VERSION }}"],
   ["an unset name beside a whole version", topPins, "${CH_BUILD}-amd64", "${CH_BUILD}${CH_PATCH}-amd64"],
   ["an unset name in the key", topPins, "-tools\n", "-tools-${{ env.CH_PATCH }}\n"],
   ["another expression in the key", topPins, `key: linux-ch-${pin}`, "key: linux-ch-${{ env.CH_RELEASE }}.${{ env.CH_BUILD || 5 }}"],
