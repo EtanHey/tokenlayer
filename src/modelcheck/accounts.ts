@@ -123,14 +123,14 @@ export function troubles(files: unknown[], now: number, full: Set<string>, answe
   models = new Map<string, string[]>()): { found: Trouble[]; malformed: number } {
   const accounts = files.filter(valid);
   const live = accounts.filter(f => !isOff(f));
-  // Before its first reading, an account's silence counts from when the hub loaded it.
-  const age = (f: Account) => {
+  // A request served after this check started can be up to a minute ahead.
+  const observed = (f: Account) => {
     const seen = date(f.quota?.observed_at);
-    return now - (Number.isFinite(seen) ? seen : date(f.adopted_at));
+    return seen <= now + 60_000 ? seen : NaN;
   };
-  // A request served after this check started reads as slightly in the future; anything later is a bad date.
+  // At exactly one minute ahead the reading is still fresh, but cannot prove activity for a peer.
   const reading = (f: Account) => {
-    const ago = now - date(f.quota?.observed_at);
+    const ago = now - observed(f);
     return ago > -60_000 && ago <= 5 * 60_000;
   };
   const rankOf = (f: Account) => Number.isFinite(f.priority) ? f.priority! : 0;
@@ -149,7 +149,11 @@ export function troubles(files: unknown[], now: number, full: Set<string>, answe
   const waitsItsTurn = (f: Account) => answered.has(accountLabel(f)) && healthy(f)
     && live.some(o => reading(o) && healthy(o) && rankOf(o) > rankOf(f) && serves(o, f));
   const found: Trouble[] = [];
+  let malformed = files.length - accounts.length;
   for (const f of live) {
+    // A signal that cannot be converted to text leaves sign-in and refusal checks usable.
+    let usedUp: boolean | undefined;
+    try { usedUp = weekFull(f.quota, now); } catch { malformed++; }
     const label = accountLabel(f), email = accountEmail(f.email);
     const provider = providers.includes(f.provider) ? f.provider : "other";
     const name = provider + " " + label;
@@ -179,19 +183,22 @@ export function troubles(files: unknown[], now: number, full: Set<string>, answe
       found.push({ id: "refused " + name, email, title: "ACCOUNT MAY BE REFUSED: " + shown, details });
       continue;
     }
+    if (usedUp === undefined) continue;
     // Check for stale quota only while another Claude account is being read.
     const busy = live.some(o => o !== f && claude(o) && reading(o));
     // Negated, so an account with no usable date at all counts as stale too.
     // Routing sends nothing to an account whose week is used up, so its silence is expected until the reset.
     // A restarted hub has no reading until it serves the account again, so then our own stored one decides.
-    const expected = weekFull(f.quota, now) || (!Number.isFinite(date(f.quota?.observed_at)) && full.has(label));
-    if (claude(f) && busy && !(age(f) <= STALE_MS) && !expected && !waitsItsTurn(f)) {
-      const silence = Number.isFinite(age(f)) ? "No reading for " + Math.floor(age(f) / 60_000) + " minutes" : "No reading";
+    const seen = observed(f);
+    const age = now - (Number.isFinite(seen) ? seen : date(f.adopted_at));
+    const expected = usedUp || (!Number.isFinite(seen) && full.has(label));
+    if (claude(f) && busy && !(age <= STALE_MS) && !expected && !waitsItsTurn(f)) {
+      const silence = Number.isFinite(age) ? "No reading for " + Math.floor(age / 60_000) + " minutes" : "No reading";
       found.push({ id: "stale " + name, email, title: "ACCOUNT STALE: " + shown, details: [
         silence + " while another Claude account is in use. " + priority,
         "It may be refused, or routing may simply not use it.",
       ] });
     }
   }
-  return { found, malformed: files.length - accounts.length };
+  return { found, malformed };
 }
