@@ -128,6 +128,8 @@ test("failure backoff doubles to 30 minutes, survives reload and clears after re
   f.recover();
   expect(await shipOnce(f.opts)).toMatchObject({ lines: 1, resets: 0 });
   expect(f.state()).toMatchObject({ failures: {} });
+  expect(f.tokens).toHaveLength(10);
+  expect(f.tokens[0]).toMatch(/.+/);
   expect(f.tokens.every(token => token === f.tokens[0])).toBe(true);
 });
 
