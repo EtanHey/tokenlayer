@@ -207,8 +207,9 @@ A reset change or utilization decrease starts a new series. Positive burn projec
 `projected_weekly_empty_at` and `projected_fable_cap_at`; otherwise they are null.
 `projected_fable_cap_at` is also null when the measured pace would reach the cap at or after the next known refill.
 The top-level `projection` identifies this linear pace estimate. Routed weekly
-forecasts use that pace as combined demand as described below; own-pace forecasts
-use observation time rather than poll time. Both are estimates, not promised exhaustion times.
+forecasts use that pace as combined demand as described below. Own-pace weekly forecasts
+count from the moment of the calculation, and are null when the date is after the reset or more
+than seven days away. The Fable cap counts from its reading. All are estimates, not promised exhaustion times.
 Consumers must check `stale` and observation ages. An outage preserves validated
 published fields and marks the snapshot stale; it does not invent observations.
 
@@ -243,6 +244,8 @@ successor rather than treating these feature measurements as its proof.
   reads `/api/limits`).
   Claude dashboard readings come directly from the hub, with their own five-minute
   check; these surfaces do not consume `accounts` from usage.json.
+- `src/dashboard/identity.ts` runs on the M4 when somebody presses "Show email" for Codex or Grok Build.
+  It reads `source` and `account_handle` of `vendors.<provider>` before and after it reads the current account.
 - `ratchet/usage-age.ts`, dispatched by `ratchet/live.ts` for `usage_json_age_s`
   (`ratchet/rows.json`), checks collection age and top-level `stale`. Its 120-second
   ceiling measures writer health, independently of passive account observations.
@@ -309,9 +312,9 @@ readers (`src/steer/quota.ts`):
 
 When a known reset passes without a later reading, capacity is 100% left with
 `basis: "inferred"`; the next reset advances by whole seven-day windows. This
-keeps the original observation time and does not invent a pace sample. The
-page labels it inferred. With enough prior measured history, the usual-week
-and rough forecasts start full at that reset, carry inferred capacity flat to
+keeps the original observation time and does not invent a pace sample.
+With enough prior measured history, the usual-week
+and rough forecasts of `/api/overview` start full at that reset, carry inferred capacity flat to
 Now, then predict future use from historical rates. The inference never becomes
 a measured training sample; rough pace comes from the last measured episode. `/api/usage` preserves its existing used-percentage shape and
 adds `basis`, `inferred`, and `left_pct` to each Claude meter. Outage snapshots
@@ -319,16 +322,17 @@ retain the validated additive fields and remain top-level `stale: true`.
 
 ### Routed Claude forecasts
 
-The writer and the dashboard's default Claude estimate call `predictClaude` in
+The writer and `GET /api/overview`, which no page loads any more, call `predictClaude` in
 `src/forecast/claude-prediction.ts` for account and pool exhaustion. The same
-input observations, clock and routing produce the same output. The dashboard
+input observations, clock and routing produce the same output. The Usage limits page
+has [its own forecast](forecast.md). `/api/overview`
 reads quota history from ClickHouse and the writer reads its own polled
 observations from `usage-history.jsonl`. The readings and eligible account set
 can differ between callers, so live exhaustion times can differ slightly.
 The writer uses the last hour when it contains a measured pace, or falls back
 to up to 24 hours of retained weekly readings. Fable retains its one-hour estimate.
 A weekly pace needs at least 15 minutes of distinct readings in the current
-known reset cycle. The dashboard's Recent pace picker selects a separate comparison.
+known reset cycle.
 
 When the controller confirms `mode=off` and `applied=OFF`, the shared estimator
 uses `dispatchPool` with measured combined demand. Priority descends, with Auth.ID

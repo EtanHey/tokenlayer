@@ -13,8 +13,9 @@ A failed or crashed call leaves its reservation unreconciled. The ledger holds n
 
 `src/jev/main.ts` makes one pass on each Mac:
 
-1. It finds every `usage.jsonl` up to 4 directories below each root in `TOKENLAYER_JEV_ROOTS`. The default
-   roots are `~/.local/state/jev` (jev.py's default), `~/.t3/scratch` and `~/Gits/golems/docs.local`. Set
+1. It finds every `usage.jsonl` up to 4 directories (`TOKENLAYER_JEV_MAX_DEPTH`) below each root in
+   `TOKENLAYER_JEV_ROOTS`. It skips `.git`, `node_modules` and symlinks, and says nothing about a folder it cannot
+   read. The default roots are `~/.local/state/jev` (jev.py's default), `~/.t3/scratch` and `~/Gits/golems/docs.local`. Set
    `TOKENLAYER_JEV_ROOTS` (the full list) in `~/.config/tokenlayer/jev.env` (mode 600, never committed) to add private
    research folders. A file becomes a known ledger on its first valid Jev line.
 2. It folds the ledgers into one row per `reservation_id` and inserts only rows whose content changed

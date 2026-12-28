@@ -42,7 +42,8 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
 ## Drain guarantees
 
 - The usage queue is destructive on read and keeps items for `redis-usage-queue-retention-seconds` (300 on the hub),
-  so the drain targets a poll every 15 s and pages with `?count=1000` until a short page.
+  so the drain targets a poll every 15 s and asks for pages with `?count=1000` until a short page,
+  at most 100 pages in one pass. The next pass goes on from there; `--once` stops after one.
   Before and after polling, it tries the oldest saved batch and stops starting new inserts
   after 15 s per flush. Each insert gets 45 s, including the response body. With a 15 s
   deadline, a store that takes 16 s every time could keep the oldest batch on disk forever.
@@ -88,6 +89,7 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
   one session have the same time and different folders, the tie can go to the other folder. Sums, levels and resets do
   not change.
 - Items that cannot be mapped go to `rejects.ndjson` with identity fields redacted.
+  An item that cannot be prepared for that file either leaves a line with only the reason and its place in the page.
 - **Failed writes:** the pass ends and logs `spool write failed for N usage rows` or
   `rejects write failed for N of M items`, with the cause.
   On a full disk (`ENOSPC`) the piece that did fit is taken out again, so the file stays as it was. If that fails too,
@@ -124,7 +126,8 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
 
 Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics: [Cursor source](cursor.md).
 
-- Each daemon pass stats every known folder and transcript. It lists a folder again when its
+- Each daemon pass stats every known folder and transcript, except a file that waits up to 30 minutes after a failure
+  and, without the `zstd` program, a compressed one. It lists a folder again when its
   identity or metadata changes. It samples metadata before listing and discards listings from
   the last two seconds of folder changes. New files and appends stay eligible on the next pass.
   A restart, backfill or daily aggregation starts with a full walk.

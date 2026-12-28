@@ -116,14 +116,16 @@ on new delegated children is gone.` and how many turns were cut, continued and l
 (`wake-relaunch.json`: counts and times only) over ssh, because the M1's own relay to the inbox runs once an hour.
 
 T3 continues most cut turns itself. Five minutes after the start the job continues the agents' threads that T3 left, if an
-account serves. T3 marks a turn it cut as cancelled, with the note "Server shut down" or "Server restarted". A stop leaves a
+account serves. That wait is for cut turns only: a thread the hub refused goes on at the next pass once its account serves.
+T3 marks a turn it cut as cancelled, with the note "Server shut down" or "Server restarted". A stop leaves a
 request on the turn, even when the relaunch then cut it, so a thread that somebody stopped is never continued. Left alone
 too: a turn that was finished, one that was waiting for a person's answer, and one that was cut again soon after it was
 continued, which may be what takes the server down.
 
 Each new server gets five minutes to resume older cuts too. The job keeps each open cut for up to 48 hours from
 the original interruption and checks the thread again before sending. Older cuts, new cuts and account returns
-share the same three messages per pass. The inbox counts older open cuts separately. If T3's state is unreadable,
+share the same three messages per pass. If T3 starts anew during a pass, that pass sends nothing more and the next one
+goes on. The inbox counts older open cuts separately. If T3's state is unreadable,
 the job retries the missed interval on the next readable pass, even across another restart.
 
 The job records the attempt before sending. If the sender starts but fails, the job keeps the original problem time

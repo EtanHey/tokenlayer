@@ -61,6 +61,8 @@ also considers the following inputs.
   disallowed weekly status, `quota_blocked`, disabled or unavailable accounts,
   non-active status (except unknown, pending and refreshing), live credential
   cooldown or retry time, and five-hour or shared unified exhaustion or rejection.
+  A rejection without a reset time in one of those shared windows stops counting once a later usage reading, still
+  fresh, shows room in every window it can mean.
   A 429 message alone has no effect. Model cooldowns and the Fable-specific
   reading affect only that model.
 - A matching recovery meter can supply a missing weekly reset. Partition can

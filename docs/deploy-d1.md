@@ -148,7 +148,9 @@ unidentified developer. Old cached entries may remain.
 - Run the query in [telemetry.md](telemetry.md#sessions-per-day-by-repo-and-model) from M4; verify both machines,
   dates and expected repos/models. After backfill, time the Etan query (elapsed, read_rows, memory from system.query_log). Session counts alone do not prove compressed-history coverage.
 - Rollback: stop backfill if running; on M4 boot out `com.tokenlayer.ship`; on M1 boot out ship, drain, then ClickHouse
-  with `launchctl bootout gui/$(id -u)/<label>`. Disable only this route using `tailscale serve --https=8123 off` on M1.
+  with `launchctl bootout gui/$(id -u)/<label>`. No setup command stops drain for good, and a bare `bootout` can kill its
+  pass and lose the page it just took from the hub (up to 1,000 rows); a quiet log does not show that it is idle. Before
+  you stop ClickHouse, check with `launchctl print` that drain is gone. Disable only this route using `tailscale serve --https=8123 off` on M1.
   Keep data at `~/Library/Application Support/tokenlayer/clickhouse/`, credentials, progress/lineage, logs and binary.
   Keep rendered plists for inspection; bootout alone is temporary until login, so move them out of LaunchAgents if
   rollback must survive login. Rerun setup to restore; `hub` also restores the ship/drain agents it stopped. No data deletion is part of rollback.

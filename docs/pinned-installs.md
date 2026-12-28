@@ -1,6 +1,8 @@
 # Pinned installs
 
-tokenlayer's launchd jobs run from `~/.config/tokenlayer/app/current`, not from a git checkout.
+Most of tokenlayer's launchd jobs run from `~/.config/tokenlayer/app/current`; none runs from a git checkout.
+Jev, usage and the M4 hub watchdog run bundles in `~/.config/tokenlayer/bin`, and ratchet-live runs its own
+[snapshot](ratchet.md#the-snapshot-the-job-runs-from).
 `current` is a symlink to `app/<sha>`, which holds the tree at one commit. A checkout, pull or branch switch in
 `~/Gits/tokenlayer` never changes a running job.
 
@@ -38,13 +40,16 @@ The install takes four steps:
 
 If a step before the flip fails, `current` is left as it was. The flip is never undone: when a restart fails, the new
 release stays selected, and that job and the labels after it (drain is always last) may still run the old code. Fix the
-cause and run the same command again, or roll back to the release you noted. The flip is for the whole Mac: scheduled jobs you did not name run the new release from their next start. Pinning an
+cause and run the same command again, or roll back to the release you noted. The flip is for the whole Mac: scheduled jobs you did not name run the
+new release from their next start, if they run from `current`. A pin does not touch the bundles or the snapshot: the after-merge install renews those of Jev, usage
+and ratchet-live, and the watchdog's is [installed by hand](../src/watchdog/README.md). Pinning an
 installed commit again only flips and restarts; it does not repair a changed `app/<sha>`.
 
 ## Roll back
 
-Before going back, check `relaunch.olderOpen` in `~/.config/tokenlayer/wake-relaunch.json` on each Mac.
-If it is positive, let those turns wake or wake them by hand first because the older wake job drops the list the first time it saves `wake-memory.json`.
+Before going back, look in `~/.config/tokenlayer` on each Mac: `open` in `wake-memory.json` must be empty and
+`wake-relaunch.json` must have no `pending`. Otherwise let those turns wake or wake them by hand first, because an older
+wake job drops what it does not know when it saves. `relaunch.olderOpen` alone is not enough: it leaves out the turns the last relaunch cut.
 
 On the M1, first look whether the older release knows T3's newer worktrees:
 
@@ -115,7 +120,8 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tokenlayer.<job>.pli
 ```
 
 For `<job>` = drain, a bare `bootout` can stop a pass mid-insert. Use `setup.sh ship m1`, which waits for the
-pass and holds drain's spool lock through the reload, or reload drain only when its log shows it idle.
+pass and holds drain's spool lock through the reload. A quiet log does not show that drain is idle: a pass that
+finds nothing logs nothing.
 
 Before hub maintenance, setup checks ship and then drain. It skips absent jobs and confirms each
 loaded job is gone after bootout. If launchd cannot report a job's state in three attempts, setup
@@ -147,8 +153,9 @@ scripts/deploy/setup.sh drift [m1|m4]   # read-only; the Mac defaults to TOKENLA
 
 `drift` parses each `~/Library/LaunchAgents/com.tokenlayer.*.plist` with `plutil` and compares it with what this
 tree renders: key order, whitespace and comments are ignored, and every value must match. It prints `ok`, or
-`DRIFT` with each differing path, and exits 1 on any drift. It also fails for a missing job and for a
-`com.tokenlayer.*` label with no template. Each path reads `differs`, `only-live` or `only-template`, and its
+`DRIFT` with each differing path, and exits 1 on any drift. It also fails for a missing required job and for a
+`com.tokenlayer.*` label with no template. A missing optional job (forecast, modelcheck, steer, wake or the M4 hub
+watchdog) is not named, so exit 0 does not show that it is installed. Each path reads `differs`, `only-live` or `only-template`, and its
 output is safe to log: nothing under `EnvironmentVariables` is ever printed, only key names; elsewhere a value is
 shown only when it is a number, a boolean, a path or a bare `--flag` (so `--password=…` and other words in
 `ProgramArguments` read as `differs` with no value); a dict or array on one side only is listed key by key. A label that is deliberately not from this repo goes in `~/.config/tokenlayer/drift-ignore`, one per line.
