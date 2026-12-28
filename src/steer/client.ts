@@ -27,8 +27,9 @@ export class HubClient implements SteerHub {
   }
 
   async list(): Promise<Credential[]> {
-    const body = (await this.request("GET", "/credentials")) as { files?: Credential[] };
-    return body.files ?? [];
+    const body = (await this.request("GET", "/credentials")) as { files?: Credential[] } | null;
+    if (!Array.isArray(body?.files)) throw new HubError("GET /credentials -> invalid files array", 0);
+    return body.files;
   }
 
   /** Retained as a fail-closed boundary for old callers: steer never writes. */
