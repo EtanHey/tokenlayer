@@ -104,7 +104,7 @@ export function prelude(mac: Mac, o: Options) {
     // Use the run-check windows, collector join, Git timeout, restart or query limits.
     `idle_waited=0
 wait_idle() {
-  local limit
+  local limit reason
   case "$1" in
     com.tokenlayer.usage) limit=90 ;;
     com.tokenlayer.ratchet-live) limit=300 ;;
@@ -113,10 +113,14 @@ wait_idle() {
     com.tokenlayer.hubupdate|com.tokenlayer.forecast|com.tokenlayer.usage-daily) limit=60 ;;
     *) return 2 ;;
   esac
-  while interval_sample "$1" busy; do
+  until interval_sample "$1" idle; do
+    case $? in
+      1) reason="is running" ;;
+      *) reason="could not be inspected" ;;
+    esac
     if (( idle_waited >= limit )); then
       echo "$1: waited $idle_waited s"
-      echo "$1 is running: reload skipped"
+      echo "$1 $reason: reload skipped"
       return 1
     fi
     sleep 5
@@ -164,18 +168,29 @@ wait_idle() {
     'drift_state() { local out; out=$("$APP/scripts/deploy/setup.sh" drift $MAC 2>&1 || true); sed -nE "s/^(ok|--|DRIFT) +$1(:.*)?$/\\1/p" <<<"$out"; }',
     // A starting job can have its new count and the previous exit before it has a PID.
     `interval_sample() {
-  launchctl print "$D/$1" 2>/dev/null | awk -F ' = ' -v mode="$2" -v before="\${3:-0}" '
+  local snapshot rc
+  if [[ $2 == idle ]]; then
+    # Match inspectService's two absent-service results. Retry other failures within the idle budget.
+    snapshot=$(launchctl print "$D/$1" 2>&1) || {
+      rc=$?
+      if (( rc == 113 )) || { (( rc == 1 )) && grep -Eq '^Could not find service([[:space:]]|$)' <<<"$snapshot"; }; then return 0; fi
+      return 2
+    }
+  else
+    snapshot=$(launchctl print "$D/$1" 2>/dev/null) || return 1
+  fi
+  awk -F ' = ' -v mode="$2" -v before="\${3:-0}" '
     $1 == "\\tprogram" && $2 == "/opt/homebrew/bin/bun" { bun=1 }
     $1 == "\\truns" && $2 ~ /^[[:space:]]*[0-9]+$/ { runs=$2+0; counted=1 }
     $1 == "\\tlast exit code" && $2 == "0" { ok=1 }
     $1 == "\\tlast terminating signal" { signaled=1 }
     $1 == "\\tpid" || ($1 == "\\tstate" && ($2 == "xpcproxy" || $2 == "running")) { busy=1 }
     END {
-      if (mode == "busy") exit !busy
+      if (mode == "idle") exit busy+0
       if (!counted) exit 1
       if (mode == "baseline") { print runs; exit 0 }
       exit !((mode == "fresh" || bun) && runs > before && ok && !busy && !signaled)
-    }'
+    }' <<<"$snapshot"
 }
 fresh_runs() { [[ $2 =~ ^[0-9]+$ ]] && interval_sample "$1" fresh "$2"; }
 ran_ok() { interval_sample "$1" loaded; }`,
@@ -748,7 +763,8 @@ free=$(df -g / | awk 'NR==2{print $4}')
         commands.push('mkdir -m 700 -p "$MARK"', `rm -f "$MARK/${s.id}"`, ...s.apply);
         const a = await o.exec(s.mac, script(s.mac, commands.join('\n'), before[s.id]), 'apply', s.id);
         // Only an apply-entry timeout precedes every write. Later failures still need rollback.
-        if (!(s.idleJob && a.code === 75 && a.out.endsWith(`${s.idleJob} is running: reload skipped`))) changed.push(s);
+        if (!(s.idleJob && a.code === 75 && (a.out.endsWith(`${s.idleJob} is running: reload skipped`) ||
+          a.out.endsWith(`${s.idleJob} could not be inspected: reload skipped`)))) changed.push(s);
         if (a.out) log(indent(a.out));
         if (a.code !== 0) { failed = s; log(`      FAILED (exit ${a.code})`); break; }
       } else if (already) log('      already in place: skipped');
