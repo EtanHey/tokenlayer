@@ -44,7 +44,53 @@ for (const name of ["", "5h-", "7d-"]) test(`later usage clears undated ${name |
   expect(wrong).toBe(0);
 });
 
-test("only later fresh matching usage covering both windows can clear a general refusal", () => {
+for (const signal of ["status", "5h-status"]) test(`weekly usage alone clears undated ${signal} for twelve hours`, () => {
+  const { now, s, a, read } = setup();
+  a.quota!.signals = { [p + signal]: "rejected" };
+  let blocked = 0;
+  for (let i = 1; i <= 144; i++) {
+    const t = now + i * 300_000;
+    const r = read(t);
+    r.session = undefined;
+    r.meters!.weekly!.utilization = 0.4;
+    r.meters!.weekly!.reset = now + 24 * hour;
+    if (drainRank(s, a, t).rank === 2) blocked++;
+  }
+  expect(blocked).toBe(0);
+});
+
+for (const signal of ["status", "5h-status"]) {
+  test(`ordinary and idle readings agree without a session after ${signal}`, () => {
+    const { now, s, a, read } = setup(), t = now + 1000;
+    a.quota!.signals = { [p + signal]: "rejected" };
+    const r = read(t);
+    r.session = undefined;
+    const ordinary = drainRank(s, a, t).rank;
+    r.idle = idleReading({
+      seven_day: { utilization: 20, resets_at: iso(now + 12 * hour) },
+      limits: [{ kind: "weekly_scoped", scope: { model: { display_name: "Fable" } },
+        percent: 0, resets_at: null }],
+    }, t);
+    expect(r.idle).toMatchObject({ five: 0, weekly: 0.2 });
+    expect([ordinary, drainRank(s, a, t).rank]).toEqual([0, 0]);
+  });
+
+  test(`weekly-only checks change the order just once in six hours after ${signal}`, () => {
+    const { now, s, a, b, read } = setup();
+    a.quota!.signals = { [p + signal]: "rejected" };
+    const first = (t: number) => plan(s, [a, b], t).desired.a.priority === 100;
+    const order = [first(now)];
+    for (let elapsed = 30_000; elapsed <= 6 * hour; elapsed += 30_000) {
+      const t = now + elapsed;
+      const next = first(t);
+      if (next !== order.at(-1)) order.push(next);
+      if (elapsed % 300_000 === 0) read(t).session = undefined;
+    }
+    expect(order).toEqual([false, true]);
+  });
+}
+
+test("a general refusal needs later fresh matching usage with room in every named window", () => {
   const { now, s, a, read, end } = setup(), t = now + 1000;
   const blocked = (at = t) => expect(drainRank(s, a, at).rank).toBe(2);
   blocked(now + 12 * hour);
@@ -52,7 +98,10 @@ test("only later fresh matching usage covering both windows can clear a general 
   read(now); blocked();
   read(t); blocked(t + 600_001);
   read(t).index = "other"; blocked();
-  read(t).session = undefined; blocked();
+  const weeklyOnly = read(t);
+  weeklyOnly.session = undefined;
+  expect(drainRank(s, a, t).rank).toBe(0);
+  weeklyOnly.five = null; blocked();
   read(t).session!.reset = t; blocked();
   read(t).five = null; blocked();
   read(t).meters = {}; blocked();
@@ -116,13 +165,17 @@ test(`${mode} drops an undated weekly rejection after five minutes`, () => {
   expect(drainRank(s, a, now + 300_001).rank).toBe(0);
 });
 
-test("each fresh named refusal needs evidence for its own window", () => {
+test("a later reading clears a refusal unless it names a full or unreadable window for it", () => {
   const { now, s, a, read } = setup(), t = now + 1000;
   a.quota!.signals = { [p+"7d-status"]: "rejected" };
   expect(drainRank(s, a, t).rank).toBe(2);
   read(t).session = undefined;
   expect(drainRank(s, a, t).rank).toBe(0);
   a.quota!.signals = { [p+"5h-status"]: "rejected" };
+  expect(drainRank(s, a, t).rank).toBe(0);
+  read(t).session!.utilization = 1;
+  expect(drainRank(s, a, t).rank).toBe(2);
+  read(t).five = null;
   expect(drainRank(s, a, t).rank).toBe(2);
   read(t).meters = {};
   expect(drainRank(s, a, t).rank).toBe(2);
