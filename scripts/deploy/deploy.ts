@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { loadEnvFiles, parseEnv } from '../../src/lib/env';
+import { replaceFileSync } from '../../src/lib/atomic-write';
 import { ClickHouse } from '../../src/lib/clickhouse';
 import { lockBackfill } from './backfill';
 import { withPausedSidecars } from './launchd';
@@ -66,9 +67,19 @@ export function configureClient(machine: 'm1' | 'm4', url: string, root = home) 
   const writer = parseEnv(readFileSync(writerPath, 'utf8'));
   if (writer.CLICKHOUSE_USER !== 'tokenlayer_writer' || !/^[a-f0-9]{64}$/.test(writer.CLICKHOUSE_PASSWORD ?? '')) throw Error('invalid writer password file; keep it and investigate');
   if (writer.CLICKHOUSE_PASSWORD === reader) throw Error('the writer password must differ from the reader password');
-  if (existsSync(join(dir, 'ship.env'))) privateFile(join(dir, 'ship.env'), true);
-  writeFileSync(join(dir, 'ship.env'), `TOKENLAYER_MACHINE=${machine}\nCLICKHOUSE_URL=${url}\nCLICKHOUSE_USER=tokenlayer\nCLICKHOUSE_DB=tokenlayer\n`, { mode: 0o600 });
-  chmodSync(join(dir, 'ship.env'), 0o600);
+  const ship = join(dir, 'ship.env');
+  const settings = `TOKENLAYER_MACHINE=${machine}\nCLICKHOUSE_URL=${url}\nCLICKHOUSE_USER=tokenlayer\nCLICKHOUSE_DB=tokenlayer\n`;
+  const existing = lstatSync(ship, { throwIfNoEntry: false });
+  let retained = '';
+  if (existing) {
+    // Tightening to 0600 would otherwise make an unreadable file readable.
+    if (!(existing.mode & 0o400)) throw Error('ship.env must be readable by its owner');
+    privateFile(ship, true);
+    retained = readFileSync(ship, 'utf8').split(/(?<=\n)/)
+      .filter(line => !/^\s*(?:export\s+)?(?:TOKENLAYER_MACHINE|CLICKHOUSE_URL|CLICKHOUSE_USER|CLICKHOUSE_DB)=/.test(line))
+      .join('');
+  }
+  replaceFileSync(ship, settings + retained, 0o600, `${ship}.${process.pid}.tmp`);
 }
 const clientEnv = () => loadEnvFiles([join(config, 'ship.env'), join(config, 'clickhouse.env')], {});
 // Jobs run the pinned copy (setup.sh pin <sha>), never this checkout: a checkout or pull must not change a live job.
