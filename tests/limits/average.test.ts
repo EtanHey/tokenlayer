@@ -30,6 +30,11 @@ const vendor = (rows: Sample[]) => one(rows, { refills: false });
 const aWeek = (u: Usual, from: number) => Array.from({ length: 168 }, (_, i) => u.rate(from + i * H));
 const sum = (all: number[]) => all.reduce((a, b) => a + b, 0);
 
+test("one reading before the period cannot establish four weeks of zero burn", () => {
+  const end = Math.floor(Date.now() / DAY) * DAY;
+  expect(usual(one([{ at: end - 29 * DAY, left: 50, reset: end - 28 * DAY }]), end)).toBeNull();
+});
+
 // ---------- the pace ----------
 test("a week's pace is what the burn says of the same seven days: one meaning for both numbers", () => {
   // The burn takes seven days when less than six hours of the last day could serve, so every week ends empty here.
