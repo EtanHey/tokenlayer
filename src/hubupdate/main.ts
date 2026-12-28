@@ -28,7 +28,8 @@ if (sub === "run" || sub === "clear") {
   const deps = { run: runner, http, sleep: Bun.sleep, now: Date.now, uid: process.getuid!(), pid: process.pid, alive, env, log: writeOut };
   const result = sub === "run" ? await run(deps, target) : await clear(deps, target, { failed, halt });
   writeOut(JSON.stringify(result));
-  process.exitCode = LOUD.includes(result.decision) ? 1 : 0;
+  const unknownLock = result.decision === "brew_busy" && result.reason === "brew_lock_unknown";
+  process.exitCode = LOUD.includes(result.decision) || unknownLock ? 1 : 0;
 } else await checkMain();
 async function checkMain() {
 let window = 300, count = 3, refresh = false;

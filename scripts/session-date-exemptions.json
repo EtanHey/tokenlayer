@@ -73,13 +73,13 @@
   },
   {
     "path": "src/hubupdate/README.md",
-    "sha256": "767f2ab872728ed3a1464f09a05d6caaf967e2126e8b7b5787aea2ae126d5e82",
+    "sha256": "2cbb12d1fdb7886e236a2feb56bc6b010805bf4f35966cf85dac8b8dabc65dc2",
     "classification": "docs/provenance",
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
   },
   {
     "path": "src/hubupdate/probe.ts",
-    "sha256": "b18030e1b98ecde0f34d4af6a3c0382c39d1bdfcc50ffce83b0fc4730bbb5648",
+    "sha256": "2bd9da5357de7b180c387f3e587e6a0c572f927e5227a557f68e82849047f555",
     "classification": "docs/provenance",
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
   },
@@ -289,7 +289,7 @@
   },
   {
     "path": "tests/hubupdate/world.ts",
-    "sha256": "5e60f3c4e95d67c5c91ed971e36716b75b7aeec39e0d6a1febeae4f5de0b9001",
+    "sha256": "d84326441f6ab7eda67b6a3ac6b624dcd53f670ec0df993afaaf5ccb28f59541",
     "classification": "TTL-exempt fixture",
     "reason": "Upgrade journal and fake-world clock; no session storage or shipper replay."
   },

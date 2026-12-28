@@ -60,7 +60,7 @@ export class World {
       return "";
     }
     if (c === "launchctl" && sub === "list") return "PID\tStatus\tLabel\n";
-    if (c === "lsof" && args[1] === "-t") { if (this.brewLock) return "999\n"; throw Error("no holder"); }
+    if (c === "lsof" && args[1] === "-t") { if (this.brewLock) return "999\n"; throw Object.assign(Error("no holder"), { status: 1 }); }
     if (c === "lsof" && args.includes("-sTCP:LISTEN")) return this.running ? `p${this.running.pid}\nf13\n` : "";
     if (c === "lsof" && args.includes("txt")) return this.running ? `p${this.running.pid}\nftxt\nn/C/cliproxyapi/${this.fail.has("wrongexe") ? "8.0.1" : this.running.version}/bin/cliproxyapi\n` : "";
     if (c === "lsof") return "p555\nf3\nn127.0.0.1:6000->127.0.0.1:8317\n";

@@ -93,7 +93,7 @@ test("dry run refreshes metadata and distinguishes the linked keg from the liste
     w.stable = w.linked!;
     const decide = () => updater.run(w.deps(), target);
     expect((await decide()).decision).toBe("up_to_date");
-    expect(flat(w).slice(0, 2)).toEqual(["brew update", "brew info"]);
+    expect(flat(w).slice(0, 3)).toEqual(["lsof", "brew update", "brew info"]);
     w.running = null;
     expect(await decide()).toMatchObject({ decision: "running_mismatch", reason: "no_listener" });
     w.running = { pid: 101, version: "8.0.1" };

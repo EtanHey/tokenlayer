@@ -39,10 +39,13 @@ A `run` that returns before any step runs (`locked`, `state_unreadable`, `state_
 `bin/tokenlayer hubupdate run [--target target.json]` upgrades the hub from Homebrew when all of these hold:
 Homebrew stable is newer than the linked keg, that version is not recorded as failed, `brew update` succeeded
 in this run, no upgrade succeeded in the last 24 hours, the running process is the linked keg, and the idle gate
-passed, Homebrew is not already working on the formula, and the probe passes on the version running now.
+passed, Homebrew is idle, and the probe passes on the version running now.
 Otherwise it records the reason (`up_to_date`, `version_failed`, `refresh_failed`, `rate_limited`,
 `running_mismatch`, `brew_busy`, `busy`, `busy_unknown`, `probe_baseline_failed`, `halted`, `locked`,
 `interrupted_run_pending`, `command_still_running`, `rollback_pending`).
+
+Before `brew update` and again before saving backups, the updater checks for open files in Homebrew’s locks directory, including locks for other formulae and Homebrew itself.
+An open file (`brew_locks_held`) or an unreadable check (`brew_lock_unknown`) returns `brew_busy` and leaves the version eligible for the next scheduled run.
 
 For operators reading the JSON result, `up_to_date` means the linked version is current or newer and owns
 the listener. A missing listener or a different running keg gives `running_mismatch`. An unreadable listener
@@ -50,6 +53,8 @@ or executable gives `busy_unknown`. This check neither starts the service nor se
 
 **Exit 1** signals decisions needing attention in launchd's last exit code:
 `halted`, `locked`, `interrupted_run_pending`, `command_still_running`, `rollback_pending`, `rollback_failed`.
+
+For `brew_busy`, an unreadable scan (`brew_lock_unknown`) also exits 1, while a confirmed holder (`brew_locks_held`) exits 0.
 
 **Enable switch.** Off unless `~/.config/tokenlayer/hubupdate.enabled` contains exactly `enabled`. Off is a full
 dry run. It still runs `brew update` to refresh metadata before checking available versions. A successful
