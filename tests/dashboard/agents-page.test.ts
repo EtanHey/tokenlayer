@@ -45,6 +45,17 @@ test("combined hours exclude writes after the last good heartbeat of a missing M
   expect([hourAt(a, hour, "m1"), hourAt(a, hour, "m4"), hourAt(a, hour, "both")]).toEqual([null, 1, 1]);
 });
 
+test("the running hour and six-hour bar count only the Mac still reporting", async () => {
+  const now = midnight(Date.now(), 1) + 12 * H + 30 * MIN, words = heardFrom(now);
+  words.m4 = { ...words.m4, last: now - H };
+  const a = await answer({ now: () => now, words, writes: [
+    write("m4", "late", now - MIN), write("m1", "present", now - MIN),
+  ] });
+  for (const bars of [a.hours, a.six])
+    expect([bars.m1.at(-1), bars.m4.at(-1), bars.both.at(-1)]).toEqual([1, null, 1]);
+  expect([a.both.now, a.both.hour]).toEqual([1, 1]);
+});
+
 // ---------- the server's part ----------
 test("a conversation seen on both Macs counts once for both, and only counts leave the server", async () => {
   const now = SATURDAY + 37 * MIN, d = agentsDashboard({ now: () => now, words: heardFrom(now), writes: [
