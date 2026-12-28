@@ -7084,6 +7084,26 @@ routeTest("Turn off asks first; Cancel and Escape send nothing; the same request
   expect(s.state.posted[1]!.body).toEqual({ mode: "partition" });
 });
 
+routeTest("a pre-switch reply in another tab cannot offer Turn off after switching off", async (s) => {
+  s.state.hold = true;
+  await shared.goto(s.url);
+  await until(shared, '"{}"', () => s.state.held.length === 1);
+  s.state.hold = false;
+  const other = "window.other.document.getElementById";
+  await shared.send("Runtime.evaluate", { expression: "window.other = window.open(location.href); true", userGesture: true });
+  try {
+    const state = `JSON.stringify(${other}("state")?.textContent ?? "")`;
+    expect(await until(shared, state, value => value === "On")).toBe("On");
+    setSystemTime(ROUTE_NOW + 5_000);
+    await shared.evaluate(`${other}("power").click(); ${other}("go").click(); true`);
+    expect(await until(shared, state, value => value === "Off")).toBe("Off");
+    expect(Number(await shared.evaluate('localStorage.getItem("tokenlayer.route.changed")'))).toBeGreaterThan(ROUTE_NOW);
+    s.letGo();
+    const m = await routeView(x => !x.busy);
+    expect([m.order.state === "On", m.order.press === "Turn off"]).toEqual([false, false]);
+  } finally { await shared.evaluate("window.other?.close(); true"); }
+});
+
 routeTest("a change that failed is said, and stays said, beside what the hub has", async (s) => {
   await shared.goto(s.url);
   await routeView(first24);
