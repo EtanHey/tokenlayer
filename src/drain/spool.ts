@@ -79,9 +79,14 @@ export class Spool {
   }
 
   /** Always try the oldest batch. Stop on failure or yield between confirmed batches. */
-  async flush(send: (rows: unknown[], token: string) => Promise<void>, shouldYield?: () => boolean): Promise<number> {
+  async flush(
+    send: (rows: unknown[], token: string) => Promise<void>,
+    shouldYield?: () => boolean,
+    onRemainingRows?: (count: number) => void,
+  ): Promise<number> {
     const all = this.batches();
     let sent = 0;
+    let remaining = all;
     try {
       for (const b of all) {
         await send(b.rows, b.token);
@@ -92,7 +97,8 @@ export class Spool {
       if (sent) {
         this.needsEmptyRewrite = false;
         try {
-          this.rewrite(all.slice(sent));
+          remaining = all.slice(sent);
+          this.rewrite(remaining);
         } catch (error) {
           // Only bypass the next cutoff if the suffix could not fit beside the original.
           // A transient rename failure must still let the drain poll between slow inserts.
@@ -102,6 +108,8 @@ export class Spool {
         }
       }
     }
+    // Only a successful flush can report the durable suffix. Errors leave counting to the caller.
+    onRemainingRows?.(remaining.reduce((n, b) => n + b.rows.length, 0));
     return sent;
   }
 
