@@ -5237,6 +5237,28 @@ spendTest("backfilled weeks enable Earlier even with a saved current week", asyn
   const m = await spendSees(v => s.state.anew > 0 && !v.busy);
   expect(m.stale).toBe(false);
   expect(m.earlier).toBe(true);
+  s.hold(`?week=${spendDay(-14)}`);
+  await press("#earlier");
+  expect(await spendSees(v => v.busy)).toMatchObject({ earlier: true, rows: [] });
+});
+
+spendTest("a saved week keeps Earlier open after backfill until older records are removed", async (s) => {
+  const { history } = await import("./fixtures/spend");
+  const rows = history(spendToday, 25), recent = rows.filter(r => r.day >= spendDay(-7));
+  s.store.rows = recent;
+  await shared.goto(s.url + "?spend=lastweek");
+  expect(await spendSees(m => m.rows.length > 0 && !m.busy)).toMatchObject({ earlier: false });
+  s.swap("usual", 1000);
+  s.store.rows = rows;
+  await press("#to-now");
+  await spendSees(m => !m.now && m.rows.length > 0 && !m.busy);
+  await press("#earlier");
+  expect(await spendSees(m => m.title === "Last week" && !m.busy)).toMatchObject({ earlier: true });
+  expect(s.state.asked).toHaveLength(2);
+  s.swap("usual", 1000);
+  s.store.rows = recent;
+  await press("#refresh-now");
+  expect(await spendSees(m => s.state.anew > 0 && !m.busy)).toMatchObject({ stale: false, earlier: false });
 });
 
 spendTest("the first week on record is where the arrows stop, and a week before it says so", async (s) => {
