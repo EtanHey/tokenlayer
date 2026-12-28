@@ -15,7 +15,7 @@ export type SpoolBatch = { token: string; rows: unknown[] };
 export class Spool {
   readonly file: string;
   readonly rejectsFile: string;
-  private stuck = false;
+  private needsEmptyRewrite = false;
 
   constructor(readonly dir: string) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -86,15 +86,20 @@ export class Spool {
       for (const b of all) {
         await send(b.rows, b.token);
         sent++;
-        if (!this.stuck && shouldYield?.()) break;
+        if (!this.needsEmptyRewrite && shouldYield?.()) break;
       }
     } finally {
       if (sent) {
-        // If the suffix won't fit beside the original, try to reach an empty
-        // rewrite next flush. Each send still has its own deadline.
-        this.stuck = true;
-        this.rewrite(all.slice(sent));
-        this.stuck = false;
+        this.needsEmptyRewrite = false;
+        try {
+          this.rewrite(all.slice(sent));
+        } catch (error) {
+          // Only bypass the next cutoff if the suffix could not fit beside the original.
+          // A transient rename failure must still let the drain poll between slow inserts.
+          const code = (error as NodeJS.ErrnoException | null)?.code;
+          this.needsEmptyRewrite = sent < all.length && (code === "ENOSPC" || code === "EDQUOT" || code === "EFBIG");
+          throw error;
+        }
       }
     }
     return sent;
