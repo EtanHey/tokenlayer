@@ -76,7 +76,7 @@ export async function drainOnce(opts: DrainOptions): Promise<DrainResult> {
   const { spool, pageSize = 1000, maxPages = 100, nowMs: now = () => performance.now() } = opts;
   const result: DrainResult = { drained: 0, inserted: 0, spooled: 0, rejected: 0 };
 
-  const flush = async () => {
+  const flush = async (onRemainingRows?: (count: number) => void) => {
     // A store taking just over 15 s must still be able to clear the oldest batch.
     // Two normal flushes allow 2 × (15 + 45) = 120 s of the hub's 300 s for inserts.
     const deadline = now() + 15_000;
@@ -87,7 +87,7 @@ export async function drainOnce(opts: DrainOptions): Promise<DrainResult> {
         await opts.clickhouse.insert("proxy_usage", rows, token, signal);
         signal.throwIfAborted();
         result.inserted += rows.length;
-      }, () => now() >= deadline);
+      }, () => now() >= deadline, onRemainingRows);
     } catch (err) {
       opts.onInsertError?.(err);
       return signal?.aborted;
@@ -114,7 +114,10 @@ export async function drainOnce(opts: DrainOptions): Promise<DrainResult> {
   }
 
   // A timed-out insert may still commit. Don't send it twice in this pass.
-  if (!timedOut) await flush();
-  result.spooled = spool.batches().reduce((n, b) => n + b.rows.length, 0);
+  // main holds drain.lock across the pass. Only the final flush knows the post-poll count.
+  // On failure, reread after onInsertError, which may itself change the spool.
+  let remaining: number | undefined;
+  if (!timedOut) await flush(count => { remaining = count; });
+  result.spooled = remaining ?? spool.batches().reduce((n, b) => n + b.rows.length, 0);
   return result;
 }

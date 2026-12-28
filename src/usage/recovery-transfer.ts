@@ -1,6 +1,7 @@
-import { currentReadings, quotaKey } from '../fable/current-readings';
+import { currentReadings, matchesWeeklyReset, quotaKey } from '../fable/current-readings';
 import { labelHash } from '../lib/hash';
 import { headerReaders } from '../steer/quota';
+import { sameWeek } from '../steer/weekly-order';
 import { recoveryMeter } from './claude-meter';
 /** Fixed fields only. Never transfer baseline identities, reset ledgers, emails or error text. `files` is the hub's own list,
  * before the readings a clear superseded are taken out of it. */
@@ -42,6 +43,8 @@ ${headerReaders()}
 ${quotaKey.toString()}
 ${currentReadings.toString()}
 ${recoveryMeter.toString()}
+${sameWeek.toString()}
+${matchesWeeklyReset.toString()}
 ${recoveryEnvelope.toString()}
 ${compareRoutes.toString()}
 ${claude.toString()}

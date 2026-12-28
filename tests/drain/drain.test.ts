@@ -6,7 +6,6 @@ import fixture from "../fixtures/usage-queue.json";
 import { drainOnce } from "../../src/drain/drain";
 import { Spool } from "../../src/drain/spool";
 import { ClickHouse } from "../../src/lib/clickhouse";
-import { redactDeep } from "../../src/lib/redact";
 
 type Insert = { query: string; token: string | null; rows: unknown[]; user: string | null };
 
@@ -56,18 +55,49 @@ const ch = (port: number | undefined) =>
 
 // Build the wire text directly so the fake hub never has to stringify it.
 function deepItem(): string {
-  for (let depth = 1024; depth <= 1 << 20; depth *= 2) {
-    const text = "[".repeat(depth) + '"private evidence"' + "]".repeat(depth);
-    const item = JSON.parse(text);
-    try { redactDeep(item); } catch (error) {
-      if (error instanceof RangeError) return text;
-      throw error;
-    }
-  }
-  throw new Error("could not reproduce redaction overflow");
+  // The first overflow at collection (32K levels on Bun) can fit once walk warms up.
+  // Leave stack headroom for that variation while keeping the wire item near 128 KiB.
+  const depth = 1 << 16;
+  return "[".repeat(depth) + '"private evidence"' + "]".repeat(depth);
 }
 
 describe("drainOnce", () => {
+  test.each([false, true])("counts durable rows and replays in order after cutoff (insert failure: %s)", async fail => {
+    const loads: number[] = [];
+    const spool = new class extends Spool {
+      override batches() {
+        const batches = super.batches();
+        loads.push(batches.length);
+        return batches;
+      }
+    }(dir);
+    const tokens = [[1], [2, 3], [4, 5, 6]].map(rows => spool.append(rows));
+    const hub = fakeHub([[fixture[0], fixture[1]]]);
+    const clickhouse = ch(1);
+    const sent: string[] = [];
+    let now = 0;
+    clickhouse.insert = async (_, _rows, token) => {
+      sent.push(token!);
+      if (sent.length === 1 || !fail) now += 15_000;
+      if (fail && sent.length === 3) throw Error("offline");
+    };
+    const options = { spool, clickhouse, hubUrl: String(hub.server.url), hub: "test", mgmtKey: "k", nowMs: () => now };
+    try {
+      const result = await drainOnce({ ...options, onInsertError: () => spool.append([7, 8]) });
+      const pending = new Spool(dir).batches();
+      expect(result).toEqual({ drained: 2, inserted: 3, rejected: 0, spooled: fail ? 7 : 5 });
+      expect(sent).toEqual(tokens.slice(0, fail ? 3 : 2));
+      expect(pending[0]).toEqual({ token: tokens[2], rows: [4, 5, 6] });
+      expect(pending.map(b => b.rows.length)).toEqual(fail ? [3, 2, 2] : [3, 2]);
+      const firstLoads = loads.splice(0);
+      clickhouse.insert = async (_, _rows, token) => { sent.push(token!); };
+      expect(await drainOnce(options)).toEqual({ drained: 0, inserted: result.spooled, spooled: 0, rejected: 0 });
+      expect(sent.slice(fail ? 3 : 2)).toEqual(pending.map(b => b.token));
+      expect(new Spool(dir).batches()).toEqual([]);
+      expect({ firstLoads, retry: loads }).toEqual({ firstLoads: fail ? [3, 3, 3] : [3, 3], retry: [pending.length, 0] });
+    } finally { hub.server.stop(true); }
+  });
+
   const deep = deepItem();
   for (const [position, index, count] of [["last", 1, 1], ["first", 0, 1], ["middle", 1, 2]] as const) {
     test(`keeps good rows when a deeply nested reject comes ${position}`, async () => {

@@ -96,6 +96,7 @@ export async function* readZstd(path: string, offset: number, budget: number, sp
     guard?.(chunk);
     const skip = Math.min(Math.max(0, offset - skipped), chunk.length);
     skipped += chunk.length;
+    if (skip === chunk.length) continue; // Even an empty view keeps the decoded block alive.
     const part = chunk.subarray(skip);
     parts.push(part); size += part.length;
     const end = part.lastIndexOf(10) + 1;

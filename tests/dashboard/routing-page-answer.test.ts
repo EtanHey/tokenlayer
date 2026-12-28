@@ -204,6 +204,17 @@ test("requests that name no account of the hub are kept as their own list, and s
   expect([usual.loose, usual.loose_last]).toEqual([[], null]);
 });
 
+test("same-slot future successes leave service history unchanged", async () => {
+  const now = Math.floor(Date.now() / (5 * MIN)) * 5 * MIN + MIN;
+  Date.now = () => now;
+  const account = (key: string): HubAccount => ({ key, name: key, handle: null, ids: [], gone: null, models: [OPUS], rank: 0, out: false, fable: false, week: null, pauses: [], five: null, saved: { left: null, kind: null, until: null, used: null, checked: null } });
+  const row = (credential: string, at: number) => ({ credential, slot: Math.floor(at / (5 * MIN)), last: at }), ahead = now + MIN;
+  const read = routingAnswer({ queryJSON: async (sql: string) => (sql.startsWith("SELECT credential, intDiv") ? [row("a", now - 60 * MIN), row("a", ahead), row("gone", ahead)] : []) as any }, { limits: { plan: () => undefined, fresh: async () => undefined } as any, tokensSQL: () => "", nameThreads: () => [],
+    hub: async () => ({ applied: "ON", reason: "", mode: "partition", rule: "reset", when: "reset", changing: false, fable: null, accounts: [account("a")], events: [], lost: 0 }) });
+  const a = await read(), first = a.accounts![0]!;
+  expect([first.served.length, first.last, a.loose, a.loose_last]).toEqual([1, now - 60 * MIN, [], null]);
+});
+
 test("a request dated after now costs neither the page nor a word: it is left out until its time comes", async () => {
   let now = Math.floor(Date.now() / (5 * MIN)) * 5 * MIN + MIN;
   Date.now = () => now;

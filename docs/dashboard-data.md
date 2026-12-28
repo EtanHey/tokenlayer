@@ -557,9 +557,8 @@ can still get it.
   both of a pool's windows; each fills its own slot (`weekly` for 7 d, `five_hour` for 5 h; a slot it lacks is
   `{ used_pct: null, resets_at: null }`). The pool's `used_pct` is its tighter current window. With none current the
   pool is null and keeps its binding window's passed reset, as before.
-- Antigravity read from `agy usage --json` on the M1 (docs/agy-quota.md) comes first, window by window, with the
-  same choice as the card (overview.js `agyState`). agy's own window counts while its reading is at most 30 minutes
-  old and the window has a number (0 included) or a disabled status. A window agy did not report, one past its
+- Antigravity read from `agy usage --json` on the M1 (docs/agy-quota.md) comes first, window by window.
+  agy's own window counts while its reading is at most 30 minutes old and the window has a number (0 included) or a disabled status. A window agy did not report, one past its
   refresh, and every window once agy's reading is older take the M4 transfer's current reading of that pool and
   window when there is one (not marked stale, at most 10 minutes old, reset still ahead). Otherwise the window is
   null: an aged reading is never offered as current. `source: "live"`; the pool's `used_pct` and `resets_at` are its
@@ -567,16 +566,14 @@ can still get it.
   transfer's). A disabled window has `off: "weekly"` when agy gives weekly exhaustion as the reason, or
   `off: "unknown"` for another reason. A window blocked by the weekly limit drops `off` once the weekly reset passes.
   When no window of either source is current, the transfer rules above and then the hand reading apply, as before.
-  The card then shows agy's aged windows with their age and counts none of them, so a hand reading older than that
-  aged read gives the summary a value the card does not show. The hand reading's pools carry the same two windows.
+  The hand reading's pools carry the same two windows.
 - `claude` is null when the hub can't be read; the labs list always has its four fixed ids, in that order.
 - `name` is what a person sees: `cursor` is "Grok Build". The id stays `cursor` (cache, history, older clients).
 - `kiro` is retired (2026-12-04): it keeps its id so a client indexing four ids keeps working, and is always
   `{ used_pct: null, resets_at: null, read_at: null, stale: true, source: null, pools: [], retired: true }`.
 - Codex and Grok Build add `windows`: every limit the provider reports (Codex `primary` 5-hour, `secondary`
   weekly, `individual` monthly credit; Grok Build `totalPercentUsed`, `autoPercentUsed`, `apiPercentUsed`, each with the
-  billing cycle's own `window` length, while `kind` is always `monthly`). Every id stays, even where the card folds the
-  plan total into its one allowance's meter.
+  billing cycle's own `window` length, while `kind` is always `monthly`). Every id stays.
   Each window's `used_pct` is null once past its own `resets_at`, and null for every window when the lab is stale.
   All three new fields are additive; schema stays 1.
 
@@ -809,35 +806,6 @@ The server waits five seconds before retrying a failed refresh when it has a fal
 routing writes clear the overview cache for every login and window when they persist state.
 Routing state, account readback, recommendation and writes stay uncached. A finished Refresh usage
 (`POST /api/refresh`, below) drops every login's vendors copy and the `/api/usage` copy.
-
-### When the Routing page reads and draws
-
-- **In view:** state, accounts and metrics every 30 seconds; sessions once a minute, on every second beat. A minute is
-  the slowest beat that keeps "the last 3 hours" true, because that card and the page's clock both speak in minutes. It
-  is also more than two of the server's 15-second lives for sessions, so each read is a new one. That is 7 requests a
-  minute.
-- **Hidden tab:** no request and no drawing. An answer still on its way is kept and drawn on coming back. Coming back
-  also reads all four once, and the beat starts again from there. A page opened in a background tab still loads once and
-  draws when it is first looked at.
-- **A part tells its own age** once its last good read is two minutes old (three on the 7-day chart and four on the 30-day
-  one, whose copies the server shares for one and two minutes): "Last read at 15:58." under Tokens per hour,
-  "in the 3 hours to 15:58, when they were last read" under Top threads, with the day when that is not today. The
-  time comes from `X-Tokenlayer-Data-Age`, never from the mark: with one poll every 30 seconds the 48-hour answer is nearly
-  always marked `refreshing`, because each poll gets the copy the one before it asked for. Without that header (an older
-  server) an unmarked answer counts from its arrival and a marked one does not count as a new read. The header's clock
-  still tells only the routing read.
-  A failed read, or one that never ends, does not hold these words back.
-- **The traffic chart** is drawn when its traffic read lands, and by the routing read only when that changed an account's
-  name or a stretch with the split off. A slow or failed read therefore never holds back the other one. The chart ends at
-  the time its traffic was read, so hours nobody read are not drawn as hours without use. Keyboard focus and an open
-  readout stay on their account and hour; when the account's row goes, the readout closes. The thread and log lists are
-  drawn only when their content changed.
-- **The chart's right end** says "Now" with the clock only while the traffic read is not late (above). After that it
-  shows the read's own time, and the legend ("Last bar: up to 23:59"), the last bar's readout and the chart's label for
-  screen readers say up to when too. When the first answer is an older copy without its age, only the server knows when it was
-  read: the chart then ends no later than the answer came, names no time, and calls its last bar "not complete".
-- **Copy** says "Copied" only when the browser confirmed it. Otherwise the id appears beside the button, selected, until
-  the next copy.
 
 ## Refresh usage (`POST /api/refresh`)
 

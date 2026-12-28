@@ -1,6 +1,7 @@
 import { CLAUDE_LOOKBACK, measuredPace, predictClaude } from '../forecast/claude-prediction';
 import { authBlocked } from '../lib/credential-serving';
-import { claudeReading, claudeSummary } from './claude-meter';
+import { matchesWeeklyReset } from '../fable/current-readings';
+import { claudeReading, claudeSummary, recoveryMeter } from './claude-meter';
 import { accountFreshness, snapshot, projection } from './snapshot';
 import { labelHash } from '../lib/hash';
 const HOUR = 3600000;
@@ -29,13 +30,17 @@ function reading(quota: any, name: string, recovery: unknown, now: number) {
   const fraction = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN;
   const seconds = Number(signals[prefix+'reset']);
   const status = String(signals[prefix+'status']);
-  const selected = claudeReading({
+  const header = {
     utilization: fraction >= 0 && fraction <= 1 ? fraction : null,
     status: ['allowed','allowed_warning','rejected'].includes(status) ? status : 'unknown',
     reset: seconds > 0 && seconds < 8640000000000 ? seconds*1000 : null,
     observedAt: Date.parse(quota?.observed_at),
-  }, recovery, now);
-  return {pct:selected.utilization === null ? null : round(selected.utilization*100),
+  };
+  // Older transfers can still carry the previous week's meter.
+  const m = name === '7d' && header.utilization === null && header.reset ? recoveryMeter(recovery, now) : null;
+  const past = m && header.reset && m.observedAt <= header.observedAt && !matchesWeeklyReset(m.reset, header.reset, now) ? m : null;
+  const selected = claudeReading(header, past ? null : recovery, now);
+  return {past, pct:selected.utilization === null ? null : round(selected.utilization*100),
     status:selected.status === 'unknown' ? null : selected.status,
     reset:selected.reset, at:selected.observedAt ?? NaN, basis:selected.basis};
 }
@@ -55,9 +60,10 @@ export function enrich(input: unknown, previous: Sample[], now = Date.now()) {
     const fAt = timestamp(fable.at), fReset = timestamp(fable.reset);
     function samples(window: 'weekly' | 'fable', value: typeof weekly, observed_at: string | null, resets_at: string | null) {
       const rows = history.filter(s => s.label === account.label && s.window === window);
-      if (value.basis === 'measured' && value.at >= now - (window === 'weekly' ? CLAUDE_LOOKBACK : 2)*HOUR
+      const measured = c.measured?.[window] ?? value.past;
+      if (measured) observed_at = timestamp(measured.observedAt);
+      if ((measured || value.basis === 'measured') && (measured?.observedAt ?? value.at) >= now - (window === 'weekly' ? CLAUDE_LOOKBACK : 2)*HOUR
         && !rows.some(s => s.observed_at === observed_at)) {
-        const measured = c.measured?.[window];
         const sample = {label:account.label, window, observed_at:observed_at!,
           pct:measured ? round(measured.utilization * 100) : value.pct!, resets_at:measured ? timestamp(measured.reset) : resets_at};
         history.push(sample);

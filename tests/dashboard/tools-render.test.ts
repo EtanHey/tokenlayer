@@ -6747,9 +6747,17 @@ limitsTest("the hub comes back with the same accounts: Claude's missing days are
   const named = (await (await fetch(s.url + "api/limits")).json()).cards[0];
   // The server starts anew while the hub is silent. The page goes on naming the same two accounts.
   s.state.silent = true;
-  s.state.reply = (body) => { body.cards[0] = named; return Response.json(body); };
+  // Keep the page's first answer in flight through the first look back. The saved answer is already on screen.
+  const first = Promise.withResolvers<void>();
+  let held = false;
+  s.state.reply = async (body) => {
+    if (!held) { held = true; await first.promise; }
+    body.cards[0] = named;
+    return Response.json(body);
+  };
   s.swap("usual");
   await shared.goto(s.url);
+  await asksFor(() => held);
   await limitsView((m) => m.claude.left.startsWith("66%"));
   await step("earlier");
   await backView((m) => m.bands === 1 && m.still === 1);
@@ -6759,9 +6767,14 @@ limitsTest("the hub comes back with the same accounts: Claude's missing days are
     // The server gives its last answer at once and works out the next: have that one ready before the page asks.
     for (let i = 0; i < 100 && (await (await fetch(s.url + "api/limits")).json()).at < clock; i++) await Bun.sleep(5);
     await pageClock(ms);
-    const before = s.state.asked;
     await lookAway(false);
-    await asksFor(() => s.state.asked > before);
+    first.resolve();
+    // A busy page ignores the look. Try again until it saves this answer, even if the pending request supplied it.
+    for (const end = performance.now() + 5000; (await keptAnswer()).at < clock && performance.now() < end;) {
+      await Bun.sleep(5);
+      await lookAway(false);
+    }
+    expect((await keptAnswer()).at).toBe(clock);
     await Bun.sleep(60);
     return s.state.earlier.length - asked;
   };
@@ -7141,6 +7154,55 @@ routeTest("Turn off asks first; Cancel and Escape send nothing; the same request
   await press("#go");
   await routeView((m) => m.order.state === "On");
   expect(s.state.posted[1]!.body).toEqual({ mode: "partition" });
+});
+
+for (const refuse of [false, true]) routeTest("a pre-switch reply in another tab keeps the cards but never offers Turn off after " + (refuse ? "a failed switch" : "switching off"), async (s) => {
+  await shared.goto(s.url);
+  await routeView(first24);
+  s.state.hold = true;
+  await press("#refresh-now");
+  await until(shared, '"{}"', () => s.state.held.length === 1);
+  const held = s.state.held.shift()!;
+  s.state.hold = false;
+  await shared.evaluate(`window.originals = [...document.querySelectorAll(".pool[data-p]")];
+    window.button = originals[0].querySelector(".accts"); button.focus();
+    if (!originals[0].querySelector(".pop.on")) button.click(); true`);
+  const intact = `originals.every((c,i) => c === document.querySelectorAll(".pool[data-p]")[i]) &&
+    document.activeElement === button && !!originals[0].querySelector(".pop.on")`;
+  expect(await shared.evaluate(intact)).toBe(true);
+  expect((await routeRead()).busy).toBe(true);
+  const other = "window.other.document.getElementById";
+  await shared.send("Runtime.evaluate", { expression: "window.other = window.open(location.href); true", userGesture: true });
+  try {
+    const state = `JSON.stringify(${other}("state")?.textContent ?? "")`;
+    expect(await until(shared, state, value => value === "On")).toBe("On");
+    setSystemTime(ROUTE_NOW + 5_000);
+    s.state.refuse = s.state.thenDeaf = refuse;
+    if (refuse) await shared.evaluate(`window.other.Date.now = () => ${ROUTE_NOW + 605_000}; true`);
+    await shared.evaluate(`${other}("power").click(); ${other}("go").click(); true`);
+    const result = refuse ? "Not confirmed" : "Off";
+    expect(await until(shared, state, value => value === result)).toBe(result);
+    expect(Number(await shared.evaluate('localStorage.getItem("tokenlayer.route.changed")'))).toBeGreaterThan(ROUTE_NOW);
+  } finally { await shared.evaluate("window.other?.close(); true"); }
+  await until(shared, "JSON.stringify(document.hidden)", hidden => !hidden);
+  s.state.hold = true;
+  held.resolve();
+  // The held Refresh has either finished or asked again. Keep that next answer back too.
+  const m = await routeView(x => !x.busy || s.state.held.length > 0);
+  expect([m.order.state === "On", m.order.press === "Turn off"]).toEqual([false, false]);
+  expect(m.order).toMatchObject({ state: "Not confirmed", press: null });
+  expect(m.cards.map(c => c.left)).toEqual(["24% left", "96% left"]);
+  expect(m.cards.some(c => c.note.includes("Serving"))).toBe(false);
+  expect(await shared.evaluate(intact)).toBe(true);
+  s.letGo();
+  await routeView(x => !x.busy);
+  if (refuse) {
+    s.state.deaf = false;
+    setSystemTime(ROUTE_NOW + 16_000);
+    await press("#refresh-now");
+  }
+  expect((await routeView(x => !x.busy && x.order.state === (refuse ? "On" : "Off"))).order.press).toBe(refuse ? "Turn off" : "Turn on");
+  expect(await shared.evaluate(intact)).toBe(true);
 });
 
 routeTest("a change that failed is said, and stays said, beside what the hub has", async (s) => {
