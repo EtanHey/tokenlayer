@@ -154,7 +154,7 @@ test("a transient rename failure with eight batches still polls before hub reten
     expect(pending()).toEqual(tokens.slice(3));
     for (let i = 0; i < 3; i++) await pass();
     expect(sent).toEqual([tokens[0], tokens[1], ...tokens.slice(1)]);
-    expect(timeout.mock.calls).toEqual(sent.map(() => [45_000]));
+    expect(timeout.mock.calls).toEqual(polls.flatMap(() => [[45_000], [10_000], [45_000]]));
     expect(errors).toEqual([busy]);
     expect(pending()).toEqual([]);
   } finally {

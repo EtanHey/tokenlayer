@@ -28,7 +28,8 @@ const SECRET_FIELDS = ["source", "api_key", "access_token_sha256", "response_hea
 
 async function fetchPage(opts: DrainOptions, count: number): Promise<unknown[]> {
   const url = `${opts.hubUrl.replace(/\/$/, "")}${USAGE_QUEUE_PATH}?count=${count}`;
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${opts.mgmtKey}` } });
+  // A timeout can lose this popped page, but waiting indefinitely loses later pages to expiry.
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${opts.mgmtKey}` }, signal: AbortSignal.timeout(10_000) });
   if (!res.ok) {
     await res.body?.cancel();
     throw new Error(`usage queue GET failed: HTTP ${res.status}`);
