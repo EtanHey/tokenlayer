@@ -4,11 +4,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Outage, Serving } from "../../src/fable/serving";
-import { NOBODY, safeTitle, type Back } from "../../src/wake/back";
+import { byHandOf, NOBODY, safeTitle, type Back } from "../../src/wake/back";
 import { pass, type Deps } from "../../src/wake/run";
 import { cutThreads, outcome, stoppedThreads } from "../../src/wake/threads";
 import { childEnv } from "../support/child-process";
-import { shown, t3State, type Fixture } from "./t3-state";
+import { all, shown, t3State, type Fixture } from "./t3-state";
 
 const root = mkdtempSync(join(tmpdir(), "wake-back-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -115,6 +115,73 @@ test("a thread stopped a week ago, at the start of a long outage, is still named
 test("one of the owner's, parked by a 429 that T3 did not come back to: it needs a continue after all", async () => {
   await look(); t3State(state, [his("forgotten", 429, { runs: [{ status: "failed", at: now - 15 * hour, ...shown[429]() }] })]); comeBack(); await look(20 * second);
   expect(says()).toStartWith('The owner must open this thread and type "continue" there: on the M4 “forgotten”.');
+});
+test("a parked owner turn needs a named notice once when T3 misses its return without another outage", async () => {
+  await look();
+  t3State(state, [his("waiting", 429, { title: "Garden", runs: [{ status: "failed", at: now - hour, ...shown[429](all(opus, "1h6m")) }] })]);
+  comeBack(); await look(20 * second);
+  expect(says()).toContain("T3 itself continues 1 thread");
+  await look(6 * minute); expect(posts()).toHaveLength(1);
+  await look(40 * second);
+  expect(posts()[1]).toContain('type "continue" there: on the M4 “Garden”');
+  await look(minute); await look(hour);
+  expect(posts()).toHaveLength(2); expect(sent).toEqual([]);
+  expect(readFileSync(join(dir, "wake-memory.json"), "utf8")).not.toContain("Garden");
+});
+test("both Macs share one manual notice after coalescing, even if the first write fails", async () => {
+  await look();
+  const peer = join(dir, "peer.sqlite");
+  const runs = [{ status: "failed", at: now - hour, ...shown[429](all(opus, "1h1m")) }];
+  const promised = (prefix: string) => Array.from({ length: 6 }, (_, i) => his(prefix + i, 429, { runs, title: prefix + i + "\n@lead" }));
+  t3State(state, [...promised("local"), his("already named")]);
+  t3State(peer, promised("peer"));
+  const remote = () => ({ byHand: byHandOf(stoppedThreads(peer, now - 2 * hour), serving(), now) });
+  comeBack(); m1 = remote(); await look(20 * second);
+  expect(says()).toContain("T3 itself continues 12 more threads");
+  now += 3 * minute; comeBack({ from: iso(now - minute) }); m1 = remote(); await look();
+  expect(posts()).toHaveLength(1);
+  now += 2 * minute;
+  expect((await pass(deps({ post: () => { throw Error("unwritable"); } }))).status.problem).toBe("the inbox could not be written");
+  await look(45 * second); await look(hour);
+  expect(posts()).toHaveLength(2);
+  const line = posts()[1]!;
+  expect(line).toContain("these 12 threads"); expect(line.match(/“/g)).toHaveLength(10);
+  expect(line).toContain("on the M4 “local"); expect(line).toContain("on the M1 “peer");
+  expect(line).not.toMatch(/already named|@lead|ACCOUNT IS BACK/);
+  expect(readFileSync(join(dir, "wake-memory.json"), "utf8")).not.toMatch(/＠lead|@lead/);
+});
+test("ten newer manual threads cannot hide an older missed retry", async () => {
+  await look();
+  const runs = [{ status: "failed", at: now - 2 * hour, ...shown[429](all(opus, "2h1m")) }];
+  t3State(state, [his("Garden", 429, { runs }), ...Array.from({ length: 10 }, (_, i) => his("newer" + i))]);
+  comeBack(); await look(); expect(says().match(/“/g)).toHaveLength(10);
+  await look(6 * minute); await look(minute);
+  expect(posts()).toHaveLength(2); expect(posts()[1]).toContain("“Garden”"); expect(posts()[1]).not.toContain("newer");
+});
+test("a stale peer cannot report a missed retry, a fresh one can even with local T3 off", async () => {
+  await look(); t3 = false; comeBack();
+  m1 = { byHand: { ...NOBODY, parked: 1, parkedKeys: ["abc"] } }; await look();
+  m1 = { at: iso(now), byHand: { ...NOBODY, titles: ["Garden"], openKeys: ["abc"] } };
+  await look(6 * minute); expect(posts()).toHaveLength(1);
+  m1.at = iso(now); await look(); await look(minute);
+  expect(posts()).toHaveLength(2); expect(posts()[1]).toContain("on the M1 “Garden”");
+});
+test("a missing parked turn cannot be replaced by an unrelated manual thread", async () => {
+  await look();
+  const failed = { status: "failed", at: now - hour, ...shown[429](all(opus, "1h1m")) };
+  const parked = (id: string, extra: Partial<Fixture> = {}) => his(id, 429, { runs: [failed], ...extra });
+  t3State(state, ["ended", "asleep", "resumed", "replaced", "unserved"].map(id => parked(id)));
+  comeBack(); await look(); expect(says()).toContain("T3 itself continues 5 threads");
+  now += 7 * minute; serves[opus] = false;
+  t3State(state, [parked("ended", { runs: [{ ...failed, stop: true }] }),
+    parked("asleep", { snoozedUntil: now + hour, recovery: { autoResume: true, snooze: false } }),
+    parked("resumed", { runs: [failed, { status: "completed", at: now }] }),
+    parked("replaced", { runs: [failed, { ...failed, at: now, ...shown[401](all(fable)) }] }),
+    parked("unserved"), his("unrelated", 401, { runs: [{ ...failed, ...shown[401](all(fable)) }] })]);
+  await look(); expect(posts()).toHaveLength(1);
+  serves[opus] = true; comeBack(); await look(); await look(10 * minute);
+  expect(posts()).toHaveLength(2); expect(posts()[1]).toContain("ACCOUNT IS BACK");
+  expect(posts()[1]).toContain("“unserved”"); expect(posts()[1]).not.toMatch(/ended|asleep|resumed/);
 });
 test("one of the owner's that he stopped needs nothing; one after a 429 that T3 will not go on with needs him at once", async () => {
   await look();

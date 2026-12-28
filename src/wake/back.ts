@@ -31,13 +31,20 @@ export type Back = {
  * and those T3 made or imported. It says which need a "continue".
  */
 export type ByHand = {
-  /** Newest first, made safe. */
+  /** Newest first within each priority, made safe. */
   titles: string[]; more: number;
   /** Stopped on a model that no account serves yet: a "continue" would only be refused again. */
   unserved: number;
   /** T3 continues these by itself at the time the 429 announced. */
   parked: number;
+  /** Optional for older Macs. Match a promised retry to the same failed run, never by title or count. */
+  parkedKeys?: string[];
+  /** Same order as titles, including the remaining turns counted in more. */
+  openKeys?: string[];
 };
+export const validKeys = (keys: unknown): keys is string[] =>
+  Array.isArray(keys) && keys.every(k => typeof k === "string" && /^[0-9a-f]{1,16}$/.test(k));
+const turnKey = (t: Stopped) => Bun.hash(JSON.stringify([t.id, t.run, t.refusedAt])).toString(16);
 export const NOBODY: ByHand = { titles: [], more: 0, unserved: 0, parked: 0 };
 
 /** When an account last served again: null when no ended outage is on record. */
@@ -68,7 +75,22 @@ export function byHandOf(threads: Stopped[], serving: Serving, now: number): ByH
   // T3 comes back to a 429 at its time, by itself, if it says so. Past that time it did not, so then the thread needs a person after all.
   const parked = mine.filter(t => t.resumes && t3Time(t) + T3_SLACK_MS > now);
   const rest = mine.filter(t => !parked.includes(t)), open = rest.filter(t => serving.models[t.model]?.serves !== false);
-  return { titles: open.slice(0, TITLES).map(nameOf), more: Math.max(0, open.length - TITLES), unserved: rest.length - open.length, parked: parked.length };
+  // When the list overflows, reserve space for missed automatic retries. Otherwise ten newer
+  // manual threads can hide the one that just became actionable on every subsequent look.
+  if (open.length > TITLES) open.sort((a, b) => Number(b.resumes) - Number(a.resumes));
+  const named = open.slice(0, TITLES);
+  return { titles: named.map(nameOf), more: open.length - named.length, unserved: rest.length - open.length, parked: parked.length,
+    parkedKeys: parked.map(turnKey), openKeys: open.map(turnKey) };
+}
+
+/** Report only turns promised on the last return line. Keep outstanding promises through missing looks and unserved models. */
+export function dueTitles(b: Back | undefined, promised: string[]) {
+  if (!b?.t3 || !b.byHand.openKeys || !promised.length) return { record: undefined, remaining: promised };
+  const remaining = new Set(promised), count = remaining.size;
+  const titles = b.byHand.openKeys.flatMap((key, i) => remaining.delete(key) ? b.byHand.titles.slice(i, i + 1) : []);
+  const more = count - remaining.size - titles.length;
+  const record = titles.length || more ? { ...b, byHand: { ...NOBODY, titles, more } } : undefined;
+  return { record, remaining: [...remaining] };
 }
 export function heldOf(verdicts: Verdict[]): Pick<Back, "held" | "heldUntil"> {
   const held = verdicts.filter(v => v.heldUntil !== undefined).map(v => v.heldUntil!);
@@ -76,8 +98,8 @@ export function heldOf(verdicts: Verdict[]): Pick<Back, "held" | "heldUntil"> {
 }
 
 const day = (ms: number) => new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
-/** The one line for the orc inbox. A Mac that is undefined could not be read. What the owner has to do comes first. */
-export function backLine(since: string, macs: { M4?: Back; M1?: Back }, now: number) {
+/** A follow-up names just the newly actionable turns, without announcing another account return. */
+export function backLine(since: string | null, macs: { M4?: Back; M1?: Back }, now: number) {
   const when = (iso: string) => { const ms = Date.parse(iso); return (day(ms) === day(now) ? "" : day(ms) + " ") + clock(ms); };
   const read = (["M4", "M1"] as const).flatMap(name => macs[name] ? [{ name, ...macs[name]! }] : []);
   const lost = (["M4", "M1"] as const).filter(name => !macs[name]), on = read.filter(m => m.t3);
@@ -90,10 +112,13 @@ export function backLine(since: string, macs: { M4?: Back; M1?: Back }, now: num
     const room = (m: Back) => Math.max(TITLES / 2, TITLES - sum(o => o === m ? 0 : o.byHand.titles.length));
     const lists = on.flatMap(m => {
       const all = m.byHand.titles.length + m.byHand.more, shown = m.byHand.titles.slice(0, room(m)).map(t => `“${safeTitle(t)}”`);
+      if (all && !shown.length) return [`${all} on the ${m.name} beyond the title limit`];
       return all ? [`on the ${m.name} ${shown.join(", ")}${all > shown.length ? ` and ${all - shown.length} more` : ""}`] : [];
     });
     say.push(`The owner must open ${open === 1 ? "this thread and type \"continue\" there" : `these ${open} threads and type "continue" in each`}: ${lists.join("; ")}.`);
   } else if (on.length) say.push(`No thread${lost.length ? ` on the ${on[0]!.name}` : ""} needs a continue from the owner.`);
+  const header = `### tokenlayer-wake → @orc — ${new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z")}`;
+  if (since === null) return `${header} T3 did not resume automatically. ${say.join(" ")}`;
   if (lost.length) say.push(`The ${lost.join(" and the ")} could not be read, so threads there are missing from this line.`);
   const unserved = sum(m => m.byHand.unserved), parked = sum(m => m.byHand.parked);
   const threads = (n: number) => `${n}${open ? " more" : ""} thread${n === 1 ? "" : "s"}`;
@@ -107,7 +132,7 @@ export function backLine(since: string, macs: { M4?: Back; M1?: Back }, now: num
   if (sum(m => m.unsure)) say.push(`Agents' threads left alone, as it is not known when their account came back: ${per(m => m.unsure)}; the wake job's dry run there lists them.`);
   for (const m of on) if (m.held) say.push(`${m.held} delegated ${m.held === 1 ? "child" : "children"} on the ${m.name} ${m.held === 1 ? "is" : "are"} still held by T3 until ` +
     `${m.heldUntil === null ? "the announced time" : when(m.heldUntil)}; restarting T3 there frees ${m.held === 1 ? "it" : "them"}.`);
-  return `### tokenlayer-wake → @orc — ${new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z")} ACCOUNT IS BACK since ${when(since)}. ${say.join(" ")}`;
+  return `${header} ACCOUNT IS BACK since ${when(since)}. ${say.join(" ")}`;
 }
 
 const time = (v: unknown) => typeof v === "string" && Number.isFinite(Date.parse(v));
@@ -117,6 +142,8 @@ export function parseBack(text: string): Back {
   const b = JSON.parse(text) as Back, o = b?.byHand;
   if (b?.version !== 1 || !time(b.at) || typeof b.t3 !== "boolean" || typeof b.ready !== "boolean" || !(b.since === null || time(b.since)) ||
     !(b.heldUntil === null || time(b.heldUntil)) || !o || !Array.isArray(o.titles) || !o.titles.every(t => typeof t === "string") ||
+    o.parkedKeys !== undefined && (!validKeys(o.parkedKeys) || o.parkedKeys.length !== o.parked) ||
+    o.openKeys !== undefined && (!validKeys(o.openKeys) || o.openKeys.length !== o.titles.length + o.more) ||
     ![b.woke, b.waiting, b.held, b.unsure, o.more, o.unserved, o.parked].every(count)) throw Error("return record unreadable");
   return b;
 }
