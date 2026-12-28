@@ -8,6 +8,7 @@ import { reconcile } from "../src/fable/recovery";
 import { accountDomain, plainEmail } from "../src/lib/account-email";
 import { sanitizeOutput } from "../src/lib/egress";
 import { labelHash } from "../src/lib/hash";
+import { troubles } from "../src/modelcheck/accounts";
 import { check, newest } from "../src/modelcheck/main";
 import { models, observed, state } from "./fable/fixtures";
 
@@ -356,6 +357,36 @@ test("only the refused account alarms, even with stale readings, unsafe model an
   expect(f.alarm().match(/ACCOUNT /g)).toHaveLength(1);
   expect(f.alarm()).not.toContain(labelHash("b"));
   expect(f.alarm() + f.lines.join(" ")).not.toMatch(/private|HTTP undefined/);
+});
+
+test("an unreadable quota signal cannot hide sign-in or refusal alarms", () => {
+  const now = new Date();
+  const quota = { observed_at: minutesAgo(now, 45), signals: { bad: { toString: null } } };
+  const bad = account("a", now, 45, { quota });
+  const other = account("b", now, 1, { requires_sign_in: true });
+  const result = troubles([bad, other], now.getTime(), new Set());
+  expect(result.found.map(t => t.id)).toEqual(["sign-in claude " + labelHash("b")]);
+  expect(result.malformed).toBe(1);
+  const cooldowns = [{ reason: "payment_required", scope: "credential", retry_at: minutesAgo(now, -15) }];
+  const same = troubles([{ ...bad, requires_sign_in: true }, account("c", now, 45, { quota, cooldowns })],
+    now.getTime(), new Set());
+  expect(same.found.map(t => t.id)).toEqual(["sign-in claude " + labelHash("a"), "refused claude " + labelHash("c")]);
+  expect(same.malformed).toBe(2);
+});
+
+test("a quota reading over a minute ahead falls back to adoption and the stored week", () => {
+  const now = new Date();
+  const a = (ahead: number) => account("a", now, -ahead, { adopted_at: minutesAgo(now, 90) });
+  const b = account("b", now, 1);
+  const checkAge = (ahead: number, full = new Set<string>()) => troubles([a(ahead), b], now.getTime(), full).found;
+  const tomorrow = 24 * 60;
+  const stale = checkAge(tomorrow);
+  expect(stale.map(t => t.id)).toEqual(["stale claude " + labelHash("a")]);
+  expect(stale[0]!.details[0]).toContain("No reading for 90 minutes");
+  expect(checkAge(tomorrow, new Set([labelHash("a")]))).toHaveLength(0);
+  expect(checkAge(0.5)).toHaveLength(0);
+  expect(checkAge(1)).toHaveLength(0);
+  expect(troubles([a(0.5), account("b", now, 45)], now.getTime(), new Set()).found).toHaveLength(1);
 });
 
 test("a stale account alarms only past 30 minutes and while another Claude account is being read", async () => {
