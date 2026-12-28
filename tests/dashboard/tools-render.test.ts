@@ -7546,6 +7546,15 @@ routeTest("with a finger every control is large enough, a tap opens the hand, an
     expect((await routeView((m) => m.at !== null)).cards[0]!.val).toMatch(/^\d+%\n(serves|waits)$/);
     await shared.evaluate(`document.querySelector("h1").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); true`);
     await routeView((m) => m.at === null);
+    await shared.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [p] });
+    await shared.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await routeView((m) => m.at !== null);
+    const before = await shared.evaluate("scrollY");
+    await shared.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [p] });
+    await shared.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: p.x, y: p.y - 80 }] });
+    await shared.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    expect(await until(shared, "scrollY", (y) => y > before)).toBeGreaterThan(before);
+    expect((await routeRead()).at).toBeNull();
   } finally { await shared.send("Emulation.setTouchEmulationEnabled", { enabled: false }); }
 }, { width: 390 });
 
