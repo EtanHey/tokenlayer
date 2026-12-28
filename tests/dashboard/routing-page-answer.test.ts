@@ -2,6 +2,7 @@
 // answer can hold up, overtake or empty another.
 import { afterEach, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { labelHash } from "../../src/lib/hash";
 import { namesOf, routingAnswer, stretches, tenth, type HubAccount, type HubRead } from "../../src/routing/answer";
 import { changes, offStretches, since, withoutAddress } from "../../src/routing/log";
@@ -251,6 +252,43 @@ test("a part that fails is named, keeps what it had, and holds nothing back", as
   // Never seen anything of the hub: unknown, not empty.
   const none = await dashboard({ scene: "silent" }).settled();
   expect([none.accounts, none.order, none.failed.includes("order"), none.threads["3h"].rows.length]).toEqual([null, null, true, 7]);
+});
+
+test("the page accepts the first order after an empty answer while the store is down", async () => {
+  const start = Date.now(), gate = Promise.withResolvers<void>();
+  let now = start;
+  Date.now = () => now;
+  const d = dashboard({ before: () => { throw Error("store down"); }, look: () => {
+    now = start + 900;
+    return gate.promise;
+  } });
+  const raw: any = await (await d.ask("/api/routing-page")).json();
+  now = start + 1200;
+  gate.resolve();
+  expect([raw.plan_at, raw.order, raw.accounts, raw.wait.includes("order")]).toEqual([null, null, null, true]);
+  const got = await d.settled();
+  expect([got.plan_at, got.served_at, got.order.state, got.accounts.length]).toEqual([null, null, "on", 2]);
+  expect(got.at - raw.at).toBeGreaterThanOrEqual(0);
+
+  // Exercise get's actual rejection rule, including the tie when both reads started together.
+  const page = await Bun.file("src/dashboard/route.js").text();
+  const rule = page.match(/if \(([^\n]+)\) return more;/)![1]!;
+  expect(runInNewContext(rule, { raw, got })).toBeFalse();
+  expect(runInNewContext(rule, { raw: got, got: { ...raw, at: got.at - 1 } })).toBeTrue();
+});
+
+test("the first order can replace a failed hub read even while the store stays down", async () => {
+  let now = Date.now(), down = true;
+  Date.now = () => now;
+  const d = dashboard({ before: () => { throw Error("store down"); }, look: () => { if (down) throw Error("hub down"); } });
+  const empty = await d.settled();
+  expect(empty.failed).toContain("order");
+  expect([empty.order, empty.plan_at]).toEqual([null, null]);
+  down = false;
+  now += 5001;
+  const next = await d.settled();
+  expect([next.order.state, next.plan_at, next.failed.includes("order")]).toEqual(["on", null, false]);
+  expect(next.at).toBeGreaterThanOrEqual(empty.at);
 });
 
 test("a store that hangs does not keep the first answer: who serves and what is left come without it", async () => {

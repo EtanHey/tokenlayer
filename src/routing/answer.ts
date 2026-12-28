@@ -252,6 +252,8 @@ export function routingAnswer(store: Store, source: {
 
   /** The order was switched from this page: when that was over, and what was asked for. What was read before is no longer it. */
   let switched: { at: number; off: boolean } | null = null;
+  // Reads are dated when they start. An empty answer must never outrank the first read still in flight.
+  let firstAsked = 0;
 
   function compose(long: boolean): RoutingAnswer {
     const parts = partsOf(long);
@@ -275,7 +277,7 @@ export function routingAnswer(store: Store, source: {
     const list = <T>(all: Part<T>[], key: (name: string) => string) => Object.fromEntries(all.filter(x => x.value !== undefined).map(x => [key(x.name), { at: x.at, value: x.value! }]));
     const rows = (all: Part<Row[]>[]) => Object.fromEntries(Object.entries(list(all, n => n.split(" ")[1]!)).map(([k, v]) => [k, { at: v.at, rows: v.value.map(r => ({ ...r, on: r.on.map(key => name(key) ?? "an account the hub no longer has") })) }]));
     return {
-      at: Math.max(p?.at ?? 0, hub.at) || now, failed: parts.filter(x => x.failed).map(x => x.name), wait: parts.filter(x => x.value === undefined && !x.failed).map(x => x.name),
+      at: Math.max(p?.at ?? 0, hub.at) || firstAsked, failed: parts.filter(x => x.failed).map(x => x.name), wait: parts.filter(x => x.value === undefined && !x.failed).map(x => x.name),
       accounts: h ? h.accounts.map(a => cardOf(a, to, sure, p, drawn, spansOf(a.key), lastOf(a.key), now)).sort((a, b) => Number(!!a.gone) - Number(!!b.gone) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key)) : null,
       plan_at: p?.at ?? null, empty_at: drawn ? p?.empty_at ?? null : null, since: known ?? null, served_at: served.value ? served.at : null, loose: spansOf(""), loose_last: lastOf(""),
       order: h ? { at: hub.at, state, off, rule, when: h.when, fable: name(h.fable ?? undefined), other: h.fable ? h.accounts.find(a => a.key !== h.fable)?.name ?? null : null,
@@ -289,6 +291,7 @@ export function routingAnswer(store: Store, source: {
 
   /** The answer: what is known, at once. Only the very first waits for the numbers, and not for long. */
   async function answer(force = false, long = false): Promise<RoutingAnswer> {
+    firstAsked ||= Date.now();
     for (const x of partsOf(long)) x.ask(force);
     // The plan is that of Usage limits: when that page has one, it is here too.
     if (numbers.some(x => x.running && (x === plan ? !source.limits.plan() : x.value === undefined))) {
