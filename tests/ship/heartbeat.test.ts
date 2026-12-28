@@ -43,8 +43,8 @@ test("the first pass beats at once; later passes at most once a minute while not
   const hb = new Heartbeat(s, "m1");
   expect(await hb.beat(ok, NOW)).toBe(true);
   expect(await hb.beat(ok, NOW + 10_000)).toBe(false);
-  expect(await hb.beat(ok, NOW + HEARTBEAT_EVERY_MS - 1)).toBe(false);
-  expect(await hb.beat(ok, NOW + HEARTBEAT_EVERY_MS)).toBe(true);
+  expect(await hb.beat(ok, NOW + 59_999)).toBe(false);
+  expect(await hb.beat(ok, NOW + 60_000)).toBe(true);
   expect(s.inserts.map((i) => i.table)).toEqual(["ship_heartbeat", "ship_heartbeat"]);
   expect(s.inserts.map((i) => i.rows.length)).toEqual([1, 1]);
 });
