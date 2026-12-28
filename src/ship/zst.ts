@@ -58,15 +58,21 @@ export async function inspectZstd(path: string, prefixEnd: number, spawn = spawn
   const blocks: string[] = [];
   const prefix = createHash("sha256"), full = createHash("sha256");
   const head: Buffer[] = [];
-  let size = 0, headSize = 0, lineBytes = 0;
+  let size = 0, headSize = 0, lineBytes = 0, lastLineEnd = 0;
   for await (const chunk of decode(path, spawn, blocks, true)) {
-    if (guard) guard(chunk);
-    else for (let start = 0; start < chunk.length;) {
+    if (guard) {
+      guard(chunk);
+      const nl = chunk.lastIndexOf(10);
+      if (nl >= 0) lastLineEnd = size + nl + 1;
+    } else for (let start = 0; start < chunk.length;) {
       const nl = chunk.indexOf(10, start);
       const end = nl < 0 ? chunk.length : nl + 1;
       lineBytes += end - start;
       if (lineBytes > LEGACY_DECODED_BYTES) throw new Error("decoded line exceeds 64 MiB limit");
-      if (nl >= 0) lineBytes = 0;
+      if (nl >= 0) {
+        lineBytes = 0;
+        lastLineEnd = size + end;
+      }
       start = end;
     }
     full.update(chunk);
@@ -77,7 +83,7 @@ export async function inspectZstd(path: string, prefixEnd: number, spawn = spawn
     }
     size += chunk.length;
   }
-  return { blocks, size, prefix, digest: full.digest("hex"), head: Buffer.concat(head).toString("utf8").split("\n").slice(0, -1) };
+  return { blocks, size, lastLineEnd, prefix, digest: full.digest("hex"), head: Buffer.concat(head).toString("utf8").split("\n").slice(0, -1) };
 }
 
 /** Explicit caps bound records; unset uses the legacy 64 MiB carry check. Offsets are decoded bytes. */

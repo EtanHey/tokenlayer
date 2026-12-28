@@ -144,6 +144,8 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   `node:zlib.createZstdDecompress` accepted a truncated frame in the fixture probe, so it is not used.
   The first streaming pass validates the entire file before inserts and verifies any recorded decoded prefix;
   a second verifies each fixed 256 KiB block against fingerprints from that successful decode before streaming batches.
+  If only an unterminated tail remains after any reset or replay, the shipper skips the second decode.
+  The checkpoint stays incomplete, so the next pass hashes and validates the archive again.
   A verified acknowledged prefix is decoded but neither reinserted nor rate-counted. No full-file memory buffer or decoded disk copy is made. Batch buffers are bounded by
   the larger of the budget (capped at 64 MiB) and one line, plus a pipe chunk; decoded lines above 64 MiB fail before insertion.
   Offsets, content hashes, raw bytes and the rate cap use decoded coordinates. Verification reads are additional I/O.
