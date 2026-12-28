@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import fixture from "../fixtures/usage-queue.json";
@@ -62,6 +62,24 @@ function deepItem(): string {
 }
 
 describe("drainOnce", () => {
+  test.each([0, 0o400])("no pop until spool access recovers (mode %i)", async mode => {
+    const spool = new Spool(dir);
+    writeFileSync(spool.file, "", { mode });
+    const hub = fakeHub([[fixture[0]]]);
+    const db = fakeClickHouse(0);
+    const options = { hubUrl: String(hub.server.url), mgmtKey: "k", hub: "test", clickhouse: ch(db.server.port), spool };
+    try {
+      await expect(drainOnce(options)).rejects.toThrow();
+      expect(hub.seen).toHaveLength(0);
+      chmodSync(spool.file, 0o600);
+      expect((await drainOnce(options)).inserted).toBe(1);
+      expect(hub.seen).toHaveLength(1);
+    } finally {
+      hub.server.stop(true);
+      db.server.stop(true);
+    }
+  });
+
   test.each([false, true])("counts durable rows and replays in order after cutoff (insert failure: %s)", async fail => {
     const loads: number[] = [];
     const spool = new class extends Spool {
