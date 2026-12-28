@@ -337,7 +337,7 @@ export function limitsAnswer(store: Store, source: Source, warm = false, average
     // Taken once: the hub can come back while the store is read, and those rows were then counted for nobody.
     const own = counted, accounts = own ?? [], shown = { ...series }, keys = [shown.codex, shown.cursor, "antigravity-gemini-weekly", "antigravity-other-weekly"];
     const meters = recent;
-    const first = await past.first(now, signal), from = before - SPAN;
+    const first = await past.first(now, signal, again), from = before - SPAN;
     const known = [...accounts.map(a => a.account), ...keys].flatMap(id => first.get(id) ?? []);
     const oldest = known.length ? Math.min(...known) : null, days = reach(before, oldest);
     const rows = days ? await past.days(...days, now, signal, again && "again") : { claude: [], vendors: [], sessions: [] };

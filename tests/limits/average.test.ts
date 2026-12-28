@@ -30,6 +30,15 @@ const vendor = (rows: Sample[]) => one(rows, { refills: false });
 const aWeek = (u: Usual, from: number) => Array.from({ length: 168 }, (_, i) => u.rate(from + i * H));
 const sum = (all: number[]) => all.reduce((a, b) => a + b, 0);
 
+test("one reading before the period cannot establish four weeks of zero burn", () => {
+  const end = Math.floor(Date.now() / DAY) * DAY;
+  const seed = { at: end - 29 * DAY, left: 50, reset: end - 28 * DAY };
+  expect(usual(one([seed]), end)).toBeNull();
+  expect(usual(one([seed, { at: end, left: 100, reset: null }]), end)).toBeNull();
+  // A single reading inside the period suffices. The idle weeks between readings still count.
+  expect(usual(one([seed, { at: end - DAY, left: 100, reset: null }]), end)).toMatchObject({ weeks: 4, per_h: 0 });
+});
+
 // ---------- the pace ----------
 test("a week's pace is what the burn says of the same seven days: one meaning for both numbers", () => {
   // The burn takes seven days when less than six hours of the last day could serve, so every week ends empty here.

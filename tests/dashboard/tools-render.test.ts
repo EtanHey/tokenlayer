@@ -5617,6 +5617,25 @@ limitsTest("a new answer keeps the readout at its time and gives it the new numb
   expect(after.codex.val).not.toBe(before.codex.val);
 });
 
+limitsTest("a fresh zero balance still shows its reading time in details", async (s) => {
+  const { limit } = await import("../../src/limits/history");
+  const at = LIMITS_NOW - 1000;
+  s.state.reply = body => {
+    const card = body.cards.find((c: any) => c.provider === "codex");
+    const account = card.limits[0].each[0].account;
+    card.limits[0] = limit("weekly", "Codex", [{ account, refills: false,
+      rows: [{ at, left: 0, reset: LIMITS_NOW + 3_600_000 }] }], LIMITS_NOW);
+    return Response.json(body);
+  };
+  await shared.goto(s.url);
+  await limitsView(m => m.codex.left.startsWith("0%"));
+  await press("#codex .accts");
+  const m = await limitsView(v => v.codex.panel !== null);
+  expect(m.codex.left).toStartWith("0%");
+  const time = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", hour: "2-digit", minute: "2-digit" }).format(at);
+  expect(m.codex.panel).toContain("Read " + time);
+});
+
 limitsTest("both accounts empty", async (s) => {
   await shared.goto(s.url);
   const m = await limitsView((v) => v.claude.left !== "");

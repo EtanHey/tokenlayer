@@ -135,6 +135,22 @@ test("no line where nothing was read; the oldest day is the first one any provid
   expect(d.card(await d.earlier(TODAY - 29 * DAY), "claude").past[0].pts[0][0]).toBe(start);
 });
 
+test("Refresh finds the first vendor reading after an empty earlier answer", async () => {
+  const rows: Read[] = [], d = dashboard(rows, [], [], false), before = TODAY - 7 * DAY;
+  expect((await d.earlier(before)).oldest).toBeNull();
+  const first = before - DAY;
+  rows.push({ id: "codex", at: first, left: 60, reset: before + DAY });
+  expect((await d.earlier(before)).oldest).toBeNull();
+  const questions = () => d.days("vendor_usage").filter(q => q === "first").length;
+  expect(questions()).toBe(1);
+  const response = await d.get("?before=" + before, { "X-Tokenlayer-Refresh": "1" });
+  expect(response.status).toBe(200);
+  const body = await response.json() as any;
+  expect([body.oldest, d.card(body, "codex").past.length > 0]).toEqual([first, true]);
+  expect((await d.earlier(before)).oldest).toBe(first);
+  expect(questions()).toBe(2);
+});
+
 test("a store without any reading answers with empty lines and no oldest day", async () => {
   const d = dashboard([]), body = await d.earlier(TODAY - 7 * DAY);
   expect(body.oldest).toBeNull();

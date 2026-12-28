@@ -4,7 +4,7 @@
 //  2. The average pace is the middle one of up to four weeks (of an even number, halfway between the two in the middle),
 //     so one week of five times the use does not move it. Fewer than two full weeks: there is none.
 //  3. It is laid over the hours of his week, in Israel's time: busy hours take more of it, nights less.
-import { holdsOf, timeline, type Sample, type Series } from "./history";
+import { holdsOf, timeline, validReading, type Sample, type Series } from "./history";
 import { H, WEEK, type Span, type Usual } from "./project";
 
 export const WEEKS = 4;
@@ -121,7 +121,10 @@ function shapeOf(weeks: Week[]) {
 
 /** The average week of a limit from its accounts' readings up to `end`, the start of a UTC day. Null: no two full weeks. */
 export function usual(series: Series[], end: number, short: Sample[] = []): Usual | null {
-  const from = end - WEEKS * WEEK, { used, known, served } = use(series, from, end, short);
+  const from = end - WEEKS * WEEK;
+  // A seed can join the line to the first reading, but its inferred refill alone says nothing about these weeks.
+  if (!series.some(s => s.rows.some(r => r.at >= from && r.at < end && validReading(r)))) return null;
+  const { used, known, served } = use(series, from, end, short);
   if (!known.length) return null;
   const weeks: Week[] = [];
   for (let k = 0; k < WEEKS; k++) {
