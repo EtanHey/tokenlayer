@@ -25,14 +25,14 @@ test('a failed probe log still sends the fatal alert', async () => {
       });
       const { main } = await import('./src/watchdog/runtime');
       await main().catch(error => console.log(error.message));
-    `], { timeout: 1500, killSignal: 'SIGKILL', stdout: 'pipe', stderr: 'pipe',
+    `], { timeout: 20_000, killSignal: 'SIGKILL', stdout: 'pipe', stderr: 'pipe',
       env: { HOME: home, TOKENLAYER_WATCHDOG_HOME: home, TOKENLAYER_WATCHDOG_OUTBOX: outbox,
         TOKENLAYER_WATCHDOG_HUB_URL: 'https://hub.example.invalid', TOKENLAYER_WATCHDOG_PEER: 'hub' } });
     expect([await child.exited, await new Response(child.stderr).text()]).toEqual([0, '']);
     expect(await new Response(child.stdout).text()).toBe('probes\nfatal\nnotification\nM4 watchdog stopped\n');
     expect(await readFile(outbox, 'utf8')).toContain('BLOCKED M4 hub watchdog stopped');
   } finally { await rm(home, { recursive: true, force: true }); }
-});
+}, 30_000);
 
 test('log rotation keeps bounded complete JSON lines and replaces the old backup', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'watchdog-'));

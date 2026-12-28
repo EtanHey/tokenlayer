@@ -268,6 +268,7 @@ async function tick() {
 const safeReasons = [
   "hub transport failure",
   "OFF readback unconfirmed",
+  "OFF clear unconfirmed",
   "third credential adoption refused",
   "controller busy",
   "account not found",

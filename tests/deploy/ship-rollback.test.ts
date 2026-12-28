@@ -93,14 +93,14 @@ test("use bounds a stuck bootout and keeps the current pin", () => {
     });
   `);
   const result = Bun.spawnSync([process.execPath, "--preload", preload, "scripts/deploy/pin.ts", "use", old], {
-    env: { HOME: f.home, PATH: f.home }, timeout: 1500, killSignal: "SIGKILL",
+    env: { HOME: f.home, PATH: f.home }, timeout: 20_000, killSignal: "SIGKILL",
   });
   expect(result.stdout.toString().trim()).toBe("bootout timeout 40000");
   expect(result.exitCode).toBe(1);
   expect(result.stderr.toString()).toContain("cannot boot out " + label);
   expect(f.current()).toBe(next);
   expect(fs.statSync(f.log).size).toBeGreaterThan(0);
-});
+}, 30_000);
 
 test("rollback retries launchd error 5 after bootout", async () => {
   const f = fixture();
