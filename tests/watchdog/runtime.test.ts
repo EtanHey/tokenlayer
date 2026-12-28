@@ -28,8 +28,8 @@ test('a failed probe log still sends the fatal alert', async () => {
     `], { timeout: 1500, killSignal: 'SIGKILL', stdout: 'pipe', stderr: 'pipe',
       env: { HOME: home, TOKENLAYER_WATCHDOG_HOME: home, TOKENLAYER_WATCHDOG_OUTBOX: outbox,
         TOKENLAYER_WATCHDOG_HUB_URL: 'https://hub.example.invalid', TOKENLAYER_WATCHDOG_PEER: 'hub' } });
-    expect([await child.exited, await child.stderr.text()]).toEqual([0, '']);
-    expect(await child.stdout.text()).toBe('probes\nfatal\nnotification\nM4 watchdog stopped\n');
+    expect([await child.exited, await new Response(child.stderr).text()]).toEqual([0, '']);
+    expect(await new Response(child.stdout).text()).toBe('probes\nfatal\nnotification\nM4 watchdog stopped\n');
     expect(await readFile(outbox, 'utf8')).toContain('BLOCKED M4 hub watchdog stopped');
   } finally { await rm(home, { recursive: true, force: true }); }
 });
