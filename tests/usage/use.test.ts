@@ -14,6 +14,38 @@ const rows = [
 ];
 const observed_at = new Date(now).toISOString(), source = 'clickhouse:session_events';
 
+test('publishedUse reuses fresh counts but requeries when three daily Codex requests exceed zero weekly', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'counted-use-'));
+  try {
+    const dir = join(home, '.config/tokenlayer'), path = join(dir, 'usage.json');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'ship.env'), 'CLICKHOUSE_URL=http://store.invalid');
+    const { codex, antigravity } = useBlocks(rows, new Date(now - 60_000).toISOString());
+    const vendors = { codex: { use: codex }, antigravity: { use: antigravity } };
+    async function read() {
+      writeFileSync(path, JSON.stringify({ vendors }));
+      const proc = Bun.spawn([process.execPath, '-e', `
+        import { publishedUse } from ${JSON.stringify(resolve('src/usage/use.ts'))};
+        let queries = 0;
+        globalThis.fetch = async () => {
+          queries++;
+          return Response.json({ data: ${JSON.stringify(rows)} });
+        };
+        const use = await publishedUse(${JSON.stringify(path)}, ${now});
+        console.log(JSON.stringify({ queries, use }));
+      `], { env: { HOME: home }, stdout: 'pipe', stderr: 'pipe' });
+      const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+      expect(code).toBe(0);
+      expect(err).toBe('');
+      return JSON.parse(out);
+    }
+    expect(await read()).toEqual({ queries: 0, use: { codex, antigravity } });
+    // Corrupt only the prior file. The SQL response always includes both counts.
+    codex!['7d']!.requests = 0;
+    expect(await read()).toEqual({ queries: 1, use: useBlocks(rows, observed_at) });
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
 test('use blocks carry sessions, requests, tokens for Antigravity and Codex, credits for Kiro, per 24 h and 7 d', () => {
   expect(useBlocks(rows, observed_at)).toEqual({
     antigravity: { observed_at, source, '24h': { sessions: 7, requests: 130, input_tokens: 879254, output_tokens: 63726, credits: null },

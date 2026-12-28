@@ -42,9 +42,16 @@ export function useBlocks(rows: Record<string, any>[], observed_at: string | nul
 }
 
 // Only these two counted providers are published. Never copy unknown fields from the prior file.
-function validWindow(w?: UseWindow) {
-  return w && Object.keys(w).length === 5 && w.credits === null &&
+function validWindow(w?: UseWindow): w is UseWindow & { input_tokens: number; output_tokens: number } {
+  return !!w && Object.keys(w).length === 5 && w.credits === null &&
     [w.sessions, w.requests, w.input_tokens, w.output_tokens].every(n => n !== null && Number.isSafeInteger(n) && n >= 0);
+}
+
+// Both windows aggregate the same rows, with an extra time filter for the day.
+function consistentWindows({ '24h': day, '7d': week }: Use) {
+  return validWindow(day) && validWindow(week) &&
+    day.sessions <= week.sessions && day.requests <= week.requests &&
+    day.input_tokens <= week.input_tokens && day.output_tokens <= week.output_tokens;
 }
 
 export async function publishedUse(path: string, now = Date.now()): Promise<Record<string, Use>> {
@@ -56,7 +63,7 @@ export async function publishedUse(path: string, now = Date.now()): Promise<Reco
     // Allow ten seconds of timer jitter so the fifth tick doesn't slip to the sixth.
     if (age >= 0 && age < 290_000 && new Date(at).toISOString() === at &&
       [codex, antigravity].every(u => u.observed_at === at && u.source === source &&
-        Object.keys(u).length === 4 && validWindow(u['24h']) && validWindow(u['7d']))) {
+        Object.keys(u).length === 4 && consistentWindows(u))) {
       return { codex, antigravity };
     }
   } catch { /* Missing or unreadable snapshot. */ }
