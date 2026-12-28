@@ -32,8 +32,12 @@ export const runner: Runner = ([command, ...args], timeout = 15000, extra = {}, 
   });
   child.stdout!.setEncoding("utf8");
   child.stdout!.on("data", (chunk: string) => { size += chunk.length; if (size > MAX_OUTPUT) stop("ENOBUFS"); else out += chunk; });
-  child.stderr!.resume();
-  child.on("exit", status => {
+  // A directory scan can exit 1 both for no matches and for an unreadable path.
+  // Wait for both pipes in that case and retain only whether lsof warned.
+  const scan = command === "lsof" && args.includes("+d");
+  if (scan) child.stderr!.on("data", () => { failure ??= "LSOF_WARNING"; });
+  else child.stderr!.resume();
+  child.on(scan ? "close" : "exit", (status: number | null) => {
     const done = () => settle(failure ? Object.assign(Error("command_failure"), { code: failure }) : status === 0 ? undefined : Object.assign(Error("command_failure"), { status }));
     // A grandchild may hold stdout open; never wait on it for more than 2 s after the child itself exited.
     if (child.stdout!.readableEnded) done(); else { child.stdout!.once("end", done); setTimeout(done, 2_000); }

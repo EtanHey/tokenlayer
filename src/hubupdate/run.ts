@@ -171,6 +171,21 @@ class Run {
     catch (error) { return error instanceof CommandError && error.kind === "nonzero" ? "free" : "unknown"; } // lsof exits 1 when nobody has it open
   }
 
+  async brewBusy(seen: Result): Promise<Result | undefined> {
+    const prefix = dirname(dirname(Bun.which("brew") ?? "/opt/homebrew/bin/brew"));
+    const locks = join(prefix, "var/homebrew/locks");
+    const unknown = { ...seen, decision: "brew_busy", reason: "brew_lock_unknown" };
+    // -t suppresses warnings unless +w follows it. macOS can return 1 even with PIDs.
+    let output = "";
+    try {
+      output = await this.d.run(["lsof", "-t", "+w", "+d", locks], 15_000, undefined, undefined, text => { output = text; });
+    } catch (error) {
+      if ((error as { status?: number })?.status !== 1) return unknown;
+      if (output === "") return;
+    }
+    return /^\d+(?:\n\d+)*\n?$/.test(output) ? { ...seen, decision: "brew_busy", reason: "brew_locks_held" } : unknown;
+  }
+
   async decide(): Promise<Result> {
     const { t, state, enabled, base } = this;
     if (state.halted) return { ...base, decision: "halted", reason: state.halted.reason };
@@ -178,6 +193,8 @@ class Run {
       if (!enabled) return { ...base, decision: "interrupted_run_pending", reason: `journal_at_${state.journal.step}` };
       return (await this.fence(state.journal)) ?? this.recover(state.journal);
     }
+    const busy = await this.brewBusy(base);
+    if (busy) return busy;
     let refresh = "ok", refreshError: Fail, versionError: Fail, v: ReturnType<typeof versions> | undefined;
     try { await this.brew(["update"], UPDATE_LIMITS); } catch (error) { refresh = "failed"; refreshError = failure(error); }
     try { v = versions(await this.read(["info", "--json=v2", t.formula]), t.formula); } catch (error) { versionError = failure(error); }
@@ -197,8 +214,6 @@ class Run {
     if (running === "unknown") return { ...seen, reason: "running_unreadable" };
     if (running !== v.installed) return { ...seen, decision: "running_mismatch", reason: "running_is_not_linked_keg" };
     if (!v.newer) return { ...seen, decision: "up_to_date", reason: "installed_not_older" };
-    const lock = await this.brewLock(rack);
-    if (lock !== "free") return { ...seen, decision: "brew_busy", reason: lock === "held" ? "brew_lock_held" : "brew_lock_unknown" };
     const key = this.d.env[t.mgmtKeyVar];
     if (!this.d.env[t.accessKeyVar]) return { ...seen, decision: "busy_unknown", reason: "access_key_missing" };
     const g = await gate(this.d, t, key, this.gateOptions());
@@ -375,6 +390,8 @@ class Run {
   }
 
   async upgrade(seen: Result, rack: string, from: string, to: string, kegsBefore: string[], oldPid: number, key: string | undefined): Promise<Result> {
+    const busy = await this.brewBusy(seen);
+    if (busy) return busy;
     const now = this.at(), id = `${now.replace(/[-:.]/g, "")}-${randomUUID().slice(0, 8)}`, dir = this.backup(id);
     const j: Journal = { id, from, to, step: "saving", startedAt: now, updatedAt: now, oldPid, kegsBefore };
     const upgrade = { id, from, to };
