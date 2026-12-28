@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { drainOnce } from "../../src/drain/drain";
+import { ClickHouse } from "../../src/lib/clickhouse";
 import * as fs from "node:fs";
 import { appendFileSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Spool } from "../../src/drain/spool";
+import { fetchTo } from "../support/fetch-to";
 import { TOO_BIG, underFileLimit } from "../support/file-limit";
 
 let dir: string;
@@ -74,7 +77,7 @@ test("when only an empty rewrite fits, the next flush drains past its cutoff onc
   const flush = () => spool.flush(async (_, token) => { sent.push(token); }, () => true);
   const { writeFileSync } = { ...fs };
   const full = spyOn(fs, "writeFileSync").mockImplementation((fd, data) => {
-    if (data !== "") throw Error("no space");
+    if (data !== "") throw Object.assign(Error("no space"), { code: "ENOSPC" });
     writeFileSync(fd, data);
   });
   try {
@@ -113,4 +116,50 @@ test("a reject that does not fit throws, and the rejects before and after it are
     done({ error, next: await attempt(() => spool.reject({ reason: "after" })) });`, dir);
   expect(out).toEqual({ error: "EFBIG" });
   expect(rejects().map(r => r.reason)).toEqual(["before", "after"]);
+});
+
+test("a transient rename failure with eight batches still polls before hub retention expires", async () => {
+  const spool = new Spool(dir);
+  const tokens = Array.from({ length: 9 }, (_, id) => spool.append([{ id }]));
+  const clickhouse = new ClickHouse({ database: "tokenlayer", url: "", user: "", password: "" });
+  let now = 0;
+  const sent: string[] = [], polls: number[] = [], errors: unknown[] = [];
+  clickhouse.insert = async (_, _rows, token) => {
+    sent.push(token!);
+    now += 40_000;
+  };
+  const pass = () => drainOnce({
+    spool, clickhouse, hubUrl: "https://queue.invalid", hub: "test", mgmtKey: "test",
+    nowMs: () => now, onInsertError: error => errors.push(error),
+  });
+  const pending = () => new Spool(dir).batches().map(b => b.token);
+  const busy = Object.assign(Error("rename busy"), { code: "EBUSY" });
+  const originalRename = fs.renameSync;
+  const rename = spyOn(fs, "renameSync").mockImplementationOnce(originalRename)
+    .mockImplementationOnce(() => { throw busy; });
+  const queue = fetchTo("https://queue.invalid", () => {
+    polls.push(now);
+    return Object.assign(async () => Response.json([]), { preconnect: fetch.preconnect });
+  });
+  const timeout = spyOn(AbortSignal, "timeout");
+  try {
+    await pass();
+    rename.mockRestore();
+    expect(errors).toEqual([busy]);
+    expect(pending()).toEqual(tokens.slice(1));
+    const recovered = await pass();
+    expect(polls[1] - polls[0]).toBeLessThan(300_000);
+    expect(polls).toEqual([40_000, 120_000]);
+    expect(recovered).toMatchObject({ inserted: 2, spooled: 6 });
+    expect(pending()).toEqual(tokens.slice(3));
+    for (let i = 0; i < 3; i++) await pass();
+    expect(sent).toEqual([tokens[0], tokens[1], ...tokens.slice(1)]);
+    expect(timeout.mock.calls).toEqual(sent.map(() => [45_000]));
+    expect(errors).toEqual([busy]);
+    expect(pending()).toEqual([]);
+  } finally {
+    timeout.mockRestore();
+    queue.restore();
+    rename.mockRestore();
+  }
 });
