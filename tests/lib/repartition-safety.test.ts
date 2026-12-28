@@ -47,6 +47,23 @@ class SwapFixture extends ClickHouse {
 }
 const runOptions = { freeBytes: async () => 1000, floorBytes: 1, killMarginBytes: 0, settleMs: 0 };
 
+test("already-daily keeps a standalone fsync_after_insert setting", async () => {
+  const ch = new SwapFixture();
+  ch.daily = true;
+  const alters: string[] = [], logs: string[] = [];
+  ch.exec = async sql => {
+    if (sql.startsWith("ALTER")) { alters.push(sql); return ""; }
+    if (sql.startsWith("SELECT engine_full")) return "MergeTree SETTINGS fsync_after_insert = 1";
+    throw new Error(`unexpected statement: ${sql}`);
+  };
+  const result = await repartitionSessionEvents(ch, { ...runOptions, log: line => logs.push(line) });
+  expect(result.state).toBe("already-daily");
+  expect(alters).toEqual([]);
+  expect(logs).toEqual([expect.stringContaining("fsync_after_insert")]);
+  const dry = await repartitionSessionEvents(ch, { ...runOptions, dryRun: true });
+  expect(dry.actions).toBeUndefined();
+});
+
 describe("R12-1: pre-swap writers and resume", () => {
   for (const resume of [false, true]) test(resume ? "resume holds for every relevant INSERT" : "writer admitted during preflight retains its committed rows", async () => {
     const ch = new SwapFixture();
