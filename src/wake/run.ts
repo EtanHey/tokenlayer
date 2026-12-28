@@ -68,7 +68,7 @@ export type Deps = {
   server: () => Server | "off";
   serving: () => Promise<string>;
   threads: (since: number, only?: string) => Stopped[];
-  cuts: (previous: number, startedAt: number, only?: string) => Cut[];
+  cuts: (previous: number, startedAt: number, only?: string) => (Cut & { earlierRestart?: boolean })[];
   outcome: (id: string, run: number) => "continued" | "ended" | "unconfirmed";
   save: (path: string, text: string) => void;
   /** `t3 thread send`; throws when T3 did not take it, and NotStarted only when the program never ran. */
@@ -233,7 +233,12 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
         catch { /* Keep the missing turn open for the next pass. */ }
       }
     }
-    for (const t of current) candidates.set(t.id, t);
+    for (const t of current) {
+      // We know when recovery cut the run, but never saw that server's start. Keep any recorded interval.
+      if (t.earlierRestart && open[t.id]?.run !== t.run)
+        open[t.id] = { run: t.run, cutAt: t.cutAt, relaunch: new Date(t.cutAt).toISOString() };
+      candidates.set(t.id, t);
+    }
     const active = [...candidates.values()].filter(t => d.now() - t.cutAt < RELAUNCH_MS);
     return { open, verdicts: judgeCut(active, r.at, serving, memory.continued, exclude, d.now(), open, returns?.recent) };
   };
