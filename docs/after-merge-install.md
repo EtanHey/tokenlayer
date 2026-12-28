@@ -67,9 +67,13 @@ gets its 35-second collector join window, modelcheck its 30-second Git timeout, 
 forecast and usage-daily 60 seconds each for a restart or a long query. These are wait limits,
 not guarantees that the whole job will finish in that time.
 
-The installer logs `<label>: waited <N> s` once if it waited. It continues as soon as the job
-is idle. If the job is still running at the deadline, it prints `<label> is running: reload skipped`
-and stops without marking the step complete. Retry after the job finishes.
+The installer logs `<label>: waited <N> s` once if it waited. It continues as soon as launchd
+reports the job idle or unregistered. If inspection fails, the installer retries every five
+seconds within the same budget. At the deadline it stops without marking the step complete.
+
+- `<label> is running: reload skipped` — Retry after the job finishes.
+- `<label> could not be inspected: reload skipped` — Check that launchd can report the job's
+  state or confirm that it is unregistered, then retry the installer.
 
 Steps 15–19 back up the installed plist and compare it with its template in the new pin:
 
