@@ -38,6 +38,7 @@ test("Kiro refresh streams exact native IDs in first-seen order and drops failed
         statement.all = new Proxy(statement.all, {
           apply(read, receiver, params) {
             const rows = Reflect.apply(read, receiver, params);
+            if (!Array.isArray(rows)) throw new TypeError("Expected an array from Statement.all()");
             bulkRows += rows.length;
             return rows;
           },
