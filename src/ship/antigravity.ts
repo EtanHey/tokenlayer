@@ -4,7 +4,7 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openWorkspaceDb } from "../lib/sqlite-readonly";
 import { parseTimestampMs, toClickHouseTime } from "../lib/time";
-import { parseLine, projectFromCwd, type FileState, type SourceKind } from "./parse";
+import { parseProviderLine, projectFromCwd, type FileState, type SourceKind } from "./parse";
 
 export const isAntigravity = (kind: SourceKind) => kind === "antigravity-cli" || kind === "t3-antigravity";
 export function antigravitySession(dir: string, path: string, kind: SourceKind): string {
@@ -58,8 +58,7 @@ export function antigravityCwd(dir: string, path: string, session: string, kind:
 
 /** Timestamp carry-forward is persisted only after insertion; a missing initial time fails closed. */
 export function parseAntigravity(line: string, state: FileState) {
-  const row = parseLine(line);
-  const o = row.type === "invalid" ? {} : JSON.parse(line);
+  const { row, fields: o } = parseProviderLine(line);
   const ts = parseTimestampMs(o.created_at);
   if (ts !== null && ts > 0) state.lastTsMs = ts;
   if (state.lastTsMs <= 0) throw new Error("Antigravity record has no preceding timestamp");
