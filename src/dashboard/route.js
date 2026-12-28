@@ -683,7 +683,7 @@
     put($("order-h"), w ? w.name : "Order of the accounts");
     state.className = "state " + (writing ? "busy" : w ? w.tone : "off");
     put(state.lastElementChild, writing ? "Changing" : w ? w.state : missed || answer.failed.includes("order") ? "No reading" : "Reading…");
-    put($("since"), writing ? "waiting for the hub to read it back" : !w ? "" : old(o.at, now) ? `read ${clock(o.at, now)}` : w.since);
+    put($("since"), writing ? "waiting for the hub to read it back" : !w ? "" : old(o.at, now) && o.state !== "changing" && !o.held ? `read ${clock(o.at, now)}` : w.since);
     power.hidden = !w || !w.press;
     put(power, w ? w.press : "");
     power.setAttribute("aria-disabled", String(writing));
@@ -867,17 +867,16 @@
     const switched = marked();
     const stale = got.order && got.order.at < switched && (!change || change.at < switched);
     if (stale && raw?.order && raw.order.at >= switched) return false;
-    if (stale) got = blank(Date.now());
+    // Keep the cards already on screen. Only the other tab knows what it asked for.
+    if (stale && raw?.accounts) got = raw;
     raw = got;
     if (change && got.order && readBack(got.order, change)) change = null;
     if (change && writing) return !stale; // the cards wait for the read after the change
-    const a = answer = after(got, change);
+    const a = answer = after(got, stale ? { at: switched, to: "unknown", applied: null } : change);
     const box = $("cards"), old_ = new Map([...box.querySelectorAll(".pool[data-p]")].map((el) => [el.dataset.p, el]));
     const next = (a.accounts || []).map((c) => { const el = old_.get(c.key), same = el && el.querySelector("h2").textContent === c.name; if (same) old_.delete(c.key); return same ? el : build(c); });
     for (const el of old_.values()) el.dispatchEvent(new Event("closepanel"));
-    if (!a.accounts) {
-      for (const el of old_.values()) el.remove();
-    } else {
+    if (a.accounts) {
       if ([...box.children].some((el, i) => el !== next[i]) || box.children.length !== next.length) {
         const held = next.findIndex((el) => el.contains(document.activeElement));
         for (const el of [...box.children]) if (!next.includes(el)) el.remove();
