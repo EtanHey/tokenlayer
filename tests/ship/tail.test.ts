@@ -89,7 +89,7 @@ test("plain shipping decodes only LF-inclusive ranges while text readers keep sn
   type Row = { byte_offset: number; line_bytes: number; raw: string; [RAW_BYTES]: Buffer };
   const rows: Row[] = [], conversions: string[] = [];
   const original = Buffer.prototype.toString;
-  Buffer.prototype.toString = function (encoding, start, end) {
+  Buffer.prototype.toString = function (this: Buffer, encoding?: BufferEncoding, start?: number, end?: number) {
     const value = original.call(this, encoding, start, end);
     // Ignore harness detection on the file head and unrelated buffers.
     if (encoding === "utf8" && this.equals(complete)) conversions.push(value);
