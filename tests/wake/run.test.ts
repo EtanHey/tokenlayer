@@ -133,9 +133,109 @@ test("an unseen six-minute boot leaves its restart cut open until the next serve
   expect(sent).toEqual(["work"]);
 });
 
+for (const delta of [-1, 0, 1]) test(`unseen restart cut aged six hours plus ${delta}ms at server start, polled late`, async () => {
+  await pass(deps());
+  const at = start - delta;
+  t3State(state, [{ id: "work", runs: [{ ...cut(at, "Server restarted"), began: start - minute }] }]);
+  restart(360, 20 * minute);
+  const first = await pass(deps());
+  expect(sent).toEqual(delta > 0 ? [] : ["work"]);
+  if (delta > 0) {
+    expect(first.cuts[0]).toMatchObject({ kind: "left", wake: false });
+    expect(posts()[0]).toContain("1 left out (1: unseen restart more than six hours earlier)");
+    expect(json("wake-memory.json").open.work).toBeUndefined();
+  }
+  now += minute;
+  await pass(deps());
+  restart(390, WAIT_MS);
+  await pass(deps());
+  expect(sent).toEqual(delta > 0 ? [] : ["work"]);
+});
+
+for (const twice of [false, true]) test(`unseen restart too old stays report-only on replay after ${twice ? "two scans" : "one scan"} failed`, async () => {
+  await pass(deps());
+  const unreadable = deps({ cuts: () => { throw Error("unreadable"); } });
+  if (twice) {
+    restart(-30);
+    await pass(unreadable);
+  }
+  t3State(state, [{ id: "work", runs: [{ ...cut(start - 1, "Server restarted"), began: start - minute }] }]);
+  restart(360);
+  await pass(unreadable);
+  restart(370, WAIT_MS);
+  await pass(deps());
+  expect(sent).toEqual([]);
+  expect(posts().at(-1)).toContain("unseen restart more than six hours earlier");
+  expect(json("wake-memory.json").open.work).toBeUndefined();
+  await pass(deps());
+  expect(sent).toEqual([]);
+});
+
+test("an older replay cannot wake an unseen restart when its own interval is still unreadable", async () => {
+  await pass(deps());
+  const unreadable = deps({ cuts: () => { throw Error("unreadable"); } });
+  restart(-30);
+  await pass(unreadable);
+  t3State(state, [{ id: "work", runs: [{ ...cut(start - 1, "Server restarted"), began: start - minute }] }]);
+  restart(360);
+  await pass(unreadable);
+  restart(370, WAIT_MS);
+  await pass(deps({ cuts: (a, b, only) => {
+    if (b === start + 6 * hour) throw Error("unreadable");
+    return cutThreads(state, a, b, only);
+  } }));
+  expect(sent).toEqual([]);
+  await pass(deps());
+  expect(sent).toEqual([]);
+  expect(posts().at(-1)).toContain("unseen restart more than six hours earlier");
+  expect(json("wake-memory.json").open.work).toBeUndefined();
+});
+
+test("an unseen restart saved at its cut time by the previous version stays report-only", async () => {
+  await pass(deps());
+  const at = start - 1;
+  t3State(state, [{ id: "work", runs: [{ ...cut(at, "Server restarted"), began: start - minute }] }]);
+  restart(360, 30_000);
+  await pass(deps());
+  const memory = json("wake-memory.json");
+  memory.open = { work: { run: 1, cutAt: at, relaunch: iso(at) } };
+  writeFileSync(join(dir, "wake-memory.json"), JSON.stringify(memory));
+  now += WAIT_MS;
+  await pass(deps());
+  expect(sent).toEqual([]);
+  expect(json("wake-memory.json").open.work).toBeUndefined();
+  restart(380, WAIT_MS);
+  await pass(deps());
+  expect(sent).toEqual([]);
+});
+
+test("an observed restart also found as an earlier restart keeps its recorded interval", async () => {
+  await pass(deps());
+  runs(202, start); alive = [202]; now = start + 30_000;
+  // The helper reads B's server file, then a short-lived boot recovers a run begun on B
+  // before the helper reads the projection. The next scan can find this same run both ways.
+  await pass(deps({ cuts: (a, b, only) => {
+    runs(250, start + 31_000); alive = [250]; now = start + 32_000;
+    t3State(state, [{ id: "work", runs: [{ ...cut(start + 31_500, "Server restarted"), began: start + 1000 }] }]);
+    return cutThreads(state, a, b, only);
+  } }));
+  expect(json("wake-memory.json").open.work.relaunch).toBe(iso(start));
+  restart(6);
+  expect(cutThreads(state, start, start + 6 * minute)[0]?.earlierRestart).toBe(true);
+  await pass(deps());
+  expect(json("wake-memory.json").open.work.relaunch).toBe(iso(start));
+  expect(json("wake-relaunch.json").relaunch).toMatchObject({ cut: 0, olderOpen: 1 });
+  now += WAIT_MS;
+  await pass(deps());
+  await pass(deps());
+  expect(sent).toEqual(["work"]);
+  expect(json("wake-memory.json").continued.work.relaunch).toBe(iso(start));
+});
+
 test("an observed restart keeps its recorded interval when the next boot is six minutes later", async () => {
   await relaunched([{ id: "work", runs: [{ ...cut(start + 500, "Server restarted"), began: start - minute }] }]);
   restart(6);
+  expect(cutThreads(state, start, start + 6 * minute)).toEqual([]);
   await pass(deps());
   expect(json("wake-memory.json").open.work.relaunch).toBe(iso(start));
   expect(json("wake-relaunch.json").relaunch).toMatchObject({ cut: 0, olderOpen: 1 });
