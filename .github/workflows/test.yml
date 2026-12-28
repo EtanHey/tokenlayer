@@ -1,6 +1,9 @@
 name: test
 permissions:
   contents: read
+env:
+  CH_RELEASE: '26.10.3'
+  CH_BUILD: '7'
 # The whole unit suite once more, with the check that no test leaves a folder behind. On main only: ci.yml already
 # runs the suite of every PR. Each push to main has its own run, and nothing cancels it. See docs/ratchet.md,
 # "What a push starts".
@@ -25,22 +28,32 @@ jobs:
       - &install
         run: bun install --frozen-lockfile
       - run: bun run typecheck
+      # Main pushes only. Keep the cached archive separate from PATH and always fetch a fresh digest.
+      - &clickhouse-package
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/clickhouse-common-static-${{ env.CH_RELEASE }}.${{ env.CH_BUILD }}-amd64.tgz
+          key: cleanup-ch-${{ env.CH_RELEASE }}.${{ env.CH_BUILD }}-amd64-tgz-v1
       - &clickhouse
         name: Install ClickHouse for required integrations
         # The release and build must match the package in ci.yml.
-        env:
-          CH_RELEASE: '26.10.3'
-          CH_BUILD: '7'
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/clickhouse-bin"
+          mkdir "$RUNNER_TEMP/clickhouse-bin"
           cd "$RUNNER_TEMP/clickhouse-bin"
           pkg="clickhouse-common-static-${CH_RELEASE}.${CH_BUILD}-amd64.tgz"
-          curl -fsSLO "https://packages.clickhouse.com/tgz/stable/$pkg"
+          archive="$RUNNER_TEMP/$pkg"
+          if [[ -e "$archive" || -L "$archive" ]]; then
+            [[ -f "$archive" && ! -L "$archive" ]] || exit 1
+            mv -- "$archive" "$pkg"
+          else
+            curl -fsSLO "https://packages.clickhouse.com/tgz/stable/$pkg"
+          fi
           curl -fsSLO "https://packages.clickhouse.com/tgz/stable/$pkg.sha512"
           sha512sum -c "$pkg.sha512"
           tar -xzf "$pkg" --strip-components=3 "${pkg%-amd64.tgz}/usr/bin/clickhouse"
-          rm -- "$pkg" "$pkg.sha512"
+          mv -- "$pkg" "$archive"
+          rm -- "$pkg.sha512"
           echo "$RUNNER_TEMP/clickhouse-bin" >> "$GITHUB_PATH"
       # Same as ci.yml: without it, each local ClickHouse start can wait out a resolver timeout
       # for the runner's own hostname (about 5 s), which pushed #282's cold starts past test limits.
@@ -82,6 +95,7 @@ jobs:
       - *checkout
       - *setup-bun
       - *install
+      - *clickhouse-package
       - *clickhouse
       - *runner-host
       - *scratch
