@@ -24,6 +24,7 @@ jobs:
           bun-version: '1.4.3'
       - &install
         run: bun install --frozen-lockfile
+      - run: bun run typecheck
       - &clickhouse
         name: Install ClickHouse for required integrations
         # The release and build must match the package in ci.yml.
@@ -83,6 +84,5 @@ jobs:
       - *install
       - *clickhouse
       - *runner-host
-      - run: bun run typecheck
       - *scratch
       - run: bun scripts/test-temp-cleanup.ts serial
