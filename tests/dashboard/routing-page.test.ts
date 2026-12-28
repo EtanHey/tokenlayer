@@ -21,6 +21,22 @@ async function answer(scene: SceneName) {
 }
 const cards = (a: any, now = NOW) => plain(a.accounts.map((c: any) => { const f = R.facts(a, c, now); return [[f.big, f.unit].filter(Boolean).join(" "), [f.strong, f.rest].filter(Boolean).join(", "), f.fable]; }));
 
+test("a gap in merged service spans leaves a late order first in line", async () => {
+  const { stretches } = await import("../../src/routing/answer");
+  const at = SATURDAY - 5 * H, now = at + 9 * MIN;
+  Date.now = () => now;
+  const d = routingDashboard({ scene: "idle" });
+  open.push(d);
+  const a = R.usable(await d.settled());
+  const c = a.accounts[0], last = at + 6 * MIN;
+  const slots = [at - 24 * MIN, last].map(t => ({ key: c.key, slot: Math.floor(t / (5 * MIN)) }));
+  c.served = stretches(slots).get(c.key)!.map(([x, y]) => [x, Math.min(y, now)]);
+  c.last = last;
+  a.order.at = at;
+  a.served_at = now;
+  expect(R.status(a, c, now).strong).toBe("First in line at 12:00");
+});
+
 test("each card says in a few words what its account does, in every state", async () => {
   const want: Partial<Record<SceneName, string[][]>> = {
     usual: [["24% left", "Serving now, its week ends first", "Fable 41% left"], ["96% left", "Next, about Sun 16:00", "Fable 98% left"]],
