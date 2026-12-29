@@ -7,7 +7,7 @@ import { snapshot, staleSnapshot } from '../../src/usage/snapshot';
 
 const previous = () => snapshot({ files: [{ id: 'synthetic', provider: 'claude', account_type: 'oauth' }] }, Date.parse(`${recentDay(1)}T09:00:00Z`));
 
-test('fresh writer processes share one counted use query every five minutes and retry errors next minute', async () => {
+test('fresh writer processes share counts for five minutes and retry a failed count after an hour', async () => {
   const home = await mkdtemp(join(tmpdir(), 'counted-use-'));
   const dir = join(home, '.config/tokenlayer'), target = join(dir, 'usage.json');
   const preload = join(home, 'clock.ts');
@@ -70,10 +70,38 @@ test('fresh writer processes share one counted use query every five minutes and 
       expect(calls.length).toBe(before + 1);
       expect(vendors.codex.use.observed_at).toBe(vendors.antigravity.use.observed_at);
     }
+    const before = calls.length;
     const failed = await run(37, true);
-    expect(failed.codex.use).toEqual({ observed_at: null, source: 'clickhouse:session_events', last_error: 'store unavailable' });
-    expect((await run(38)).codex.use['24h'].requests).toBe(3);
-    expect(calls.slice(-2)).toEqual([37, 38]);
+    const next = await run(38, true);
+    expect(calls.slice(before)).toEqual([37]);
+    const failed_at = new Date(start + 37 * 60000).toISOString();
+    const error = { observed_at: null, source: 'clickhouse:session_events', last_error: 'store unavailable', failed_at };
+    for (const vendors of [failed, next, await run(96)]) {
+      expect(vendors.codex.use).toEqual(error);
+      expect(vendors.antigravity.use).toEqual(error);
+    }
+    const recovered = await run(97);
+    expect(recovered.codex.use['24h'].requests).toBe(3);
+    expect((await run(101)).codex.use).toEqual(recovered.codex.use);
+    await run(102);
+    expect(calls.slice(before)).toEqual([37, 97, 102]);
+
+    // At minute 103 the hour tick is ten seconds early.
+    const seed = (codex: object, antigravity = codex) =>
+      writeFile(target, JSON.stringify({ vendors: { codex: { use: codex }, antigravity: { use: antigravity } } }));
+    await seed({ ...error, failed_at: new Date(start + 43 * 60000 + 10000).toISOString() });
+    await run(103);
+    expect(calls.at(-1)).toBe(103);
+    const recent = { ...error, failed_at: new Date(start + 102 * 60000).toISOString() };
+    for (const patch of [{ failed_at: undefined }, { failed_at }, { last_error: 'other' },
+      { source: 'other' }, { observed_at: failed_at }, { extra: 'private' }]) {
+      await seed(recent, { ...recent, ...patch });
+      expect((await run(103)).codex.use['24h'].requests).toBe(3);
+    }
+    for (const time of ['bad', new Date(start + 104 * 60000).toISOString()]) {
+      await seed({ ...error, failed_at: time });
+      expect((await run(103)).codex.use['24h'].requests).toBe(3);
+    }
   } finally { await rm(home, { recursive: true, force: true }); }
 }, 30_000);
 
