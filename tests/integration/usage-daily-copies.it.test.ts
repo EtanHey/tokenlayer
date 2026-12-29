@@ -1,9 +1,24 @@
 import { expect } from "bun:test";
 import { startLocalClickHouse } from "../../src/lib/local-clickhouse";
 import { applySchema } from "../../src/lib/schema";
-import { rollupDaily } from "../../src/usage-daily/rollup";
+import { buildRollupSQL, rollupDaily } from "../../src/usage-daily/rollup";
 import { test } from "../support/clickhouse-gate";
 import { FIXTURE_HOME, recentDay } from "../support/recent-day";
+
+test("a 20,000-line Claude fork fits the full rollup limits", async () => {
+  const ch = await startLocalClickHouse({ prepare: applySchema });
+  try {
+    await ch.client.exec(`INSERT INTO tokenlayer.session_events
+      (machine, harness, path, generation, byte_offset, content_hash, ts, type, message_id, output_tokens, raw)
+      SELECT 'm1', 't3', '/fork.jsonl', 'g', number * 100, hex(SHA256(toString(number))), now() - INTERVAL 1 DAY,
+             'assistant', toString(number), 7, if(number < 19999, '{"entrypoint":"t3-code","forkedFrom":"root"}', '{}')
+      FROM numbers(20000)`);
+    const rows = await ch.client.queryJSON<{ messages: number }>(buildRollupSQL());
+    expect(Number(rows[0]!.messages)).toBe(1);
+  } finally {
+    await ch.stop();
+  }
+}, 75_000);
 
 for (const split of [false, true]) {
   test(`Claude answers count once through two forks ${split ? "across two days and machines" : "on one day"}`, async () => {

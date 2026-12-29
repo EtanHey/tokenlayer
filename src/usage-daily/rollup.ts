@@ -206,7 +206,8 @@ export function creditedCTEs(rowFilter: string, dayFilter: string): string {
                tuple(e.byte_offset, e.content_hash),
                JSONExtractString(e.raw, 'entrypoint') != ''
            ) AS entrypoint,
-           groupArrayIf(tuple(e.byte_offset, e.content_hash), JSONHas(e.raw, 'forkedFrom')) AS copied_lines
+           -- A fork writes the copied history first. NULL means no copy, while offset zero is a real line.
+           maxIf(toNullable(e.byte_offset), JSONHas(e.raw, 'forkedFrom')) AS copied_through
     FROM tokenlayer.session_events AS e
     WHERE e.ts > toDateTime64(0, 3, 'UTC')
       AND e.harness IN ('claude', 't3')
@@ -224,7 +225,7 @@ export function creditedCTEs(rowFilter: string, dayFilter: string): string {
       AND e.type = 'session_meta'${rowFilter}
     GROUP BY e.machine, e.path
 ), file_meta AS (
-    SELECT fh.machine AS machine, fh.path AS path, ce.copied_lines AS copied_lines,
+    SELECT fh.machine AS machine, fh.path AS path, ce.copied_through AS copied_through,
            multiIf(
                co.originator = 'T3 Code' OR (fh.harness = 't3' AND fh.codex_lines > 0), 'codex',
                fh.harness = 't3' AND match(fh.path, '${T3_ANTIGRAVITY_PATH_SQL}'), 'antigravity',
@@ -272,7 +273,7 @@ export function creditedCTEs(rowFilter: string, dayFilter: string): string {
 ), ctx AS (
     SELECT d.machine AS machine, fm.harness AS harness, fm.client AS client, d.path AS path,
            d.byte_offset AS byte_offset, d.content_hash AS content_hash,
-           has(fm.copied_lines, tuple(d.byte_offset, d.content_hash)) AS copied,
+           ifNull(d.byte_offset <= fm.copied_through, 0) AS copied,
            d.ev_type AS ev_type, d.ev_message_id AS ev_message_id, d.ev_role AS ev_role,
            d.input_tokens AS input_tokens, d.output_tokens AS output_tokens,
            d.cache_read_tokens AS cache_read_tokens, d.cache_creation_tokens AS cache_creation_tokens,
