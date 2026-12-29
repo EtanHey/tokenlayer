@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createContext, runInContext } from "node:vm";
 import { fakeHub, observed, state } from "../fable/fixtures";
-import { spendSQL } from "../../src/dashboard/overview";
+import { paceSQL, spendSQL } from "../../src/dashboard/overview";
+import { labelHash } from "../../src/lib/hash";
 import { assetURL } from "../../src/dashboard/http-text";
 import { page } from "../../src/dashboard/page";
 import { createHandler } from "../../src/dashboard/server";
@@ -126,8 +127,12 @@ test("overview keeps meters and burn current during a prolonged spend failure", 
   let broken = false;
   const hub = fakeHub();
   hub.obs[0] = observed("a", 0.2);
+  const reset = new Date(now + 86_400_000).toISOString();
+  let prior = 0.1;
   const get = dashboard(async <T>(sql: string) => {
     if (sql === spendSQL && broken) throw Error("private fixture failure");
+    if (sql === paceSQL()) return [{ credential: labelHash("a"), window: "weekly",
+      at: Date.now() - 3_600_000, u: prior, reset }] as T[];
     if (sql.includes("AS now")) return [{ now: Date.now() }] as T[];
     return [];
   }, hub);
@@ -136,15 +141,20 @@ test("overview keeps meters and burn current during a prolonged spend failure", 
   expect(first.accounts[0].weekly.pct).toBe(20);
   expect(first.spend.error).toBeUndefined();
   broken = true;
-  for (const [seconds, pct] of [[61, 40], [600, 70]] as const) {
+  for (const [seconds, pct, previous, perHour] of [[61, 40, 0.25, 15], [600, 70, 0.35, 35]] as const) {
     setSystemTime(now + seconds * 1000);
+    prior = previous;
     hub.obs[0] = observed("a", pct / 100);
+    hub.obs[0].quota!.signals!["Anthropic-Ratelimit-Unified-7d-Reset"] = reset;
     const response = await get(path);
     const body = await response.json();
     expect(body.accounts[0].weekly.pct).toBe(pct);
     expect(body.as_of).toBe(new Date(Date.now()).toISOString());
     expect(body.agents.as_of).toBe(body.as_of);
     expect(Array.isArray(body.burn)).toBe(true);
+    expect(body.burn).toContainEqual(expect.objectContaining({
+      credential: labelHash("a"), weekly: expect.objectContaining({ per_hour: perHour }),
+    }));
     expect(body.spend).toEqual({ error: "Spend source unavailable" });
     expect(response.headers.get("X-Tokenlayer-Data-Stale")).toBeNull();
     expect(await (await get(path)).json()).toEqual(body);

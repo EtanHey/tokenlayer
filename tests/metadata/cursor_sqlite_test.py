@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 import uuid
 from unittest.mock import patch
@@ -11,14 +13,18 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location('cursor_sqlite', ROOT / 'src/metadata/cursor_sqlite.py')
 reader = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(reader)
 
 
 class IntakeTests(unittest.TestCase):
     def setUp(self):
         self.tag = 'synthetic-' + uuid.uuid4().hex
-        self.home = ROOT / '.local/cursor-sqlite-tests' / self.tag
-        self.home.mkdir(mode=0o700, parents=True)
+        self.home = Path(self.enterContext(TemporaryDirectory())).resolve()
+        # The reader binds OUTPUT at import. The killed child inherits this HOME.
+        self.enterContext(patch.dict(os.environ, HOME=str(self.home)))
+        SPEC.loader.exec_module(reader)
+        self.assertEqual(reader.OUTPUT, self.home / '.config/tokenlayer/history-intake')
+        self.enterContext(patch.object(os, 'fstatvfs', return_value=SimpleNamespace(
+            f_bavail=24*1024**3, f_frsize=1)))
         self.db = self.home / 'owned.db'
         self.writer = sqlite3.connect(self.db)
         self.writer.execute('pragma journal_mode=WAL')
@@ -182,11 +188,13 @@ class IntakeTests(unittest.TestCase):
         import sys
         run = self.tag + '-killed'
         script = ('import importlib.util,os,signal; from pathlib import Path; '
+                  'from types import SimpleNamespace; '
+                  'os.fstatvfs=lambda _:SimpleNamespace(f_bavail=24*1024**3,f_frsize=1); '
                   f's=importlib.util.spec_from_file_location("reader",{str(SPEC.origin)!r}); '
                   'm=importlib.util.module_from_spec(s); s.loader.exec_module(m); '
                   f'm.acquire(Path({str(self.db)!r}),{run!r},pending_bytes=0,'
                   '_after_snapshot=lambda:os.kill(os.getpid(),signal.SIGKILL))')
-        result = subprocess.run([sys.executable, '-c', script], capture_output=True, timeout=5)
+        result = subprocess.run([sys.executable, '-B', '-c', script], capture_output=True, timeout=5)
         self.assertEqual(result.returncode, -9)
         self.assertEqual(result.stdout + result.stderr, b'')
         out = reader.OUTPUT / run

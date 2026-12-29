@@ -71,7 +71,7 @@ export type ShipOptions = {
   log?: (msg: string) => void;
 };
 
-export type ShipResult = { files: number; lines: number; bytes: number; resets: number; deferred?: number; deferredStore?: number };
+export type ShipResult = { files: number; lines: number; bytes: number; resets: number; deferred?: number; deferredStore?: number; sessionInserted?: boolean };
 
 const HEAD_LINES_BYTES = 64 * 1024;
 let warnedMissingZstd = false;
@@ -516,6 +516,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
               // A real INSERT acknowledgement proves the store recovered. Release only
               // insert-stage failures; bad source files keep their own retry deadlines.
               if (opts.fileFailureBackoff) {
+                result.sessionInserted = true;
                 for (const [failedPath, failure] of Object.entries(state.failures ?? {})) {
                   if (failure.source === "store") { delete state.failures![failedPath]; dirty = true; }
                 }

@@ -30,9 +30,15 @@ describe.skipIf(!clickhouseBinary())("ship heartbeat â†’ real local ClickHouse â
   /** The live row's own command, as the M1's 15-minute job runs it; HOME is empty so no real credentials are read. */
   const measure = (id: string, extra: Record<string, string> = {}) => {
     const run = Bun.spawnSync(["bash", "-c", row(id).command], {
-      cwd: repo, env: childEnv({ HOME: dir, ...chEnv(), ...extra }), timeout: 25_000,
+      cwd: repo, env: childEnv({ HOME: dir, ...chEnv(), ...extra }), timeout: 20_000,
     });
     return { exit: run.exitCode, out: run.stdout.toString().trim().split("\n").pop() ?? "" };
+  };
+  const m1Age = () => {
+    const { exit, out } = measure("ship_heartbeat_age_s_m1");
+    expect(exit).toBe(0);
+    expect(out).toMatch(/^\d+(?:\.\d+)?$/);
+    return Number(out);
   };
   /** A later pass must finish its heartbeat decision before we signal the real daemon. */
   const runDaemon = async (machine: string) => {
@@ -45,7 +51,7 @@ describe.skipIf(!clickhouseBinary())("ship heartbeat â†’ real local ClickHouse â
         TOKENLAYER_CLAUDE_DIR: root, TOKENLAYER_CODEX_DIR: join(dir, "empty"), TOKENLAYER_KIRO_DIR: join(dir, "empty"),
         TOKENLAYER_ANTIGRAVITY_CLI_DIR: join(dir, "empty"), TOKENLAYER_T3_ANTIGRAVITY_DIR: join(dir, "empty"), TOKENLAYER_KIRO_T3_STATE: join(dir, "none.sqlite"),
         ...chEnv(),
-      }, stdout: "pipe", stderr: "pipe",
+      }, stdout: "pipe", stderr: "pipe", timeout: 20_000,
     });
     const deadline = performance.now() + 10_000;
     try {
@@ -87,22 +93,20 @@ describe.skipIf(!clickhouseBinary())("ship heartbeat â†’ real local ClickHouse â
     expect(await runDaemon("m1")).toBe(1);
     const [beat] = await beats();
     expect(beat).toMatchObject({ machine: "m1", result: "ok", error_class: "" });
-    const { exit, out } = measure("ship_heartbeat_age_s_m1");
-    expect(exit).toBe(0);
-    expect(Number(out)).toBeLessThan(30);
-    expect(evaluate(row("ship_heartbeat_age_s_m1"), Number(out))).toBe(true);
+    const age = m1Age();
+    expect(age).toBeLessThan(30);
+    expect(evaluate(row("ship_heartbeat_age_s_m1"), age)).toBe(true);
   }, 30000);
 
   test("dead shipper: a last heartbeat 20 min old trips the M1 row; a restart clears it", async () => {
     await ch.client.exec("TRUNCATE TABLE tokenlayer.ship_heartbeat");
     await ch.client.exec("INSERT INTO tokenlayer.ship_heartbeat (machine, ts, result, error_class, files, lines, bytes, duration_ms, ingested_at) VALUES ('m1', now64(3) - INTERVAL 20 MINUTE, 'ok', '', 0, 0, 0, 5, now64(3) - INTERVAL 20 MINUTE), ('m4', now64(3), 'ok', '', 0, 0, 0, 5, now64(3))");
-    const dead = measure("ship_heartbeat_age_s_m1");
-    expect(dead.exit).toBe(0);
-    expect(Number(dead.out)).toBeGreaterThan(1199);
-    expect(evaluate(row("ship_heartbeat_age_s_m1"), Number(dead.out))).toBe(false);
+    const dead = m1Age();
+    expect(dead).toBeGreaterThan(1199);
+    expect(evaluate(row("ship_heartbeat_age_s_m1"), dead)).toBe(false);
     // The other Mac's fresh beat never hides this one's silence.
     expect(await runDaemon("m1")).toBe(1);
-    const recovered = Number(measure("ship_heartbeat_age_s_m1").out);
+    const recovered = m1Age();
     expect(recovered).toBeLessThan(30);
     expect(evaluate(row("ship_heartbeat_age_s_m1"), recovered)).toBe(true);
   }, 30000);
@@ -133,8 +137,8 @@ describe.skipIf(!clickhouseBinary())("ship heartbeat â†’ real local ClickHouse â
     expect(m).toEqual({ value: 14, threshold: 0, say: "all 14 heartbeats in the last 15 min failed (file_errors): the shipper runs, but no pass succeeds" });
     expect(evaluate(row("ship_heartbeat_failing_m1"), (m as { value: number }).value)).toBe(false);
     // The age row stays green: the shipper is alive, which is why this row exists.
-    expect(evaluate(row("ship_heartbeat_age_s_m1"), Number(measure("ship_heartbeat_age_s_m1").out))).toBe(true);
-  });
+    expect(evaluate(row("ship_heartbeat_age_s_m1"), m1Age())).toBe(true);
+  }, 30_000);
 
   test("mixed: one ok beat among the failures in the window passes", async () => {
     await ch.client.exec("TRUNCATE TABLE tokenlayer.ship_heartbeat");

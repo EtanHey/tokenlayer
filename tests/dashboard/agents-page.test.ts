@@ -521,7 +521,12 @@ test("the readout says what is counted once and what is not counted; the peak an
   expect([0, 1, 2, 3].map((i) => plain(TL.said(v, "both", i)))).toEqual([["4 conversations", "1 on both Macs"], ["4 conversations", "M1 not counted"], ["1 conversation"], ["No reading"]]);
   expect([plain(TL.said(v, "m1", 0)), plain(TL.said(v, "m1", 1)), plain(TL.said(v, "m4", 2))]).toEqual([["2"], ["No reading"], ["0"]]);
   expect(["", "wait", "lost"].map((why) => plain(TL.said({ ...v, gap: Array(4).fill(why) }, "m1", 1)))).toEqual([["No reading"], ["Reading…"], ["Could not be read"]]);
-  expect([TL.range(v, 0, false, false), TL.range(v, 3, true, true)]).toEqual(["Sat 17:00 to 18:00", TL.range(v, 3, true, false).replace("21:00", "now")]);
+  // The fixture picks a recent Saturday at 17:00 in Israel, always the same calendar day in UTC.
+  const saturday = new Date(SATURDAY);
+  const month = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[saturday.getUTCMonth()];
+  const dated = `Sat ${saturday.getUTCDate()} ${month}, 20:00 to `;
+  expect([TL.range(v, 0, false, false), TL.range(v, 3, true, false), TL.range(v, 3, true, true)])
+    .toEqual(["Sat 17:00 to 18:00", dated + "21:00", dated + "now"]);
   expect([TL.peak([1, 5, 5, null]), TL.peak([0, 0]), TL.peak([null])]).toEqual([1, -1, -1]);
   for (let n = 0; n < 2000; n++) { const top = TL.nice(n); expect(Number.isInteger(top) && top >= Math.max(4, n) && top <= Math.max(4, n * 1.5)).toBe(true); }
 });

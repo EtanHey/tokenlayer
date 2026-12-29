@@ -118,6 +118,33 @@ test("a reject that does not fit throws, and the rejects before and after it are
   expect(rejects().map(r => r.reason)).toEqual(["before", "after"]);
 });
 
+test("a torn line whose rewrite cannot fit still allows a page to be appended", async () => {
+  const spool = new Spool(dir);
+  spool.append([{ id: "waiting" }]);
+  appendFileSync(spool.file, '{"token":"torn"');
+  const full = Object.assign(Error("rewrite cannot fit"), { code: "ENOSPC" });
+  const errors: unknown[] = [];
+  let polls = 0;
+  const hub = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() {
+    polls++;
+    return Response.json([{ timestamp: new Date(0).toISOString(), execution_id: "new" }]);
+  } });
+  const clickhouse = new ClickHouse({ database: "tokenlayer", url: "", user: "", password: "" });
+  const rename = spyOn(fs, "renameSync").mockImplementation(() => { throw full; });
+  try {
+    // Counting the remaining rows also needs the rewrite.
+    await expect(drainOnce({ spool, clickhouse, hubUrl: String(hub.url), hub: "test", mgmtKey: "test",
+      onInsertError: err => errors.push(err) })).rejects.toBe(full);
+    expect(polls).toBe(1);
+    expect(errors).toContain(full);
+    const last = readFileSync(spool.file, "utf8").trim().split("\n").at(-1)!;
+    expect(JSON.parse(last).rows).toMatchObject([{ execution_id: "new" }]);
+  } finally {
+    rename.mockRestore();
+    hub.stop(true);
+  }
+});
+
 test("a transient rename failure with eight batches still polls before hub retention expires", async () => {
   const spool = new Spool(dir);
   const tokens = Array.from({ length: 9 }, (_, id) => spool.append([{ id }]));
@@ -154,7 +181,7 @@ test("a transient rename failure with eight batches still polls before hub reten
     expect(pending()).toEqual(tokens.slice(3));
     for (let i = 0; i < 3; i++) await pass();
     expect(sent).toEqual([tokens[0], tokens[1], ...tokens.slice(1)]);
-    expect(timeout.mock.calls).toEqual(sent.map(() => [45_000]));
+    expect(timeout.mock.calls).toEqual(polls.flatMap(() => [[45_000], [20_000], [45_000]]));
     expect(errors).toEqual([busy]);
     expect(pending()).toEqual([]);
   } finally {

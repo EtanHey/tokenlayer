@@ -69,7 +69,9 @@ export async function main() {
       sleep: ms => Bun.sleep(ms), log, save: state => saveState(statePath, state), alert: message => alert(outbox, message) }, TAILSCALE, { url, peer });
     while (true) { await watchdog.check(); await Bun.sleep(30_000); }
   } catch {
-    await log({ at: new Date().toISOString(), event: 'fatal', reason: 'runtime failure; inspect state, paths and permissions' });
+    try {
+      await log({ at: new Date().toISOString(), event: 'fatal', reason: 'runtime failure; inspect state, paths and permissions' });
+    } catch { /* Logging itself may have stopped the watchdog. Still alert. */ }
     await alert(outbox, 'BLOCKED M4 hub watchdog stopped; inspect state, paths and permissions');
     throw new Error('M4 watchdog stopped');
   }

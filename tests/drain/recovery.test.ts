@@ -4,6 +4,39 @@ import { join } from "node:path";
 import { drainOnce } from "../../src/drain/drain";
 import { Spool } from "../../src/drain/spool";
 import { ClickHouse } from "../../src/lib/clickhouse";
+import fixture from "../fixtures/usage-queue.json";
+
+test("queue deadline covers a trickling body and the next pass can read a full page", async () => {
+  const { options, close } = recovery(() => []);
+  const page = Array(1000).fill(fixture[0]);
+  let polls = 0, chunks = 0;
+  const hub = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() {
+    if (++polls > 1) return Response.json(page);
+    return new Response(new ReadableStream({
+      start(controller) { controller.enqueue(Buffer.from("[")); },
+      async pull(controller) {
+        await Bun.sleep(10);
+        if (++chunks === 50) controller.close();
+        else controller.enqueue(Buffer.from(" "));
+      },
+    }));
+  } });
+  options.hubUrl = String(hub.url);
+  options.clickhouse.insert = async () => {};
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const clock = spyOn(AbortSignal, "timeout").mockImplementationOnce(() => timeout(150));
+  try {
+    await expect(drainOnce(options)).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(chunks).toBeGreaterThan(1);
+    expect(clock.mock.calls).toEqual([[20_000]]);
+    expect((await drainOnce({ ...options, maxPages: 1 })).inserted).toBe(1000);
+    expect(polls).toBe(2);
+  } finally {
+    clock.mockRestore();
+    hub.stop(true);
+    close();
+  }
+});
 
 function recovery(poll: () => unknown[]) {
   mkdirSync(".local", { recursive: true });
@@ -89,7 +122,7 @@ test("a late success after abort keeps the second batch and the newly polled row
       }
     };
     const result = await drainOnce({ ...options, onInsertError: err => errors.push(err) });
-    expect(timeout.mock.calls).toEqual([[45_000], [45_000]]);
+    expect(timeout.mock.calls).toEqual([[45_000], [45_000], [20_000]]);
     expect(errors).toEqual([abort.signal.reason]);
     expect(sent).toEqual([first, second]);
     expect(result).toEqual({ inserted: 1, drained: 1, spooled: 2, rejected: 0 });

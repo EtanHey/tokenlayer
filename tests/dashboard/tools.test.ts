@@ -142,6 +142,7 @@ test("Claude: a stale or missing hub reading is marked; a failed use query leave
 });
 
 test("Claude use is bounded to 7 days of Claude hub traffic", () => {
+  expect(claudeUseSQL.match(/\bWHERE\s+([\s\S]*?)\s+GROUP BY\b/)?.[1]).toBe("ts >= now() - INTERVAL 7 DAY AND provider = 'claude'");
   expect(claudeUseSQL).toContain("INTERVAL 7 DAY");
   expect(claudeUseSQL).toContain("provider = 'claude'");
   expect(claudeUseSQL).toContain("max_execution_time");

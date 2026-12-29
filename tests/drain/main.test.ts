@@ -2,6 +2,43 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Spool } from "../../src/drain/spool";
+
+test.each(["insert", "poll"])("SIGTERM during %s finishes pending work without another pop", async phase => {
+  const dir = mkdtempSync(join(tmpdir(), "drain-stop-"));
+  const spool = new Spool(dir);
+  if (phase === "insert") spool.append([{ id: 1 }]);
+  let polls = 0, stored = 0;
+  const page = Array.from({ length: 1000 }, () => ({ timestamp: new Date(0).toISOString() }));
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(req) {
+      const poll = req.method === "GET";
+      if (poll) polls++;
+      else stored += (await req.text()).trim().split("\n").length;
+      if (polls + stored === 1) {
+        child.kill("SIGTERM");
+        await Bun.sleep(100);
+      }
+      return poll ? Response.json(polls === 1 ? page : []) : new Response("");
+    },
+  });
+  const child = Bun.spawn([process.execPath, join(import.meta.dir, "../../src/drain/main.ts")], {
+    env: {
+      PATH: process.env.PATH, TOKENLAYER_ENV_FILES: "/dev/null", TOKENLAYER_STATE_DIR: dir,
+      CLIPROXY_MGMT_KEY: "synthetic", TOKENLAYER_HUB_URL: server.url.href, CLICKHOUSE_URL: server.url.href,
+    },
+    stdout: "ignore", stderr: "ignore", timeout: 20_000, killSignal: "SIGKILL",
+  });
+  try {
+    expect(await child.exited).toBe(0);
+    expect(polls).toBe(phase === "insert" ? 0 : 1);
+    expect(stored + spool.batches().flatMap(b => b.rows).length).toBe(phase === "insert" ? 1 : page.length);
+  } finally {
+    await server.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
 
 async function run(status: number, interval?: string) {
   const dir = mkdtempSync(join(tmpdir(), "drain-cli-"));

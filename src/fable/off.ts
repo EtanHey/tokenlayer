@@ -77,6 +77,7 @@ export async function restoreOff(
       obs.push({ ...c, catalog });
     }
     // Null both rules even when effective catalogs already look complete: latent rules can exist.
+    let clearFailed = false;
     for (const id of expansionOrder(s, obs, desired)) {
       if (!inventory(s, await hub.observations()))
         throw Error("credential inventory changed");
@@ -91,9 +92,11 @@ export async function restoreOff(
       try {
         await hub.patch(id, desired[id]);
       } catch {
-        /* Ambiguous writes require readback below. */
+        // Current catalogs cannot rule out exclusions for models that are away.
+        clearFailed = true;
       }
     }
+    if (clearFailed) throw Error("OFF clear unconfirmed");
     await offReadback(s, hub);
     s.policy = { desired, exceptions: {} };
     delete s.drainTop; delete s.reload;

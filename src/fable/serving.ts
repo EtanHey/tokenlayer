@@ -51,10 +51,15 @@ export function nextServing(prior: Serving | undefined, s: State, accounts: Obse
     outages: outages.filter(o => now - Date.parse(o.since) < KEEP_MS).slice(-KEEP) };
 }
 
-/** Read the last file, add this pass, replace it whole. A file that cannot be read starts over. */
+/** Only a missing or malformed file starts over. Leave other read failures for the next pass. */
 export function publishServing(s: State, accounts: Observation[], now = Date.now(), path = servingPath()) {
   let prior: Serving | undefined;
-  try { prior = parseServing(readFileSync(path, "utf8")); } catch { /* First run, or damaged. */ }
+  let text: string | undefined;
+  try { text = readFileSync(path, "utf8"); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  if (text !== undefined) {
+    try { prior = parseServing(text); } catch { /* Damaged. */ }
+  }
   const next = nextServing(prior, s, accounts, now), temp = `${path}.${process.pid}.tmp`;
   const fd = openSync(temp, "w", 0o600);
   try { writeFileSync(fd, JSON.stringify(next) + "\n"); fsyncSync(fd); } finally { closeSync(fd); }
