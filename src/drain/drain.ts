@@ -90,7 +90,7 @@ export async function drainOnce(opts: DrainOptions): Promise<DrainResult> {
         await opts.clickhouse.insert("proxy_usage", rows, token, signal);
         signal.throwIfAborted();
         result.inserted += rows.length;
-      }, () => opts.stopping || now() >= deadline, onRemainingRows);
+      }, () => now() >= deadline, onRemainingRows, () => !!opts.stopping);
     } catch (err) {
       opts.onInsertError?.(err);
       return signal?.aborted;
