@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { fakeHub, models, state } from "./fixtures";
 import type { Fields, State } from "../../src/fable/core";
 
-for (const drift of ["added", "retired", "unreachable"]) {
-  test(`OFF persists before network and recovers from ${drift}`, async () => {
+for (const drift of ["added", "retired", "unreachable", "failed clear"]) {
+  test(drift === "failed clear" ? "OFF reports an unconfirmed clear" : `OFF persists before network and recovers from ${drift}`, async () => {
     const hub = fakeHub(),
       s = state(),
       dir = mkdtempSync(tmpdir() + "/fable-off-");
@@ -56,6 +56,7 @@ for (const drift of ["added", "retired", "unreachable"]) {
         if (req.method === "PATCH") {
           const body = (await req.json()) as Fields & { name: string };
           calls.push(body);
+          if (drift === "failed clear" && body.name === "b") return new Response("", { status: 500 });
           await hub.patch(body.name, body);
           return Response.json({ status: "ok" });
         }
@@ -75,12 +76,19 @@ for (const drift of ["added", "retired", "unreachable"]) {
         "off",
         drift === "unreachable" ? refusedUrl : server.url.origin,
       );
+      const timer = drift === "failed clear" ? setTimeout(() => proc.kill("SIGKILL"), 20_000) : undefined;
       const [code, out, err] = await Promise.all([
         proc.exited,
         new Response(proc.stdout).text(),
         new Response(proc.stderr).text(),
-      ]);
+      ]).finally(() => clearTimeout(timer));
       expect(JSON.parse(readFileSync(path, "utf8")).requested.mode).toBe("off");
+      if (drift === "failed clear") {
+        expect(code).toBe(1);
+        expect(err).toContain("fable: OFF clear unconfirmed");
+        expect(savedBeforeNetwork).toBe(true);
+        return;
+      }
       if (drift === "unreachable") {
         expect(code).toBe(3);
         expect(out + err).toContain(
@@ -124,7 +132,7 @@ for (const drift of ["added", "retired", "unreachable"]) {
       server.stop(true);
       rmSync(dir, { recursive: true });
     }
-  }, 15000);
+  }, drift === "failed clear" ? 30_000 : 15000);
 }
 
 test("OFF readback rejects hidden exclusions even when both catalogs omit the same registry Fable", async () => {

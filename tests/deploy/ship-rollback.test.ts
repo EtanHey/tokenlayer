@@ -77,6 +77,31 @@ for (const loaded of [true, false]) test("rollback accepts missing service exit 
   expect(f.events()).toEqual([...(loaded ? ["stop " + next] : []), "start " + old + " new"]);
 });
 
+test("use bounds a stuck bootout and keeps the current pin", () => {
+  const f = fixture(), preload = join(f.home, "timeout.ts");
+  fs.writeFileSync(preload, `
+    import { spyOn } from "bun:test";
+    import * as child from "node:child_process";
+    spyOn(child, "spawnSync").mockImplementation((command, args, options) => {
+      if (command === "plutil") return { status: 0, stdout: "{}" };
+      if (command === "launchctl" && args[0] === "print") return { status: 0 };
+      if (command !== "launchctl" || args[0] !== "bootout") throw Error("unexpected command");
+      console.log("bootout timeout", options.timeout);
+      // Advance to the timeout immediately. Without one the outer deadline kills this process.
+      if (!options.timeout) Bun.sleepSync(3000);
+      return { status: null, error: Object.assign(Error("timeout"), { code: "ETIMEDOUT" }) };
+    });
+  `);
+  const result = Bun.spawnSync([process.execPath, "--preload", preload, "scripts/deploy/pin.ts", "use", old], {
+    env: { HOME: f.home, PATH: f.home }, timeout: 20_000, killSignal: "SIGKILL",
+  });
+  expect(result.stdout.toString().trim()).toBe("bootout timeout 40000");
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).toContain("cannot boot out " + label);
+  expect(f.current()).toBe(next);
+  expect(fs.statSync(f.log).size).toBeGreaterThan(0);
+}, 30_000);
+
 test("rollback retries launchd error 5 after bootout", async () => {
   const f = fixture();
   fs.writeFileSync(join(f.home, "busy"), "");

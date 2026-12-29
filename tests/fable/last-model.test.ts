@@ -98,6 +98,27 @@ test("fixed split without Fable releases sessions once when b returns", async ()
   expect(releases).toBe(1);
 });
 
+test("OFF retries a failed clear even when no catalog lists Fable", async () => {
+  const { s, hub, api } = setup(models.slice(1));
+  api.registry = async () => models.slice(1);
+  delete hub.obs[1].priority;
+  hub.rules.b = ["claude-fable-*"];
+  api.patch = async (id, fields) => {
+    if (id === "b") throw Error("write failed");
+    await hub.patch(id, fields);
+  };
+  let saved = structuredClone(s);
+  const restore = () => restoreOff(structuredClone(saved), api, "clear", state => { saved = structuredClone(state); }, () => {});
+  await expect(restore()).rejects.toThrow("OFF");
+  expect(saved.applied).toBe("UNKNOWN");
+  expect(saved.pending?.op).toBe("clear");
+  expect(hub.rules.b).toEqual(["claude-fable-*"]);
+  api.patch = hub.patch;
+  await restore();
+  expect(saved.applied).toBe("OFF");
+  expect(hub.rules.b).toEqual([]);
+});
+
 test("OFF clears the rules and ON converges after a lost second write", async () => {
   const {s, hub, api, run, rest} = setup(models, true);
   await restoreOff(s, api, "off", () => {}, () => {});
