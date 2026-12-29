@@ -76,7 +76,7 @@ for (const phase of ["put_back", "halt"] as const) test(`failed ${phase} save re
       logs.push(line);
       if (restore) { restore(); restore = undefined; }
     } }), target);
-    const commandError = { step: "brew_unlink", kind: "nonzero" };
+    const commandError = { step: "brew_unlink", kind: "nonzero" } as const;
     if (phase === "halt") await expect(result).rejects.toThrow();
     else expect((await result).halted?.commandError).toEqual(commandError);
     expect(logs.map(line => JSON.parse(line))).toContainEqual(expect.objectContaining({ event: "rollback_failed", commandError }));
