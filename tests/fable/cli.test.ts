@@ -9,6 +9,7 @@ function cliFixture() {
   const hub = fakeHub(),
     s = state(),
     dir = mkdtempSync(tmpdir() + "/fable-cli-");
+  const replies: { catalog?: (id: string) => Response } = {};
   s.mode = "off";
   const path = dir + "/state";
   // Start with a pre-switch state file.
@@ -18,12 +19,13 @@ function cliFixture() {
     async fetch(req) {
       const url = new URL(req.url);
       if (url.pathname === "/") return new Response(""); // Event shipping fixture.
-      if (url.pathname.endsWith("/credentials/models"))
+      if (url.pathname.endsWith("/credentials/models")) {
+        const id = url.searchParams.get("name")!;
+        if (replies.catalog) return replies.catalog(id);
         return Response.json({
-          models: (await hub.catalog(url.searchParams.get("name")!)).map(
-            (id) => ({ id }),
-          ),
+          models: (await hub.catalog(id)).map((id) => ({ id })),
         });
+      }
       if (url.pathname.includes("model-definitions"))
         return Response.json({
           models: (await hub.registry()).map((id) => ({ id })),
@@ -61,8 +63,59 @@ function cliFixture() {
     server.stop(true);
     rmSync(dir, { recursive: true });
   };
-  return { hub, path, invoke, run, stored, close };
+  return { hub, replies, path, invoke, run, stored, close };
 }
+
+test("baseline adoption forgets confirmed routing when the catalog GET fails after a clear", async () => {
+  const { hub, replies, invoke, run, stored, close } = cliFixture();
+  try {
+    await run("partition");
+    const before = stored();
+    expect(before.applied).toBe("ON");
+    const n = hub.calls.length;
+    hub.obs[1].auth_index = "replacement";
+    const reads: { id: string; patches: number; applied: State["applied"] }[] = [];
+    replies.catalog = id => {
+      reads.push({ id, patches: hub.calls.length - n, applied: stored().applied });
+      return new Response(null, { status: 503 });
+    };
+    const result = await invoke("baseline", "adopt", "--credential", "b");
+    expect(result.code).toBe(1);
+    expect(result.err).toContain("hub HTTP 503");
+    const clear = { name: "b", excluded_models: null, priority: null };
+    expect(hub.calls.slice(n)).toEqual([{ id: "b", fields: clear }]);
+    const failed = stored();
+    expect(failed.applied).toBe("UNKNOWN");
+    expect(reads).toEqual([{ id: "b", patches: 1, applied: "UNKNOWN" }]);
+    expect(failed.reason).toContain("unconfirmed");
+    expect(failed.baseline).toEqual(before.baseline);
+    expect(failed.requested).toEqual(before.requested);
+
+    delete replies.catalog;
+    await run("baseline", "adopt", "--credential", "b");
+    expect(stored().baseline.b.auth_index).toBe("replacement");
+    expect(stored().baseline.b.models).toEqual(models);
+  } finally {
+    close();
+  }
+});
+
+test("baseline adoption refuses a credential that changes during readback", async () => {
+  const { hub, replies, invoke, stored, close } = cliFixture();
+  try {
+    const before = stored();
+    replies.catalog = () => {
+      hub.obs[1].auth_index = "changed-during-read";
+      return Response.json({ models: models.map(id => ({ id })) });
+    };
+    const result = await invoke("baseline", "adopt", "--credential", "b");
+    expect(result.code).toBe(1);
+    expect(result.err).toContain("baseline adoption unconfirmed");
+    expect(stored().baseline).toEqual(before.baseline);
+  } finally {
+    close();
+  }
+});
 
 test("partition persists Fable on A across plain partition and restores reset-first", async () => {
   const { hub, invoke, run, stored, close } = cliFixture();
