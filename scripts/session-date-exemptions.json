@@ -85,9 +85,9 @@
   },
   {
     "path": "src/lib/time.ts",
-    "sha256": "18bc196d474f6798781f69998d360c39e77d427e80f1d8a91a332ea1969cf04b",
-    "classification": "audited numeric/date candidate",
-    "reason": "The numeric threshold distinguishes epoch seconds from milliseconds in the conversion function; no fixed event timestamp."
+    "sha256": "17725f3e1bec045037ea7af976a286eb3971cdb0c7d44b9359da3129858e18ea",
+    "classification": "product constant",
+    "reason": "The parser compares inputs with the epoch unit threshold and the DateTime64(3, 'UTC') range limits without ever storing or using those constants as event times."
   },
   {
     "path": "tests/archaeology/archive-origin.test.ts",
