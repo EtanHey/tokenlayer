@@ -218,7 +218,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
     const nextRetryAt = now() + Math.min(30_000 * 2 ** Math.min(count - 1, 6), 30 * 60_000);
     (state.failures ??= {})[path] = { failures: count, nextRetryAt, source, lastErrorClass, ...(statOnly && { statOnly }) };
     dirty = true;
-    opts.log?.(`file failure; next retry at ${new Date(nextRetryAt).toISOString()}: ${detail}`);
+    opts.log?.(`file failure; next retry at ${new Date(nextRetryAt).toISOString()}: ${redactText(path)}; ${detail}`);
   };
 
   try {
@@ -261,7 +261,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
         } catch (err) {
           const code = (err as NodeJS.ErrnoException)?.code;
           if (code === "ENOENT" || code === "ENOTDIR") { clearFailure(); continue; }
-          // Keep both the path and the original stat detail out of errors and retry logs.
+          // Only the retry log names the redacted path. Never copy the raw stat message.
           const label = typeof code === "string" && /^E[A-Z0-9]+$/.test(code) ? code : "unknown";
           const error = new Error(`file stat failed: ${label}`);
           failures.push(error);
@@ -603,7 +603,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           if (journalFailed) throw new AggregateError(failures, `generation reservation failed: ${message}`);
           if (!opts.fileFailureBackoff) continue;
           const lastErrorClass = err instanceof Error ? sanitizeOutput(err.name) : "NonError";
-          deferFailure(path, inserting ? "store" : "file", lastErrorClass, `${redactText(path)}; ${message}`);
+          deferFailure(path, inserting ? "store" : "file", lastErrorClass, message);
         }
       }
     }

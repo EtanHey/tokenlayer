@@ -300,7 +300,7 @@ test("initial stat EIO in the daemon backs off privately and retries only the fa
   expect((error as AggregateError).message).toBe("ship failed for some files");
   expect((error as AggregateError).errors.map(e => e.message)).toEqual(["file stat failed: EIO"]);
   expect(saved.failures?.[f.path]).toEqual({ failures: 1, nextRetryAt: deadline, source: "file", lastErrorClass: "Error", statOnly: true });
-  expect(f.logs).toEqual([`file failure; next retry at ${new Date(deadline).toISOString()}: file stat failed: EIO`]);
+  expect(f.logs).toEqual([`file failure; next retry at ${new Date(deadline).toISOString()}: ${f.path}; file stat failed: EIO`]);
 
   f.advance(29_999);
   expect(await shipOnce(f.opts)).toMatchObject({ files: 0, lines: 0, deferred: 1 });
@@ -314,6 +314,16 @@ test("initial stat EIO in the daemon backs off privately and retries only the fa
   expect(f.state().files[f.path].offset).toBe(statSync(f.path).size);
   expect(f.rows.map(row => row.path)).toEqual([sibling.path, f.path]);
   expect(f.logs).toHaveLength(1);
+});
+
+test("stat retry log redacts the filename and omits private error detail", async () => {
+  const f = fixture();
+  const dir = f.opts.roots[0].dir;
+  renameSync(f.path, join(dir, "session someone@example.com copy.jsonl"));
+  await expect(shipOnce({ ...f.opts, stat: () => statError("EIO") })).rejects.toThrow("ship failed for some files");
+  expect(f.logs).toHaveLength(1);
+  expect(f.logs[0]).toContain(join(dir, "session [redacted] copy.jsonl") + "; file stat failed: EIO");
+  expect(f.logs[0]).not.toContain("private detail");
 });
 
 test("failure log redacts source paths and leaves legacy state unchanged on load", async () => {
