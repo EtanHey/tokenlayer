@@ -5570,8 +5570,8 @@ limitsTest("the kept answer is drawn while the next one is still on its way, whi
   await shared.goto(s.url);
   // No waiting here: what the page holds at its load event, with the request still open.
   const kept = await limitsRead();
-  expect(kept.claude).toMatchObject({ left: "66% left of 200%", note: "Burn 2.3%/h\n1.0 on average", seg: ["All models 66%*", "Fable 131%"] });
-  expect(kept.claude.words).toEqual(["Back Mon 04:18", "Empty Sun 22:00", expect.stringMatching(/^(On a|A)verage \d+%( left)?$/)]);
+  expect(kept.claude).toMatchObject({ left: "66% left of 200%", note: "Burn 2.3%/h\navg 1.0", seg: ["All models 66%*", "Fable 131%"] });
+  expect(kept.claude.words).toEqual(["Back Mon 04:18", expect.stringMatching(/^Empty Sun 22:00 · avg \d+% left$/)]);
   expect(kept.updated).toBe("Updated 17:00");
   expect(kept.days).toBeGreaterThan(9);
   await until(shared, `"{}"`, () => s.state.asked > asked);
@@ -5653,7 +5653,7 @@ limitsTest("nothing runs out", async (s) => {
   await shared.goto(s.url);
   const m = await limitsView((v) => v.claude.left !== "");
   for (const id of ["claude", "codex", "antigravity", "grok"] as const) {
-    expect(m[id].words.slice(-2)).toEqual([expect.stringMatching(/^Not empty by \w{3} \d+$/), expect.stringMatching(/^On average \d+% (left|unused)$/)]);
+    expect(m[id].words.at(-1)).toMatch(/^Not empty by \w{3} \d+ · avg \d+% left$/);
     expect(m[id].words.join()).not.toMatch(/Empty|Back/);
   }
   expect(m.codex.words[0]).toMatch(/^Resets .* 9\d% unused$/);
@@ -5749,11 +5749,11 @@ limitsTest("the keyboard: panel, switch and the line, moment to moment", async (
   const seen = [await said()];
   for (const [name, code] of [["PageDown", 34], ["PageDown", 34], ["PageUp", 33], ["PageUp", 33], ["ArrowRight", 39], ["Home", 36]] as const) { await key(name, code); seen.push(await said()); }
   expect(seen[0]).toMatch(/: 131%$/);
-  expect(seen[1]).toMatch(/^Sun \d+ \w+, 22:00: 0%, \d\d% on average$/); // All models is empty from here until harbor's week resets, so Fable too
-  expect(seen[2]).toMatch(/: 100%, harbor\.example resets, \+5\d%, \d+% on average$/);
+  expect(seen[1]).toMatch(/^Sun \d+ \w+, 22:00: 0%, avg \d\d%$/); // All models is empty from here until harbor's week resets, so Fable too
+  expect(seen[2]).toMatch(/: 100%, harbor\.example resets, \+5\d%, avg \d+%$/);
   expect(seen[3]).toBe(seen[1]);
   expect(seen[4]).toBe(seen[0]);
-  expect(seen[5]).toMatch(/^Sat \d+ \w+, 18:00: 130%, \d+% on average$/);
+  expect(seen[5]).toMatch(/^Sat \d+ \w+, 18:00: 130%, avg \d+%$/);
   expect(seen[6]).toBe(seen[0]);
   for (const id of ["codex", "grok"] as const) expect((await limitsRead())[id].val).toMatch(/^\d+%$/);
   await key("Escape", 27);
@@ -6072,7 +6072,7 @@ limitsTest("every later reset has its time where there is room; amber is only fo
   for (const q of m.claude.quiet) expect(q).toMatch(/^\w{3}( \d+,)? \d\d:\d\d \+\d+%$/);
   expect(m.codex.quiet).toHaveLength(1);
   expect(m.codex.quiet[0]).toMatch(/^\w{3} \d+, 03:42$/);
-  expect(m.claude.amber).toEqual(["Empty Sun 22:00"]); // in 29 h
+  expect(m.claude.amber).toEqual([expect.stringMatching(/^Empty Sun 22:00 · avg /)]); // in 29 h
   expect(m.antigravity.amber).toEqual(["33% unused"]); // in 47 h
   expect(m.grok.words[0]).toMatch(/^Resets Wed 02:12 \d+% unused$/); // in 81 h
   expect(m.grok.amber).toEqual([]);
@@ -6099,7 +6099,7 @@ for (const width of [430, 390, 360])
   limitsTest(`the ruler names the day a card speaks of, also right beside Now, ${width} px`, async (s) => {
     await shared.goto(s.url);
     const m = await limitsView((v) => v.claude.left.startsWith("66%")), sunday = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", day: "numeric" }).format(LIMITS_NOW + 24 * 36e5);
-    expect(m.claude.words).toContain("Empty Sun 22:00");
+    expect(m.claude.words).toContainEqual(expect.stringMatching(/^Empty Sun 22:00 · avg \d+% left$/));
     if (width >= 390) expect(m.claude.quiet).toEqual([expect.stringMatching(/^(Thu 04:00|Mon \d+, 04:18)( \+100%)?$/)]);
     expect(m.ruler.some((d) => d.startsWith("Su") && d.endsWith(sunday))).toBe(true);
   }, { width });
@@ -6110,19 +6110,18 @@ const dotted = async () => JSON.parse(await shared.evaluate(`JSON.stringify(Obje
   const p = c.querySelector(".line.usual"), n = c.querySelector(".line.next"), ring = c.querySelector("circle.usual"), end = p?.getPointAtLength(p.getTotalLength()), start = p?.getPointAtLength(0), dash = n?.getPointAtLength(0);
   return [c.id, { lines: c.querySelectorAll(".line.usual").length, under: !!p && !!(p.compareDocumentPosition(n) & 4), start: !!p && Math.hypot(start.x - dash.x, start.y - dash.y) < 0.2,
     ends: p ? Math.round(c.querySelector(".edge").getBBox().y - end.y) : null, ring: !!p && !!ring && Math.hypot(ring.cx.baseVal.value - end.x, ring.cy.baseVal.value - end.y) < 0.2,
-    usual: [...c.querySelectorAll(".plot text.usual")].map((t) => t.textContent), note: c.querySelector(".note").innerText }]; })))`)) as
-  Record<"claude" | "codex" | "antigravity" | "grok", { lines: number; under: boolean; start: boolean; ends: number | null; ring: boolean; usual: string[]; note: string }>;
+    usual: [...c.querySelectorAll(".plot .usual:not(path, circle)")].map((t) => t.textContent), stroke: p && getComputedStyle(p).stroke, note: c.querySelector(".note").innerText }]; })))`)) as
+  Record<"claude" | "codex" | "antigravity" | "grok", { lines: number; under: boolean; start: boolean; ends: number | null; ring: boolean; usual: string[]; stroke: string | null; note: string }>;
 
 limitsTest("an average week is a dotted line from the same point, under the dashed one, that says itself where it ends", async (s) => {
   await shared.goto(s.url);
   const m = await limitsView((v) => v.claude.left.startsWith("144%")), d = await dotted();
   for (const id of ["claude", "codex", "antigravity", "grok"] as const) expect([id, d[id]]).toEqual([id, { lines: 1, under: true, start: true, ring: true, ends: expect.any(Number),
-    usual: [expect.any(String)], note: expect.stringMatching(/^Burn \d\.\d%\/h\s+\d\.\d on average$/) }]);
-  expect([d.claude.ends, d.claude.usual, d.codex.ends, d.codex.usual]).toEqual([0, ["On average Wed"], 0, ["On average Tue"]]);
+    usual: [expect.stringMatching(/^ · avg /)], stroke: "rgb(134, 134, 134)", note: expect.stringMatching(/^Burn \d\.\d%\/h\s+avg \d\.\d$/) }]); // one grey on every card
+  expect([d.claude.ends, d.claude.usual, d.codex.ends, d.codex.usual]).toEqual([0, [" · avg Wed"], 0, [" · avg Tue"]]);
   expect(d.antigravity.ends).toBeGreaterThan(5);
-  expect(d.antigravity.usual[0]).toMatch(/^(On a|A)verage \d+% unused$/); // little room there, yet it says what the number is
-  expect(d.grok.usual[0]).toMatch(/^On average \d+% unused$/);
-  expect(m.claude.words).toEqual(expect.arrayContaining(["Empty Tue 11:00", "On average Wed"]));
+  for (const id of ["antigravity", "grok"] as const) expect(d[id].usual[0]).toMatch(/^ · avg \d+% left$/);
+  expect(m.claude.words).toContain("Empty Tue 11:00 · avg Wed");
   expect(m.claude.amber).toEqual([]);
 }, { scene: "busy" });
 
@@ -6134,8 +6133,8 @@ limitsTest("the readout says both paces up to where the average ends, and stops 
     await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 48 + (box.width - 48) * share, y: box.y + 60 });
     return (await limitsView((v) => v.claude.val !== null && ok(v.claude.val))).claude.val;
   };
-  expect(await read(0.45, (v) => v.includes("average"))).toMatch(/^\d+%\n\d+% on average$/);
-  expect(await read(0.2, (v) => !v.includes("average"))).toMatch(/^\d+%$/); // what was read has one number
+  expect(await read(0.45, (v) => v.includes("avg"))).toMatch(/^\d+%\navg \d+%$/);
+  expect(await read(0.2, (v) => !v.includes("avg"))).toMatch(/^\d+%$/); // what was read has one number
   expect(await read(0.62, (v) => v.startsWith("0%"))).toBe("0%"); // past the end of the dots
   await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
   await shared.evaluate(`document.querySelector("#claude .plot").focus(); true`);
@@ -6143,47 +6142,45 @@ limitsTest("the readout says both paces up to where the average ends, and stops 
   await key("Home", 36);
   expect((await key("PageDown", 34)).at).toMatch(/^Tue \d+ \w+, 11:00$/);
   const end = await key("PageDown", 34);
-  expect([end.at, end.claude.val]).toEqual([expect.stringMatching(/^Wed \d+ \w+, 0\d:00$/), "0%\n0% on average"]);
+  expect([end.at, end.claude.val]).toEqual([expect.stringMatching(/^Wed \d+ \w+, 0\d:00$/), "0%\navg 0%"]);
   await key("Escape", 27);
   await shared.evaluate(`document.querySelector("#claude .accts").click(); true`);
-  expect((await limitsView((v) => v.claude.panel !== null)).claude.panel).toContain("Average: last 4 weeks");
+  expect((await limitsView((v) => v.claude.panel !== null)).claude.panel).toContain("Avg: last 4 weeks");
   await pageMinute();
-  expect(await shared.evaluate(`document.querySelector("#claude .plot").getAttribute("aria-valuetext")`)).toMatch(/empty about Tue 11:00, back .*, on average empty about Wed 0\d:00$/);
+  expect(await shared.evaluate(`document.querySelector("#claude .plot").getAttribute("aria-valuetext")`)).toMatch(/empty about Tue 11:00, back .*, avg empty about Wed 0\d:00$/);
 }, { scene: "busy" });
 
-limitsTest("both lines end close together: one sentence within six hours, else in the order of their times with a gap", async (s) => {
+limitsTest("both lines end close together: one ring and one sentence within six hours, else the same sentence with the average's own end", async (s) => {
   await shared.goto(s.url);
   const m = await limitsView((v) => v.claude.left.startsWith("90%")), d = await dotted();
-  expect([m.grok.words.filter((w) => /average/i.test(w)), d.grok.usual, d.grok.ends]).toEqual([["Empty Sun 05:00, on average too"], [], 0]);
-  expect(d.antigravity.usual).toEqual(["On average Sun 23:00"]); // the same day: the hour tells them apart
-  expect(d.codex.usual).toEqual(["On average Mon"]);
-  await shared.evaluate(`document.querySelectorAll("#antigravity .seg button")[1].click(); true`); // here the average ends first
-  const [first, second] = JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll("#antigravity .plot text")].filter((t) => /^(Empty|On average)/.test(t.textContent))
-    .map((t) => ({ words: t.textContent, ...t.getBoundingClientRect().toJSON() })).sort((a, b) => a.left - b.left))`));
-  expect([first.words, second.words]).toEqual([expect.stringMatching(/^On average \w{3}/), expect.stringMatching(/^Empty /)]);
-  expect(second.left - first.right).toBeGreaterThan(6);
+  // Within six hours of each other: one ring and one word, for the average's own hour would only be read twice.
+  expect([m.grok.words.at(-1), d.grok.ends, await shared.evaluate(`document.querySelectorAll("#grok .ring").length`)]).toEqual(["Empty Sun 05:00 · avg too", 0, 1]);
+  expect(d.antigravity.usual).toEqual([" · avg Sun 23:00"]); // the same day: the hour tells them apart
+  expect(d.codex.usual).toEqual([" · avg Mon"]);
+  await shared.evaluate(`document.querySelectorAll("#antigravity .seg button")[1].click(); true`); // here the average ends first, and is still said last
+  expect((await limitsRead()).antigravity.words.at(-1)).toMatch(/^Empty .* · avg \w{3}( \d\d:\d\d)?$/);
 }, { scene: "close" });
 
 for (const width of [1440, 390])
   limitsTest(`a quiet day after a busy week: the dashed line lasts, the average runs out and says so, ${width} px`, async (s) => {
     await shared.goto(s.url);
-    const m = await limitsView((v) => v.claude.left.startsWith("95%")), d = await dotted(), says = (day: string) => [expect.stringMatching(new RegExp(`^(On average|Average|Avg) empty ${day}$`))];
+    const m = await limitsView((v) => v.claude.left.startsWith("95%")), d = await dotted(), says = (day: string) => [` · avg empty ${day}`];
     for (const [id, day] of [["claude", "Tue"], ["codex", "Mon"], ["antigravity", "Mon"]] as const) {
       expect([id, d[id].lines, d[id].ring, d[id].ends, d[id].usual]).toEqual([id, 1, true, 0, says(day)]);
-      expect(m[id].words).toEqual(expect.arrayContaining([expect.stringMatching(/^Not empty by Tue \d+$/), expect.stringMatching(/^Resets /)]));
+      expect(m[id].words).toEqual(expect.arrayContaining([expect.stringMatching(/^Not empty by Tue \d+ · avg empty \w{3}$/), expect.stringMatching(/^Resets /)]));
       expect(m[id].amber).toEqual([]); // the average's end is not one
     }
     // Grok's month has 20 days to go, further than the ruler: dots to its end, where nothing ends, and no second sentence.
     expect([d.grok.lines, d.grok.start, d.grok.usual, m.grok.words]).toEqual([1, true, [], [expect.stringMatching(/^Not empty by Tue \d+$/)]]);
     expect(await shared.evaluate(`document.querySelectorAll("#grok .ring").length`)).toBe(0);
-    expect(await shared.evaluate(`document.querySelector("#grok .plot").getAttribute("aria-valuetext")`)).toMatch(/on average not empty by Tue \d+$/);
+    expect(await shared.evaluate(`document.querySelector("#grok .plot").getAttribute("aria-valuetext")`)).toMatch(/, avg not empty by Tue \d+$/);
   }, { scene: "weekend", width });
 
-limitsTest("a month's meter that runs out today but lasts on average: the second sentence says until when", async (s) => {
+limitsTest("a month's meter that runs out today but lasts on average: the same sentence says until when", async (s) => {
   s.state.reply = (body) => { const l = body.cards.find((c: any) => c.provider === "grok").limits[0], t = body.at + 40 * 36e5; l.empty_at = t; l.future = [l.future[0], [t, 0], [l.future.at(-1)[0], 0]]; return Response.json(body); };
   await shared.goto(s.url);
   const m = await limitsView((v) => v.grok.words.some((w) => w.startsWith("Empty")));
-  expect(m.grok.words).toEqual(["Empty Mon 09:00", expect.stringMatching(/^On average not empty by Tue \d+$/)]);
+  expect(m.grok.words).toEqual([expect.stringMatching(/^Empty Mon 09:00 · avg after Tue \d+$/)]);
 }, { scene: "weekend" });
 
 limitsTest("the readout has a ring on the dots for its second number, and none where both lines are at the same height", async (s) => {
@@ -6209,20 +6206,22 @@ limitsTest("the readout has a ring on the dots for its second number, and none w
   expect(await shared.evaluate(`document.querySelectorAll(".meet-usual").length`)).toBe(0);
 }, { scene: "busy" });
 
-limitsTest("amber is for the dashed line only: 'on average too' is grey, as every other word of the average", async (s) => {
+limitsTest("amber is for the dashed line only: 'avg too' is grey, as every other word of the average", async (s) => {
   await shared.goto(s.url);
   await limitsView((v) => v.claude.left.startsWith("90%"));
   const [whole, part, usual, amber] = JSON.parse(await shared.evaluate(`JSON.stringify((() => { const t = document.querySelector("#grok .plot text.act"), p = t.querySelector("tspan.usual"), fill = (e) => e && getComputedStyle(e).fill;
-    return [t.firstChild.textContent, p?.textContent, fill(p) === fill(document.querySelector("#codex text.usual")), fill(t) !== fill(p)]; })())`));
-  expect([whole, part, usual, amber]).toEqual(["Empty Sun 05:00", ", on average too", true, true]);
+    return [t.firstChild.textContent, p?.textContent, fill(p) === fill(document.querySelector("#codex tspan.usual")), fill(t) !== fill(p)]; })())`));
+  expect([whole, part, usual, amber]).toEqual(["Empty Sun 05:00", " · avg too", true, true]);
 }, { scene: "close" });
 
-for (const [scene, card, words] of [["busy", "antigravity", /^(Avg|Average) \d+%( unused)?$/], ["close", "antigravity", /^(Avg|Average) Sun 23:00$/]] as const)
-  limitsTest(`on a phone the ring of the average has its words, ${scene}`, async (s) => {
-    await shared.goto(s.url);
-    await limitsView((v) => v.codex.left !== "");
-    expect((await dotted())[card].usual).toEqual([expect.stringMatching(words)]);
-  }, { scene, width: 390 });
+limitsTest("on a phone the sentence is whole on every card: its end is inside the chart, and one ring stands where two would touch", async (s) => {
+  const said = async (scene: SceneName, left: string) => { s.swap(scene); await shared.goto(s.url); await limitsView((v) => v.claude.left.startsWith(left));
+    return JSON.parse(await shared.evaluate(`JSON.stringify(Object.fromEntries([...document.querySelectorAll(".pool")].map((c) => { const t = c.querySelector(".plot tspan.usual")?.parentNode, r = t?.getBoundingClientRect(), p = c.querySelector(".plot").getBoundingClientRect();
+      return [c.id, { words: t?.textContent ?? null, inside: !t || r.left >= p.left - 0.5 && r.right <= p.right + 0.5, rings: c.querySelectorAll(".ring").length }]; })))`)); };
+  expect(await said("weekend", "95%")).toMatchObject({ claude: { words: expect.stringMatching(/^Not empty by Tue \d+ · avg empty Tue$/), inside: true, rings: 1 }, codex: { words: expect.stringMatching(/ · avg empty Mon$/), inside: true } });
+  expect(await said("busy", "144%")).toMatchObject({ antigravity: { words: "Empty Mon 00:00 · avg 11% left", inside: true, rings: 2 }, claude: { words: "Empty Tue 11:00 · avg Wed", inside: true, rings: 2 } });
+  expect(await said("close", "90%")).toMatchObject({ codex: { words: "Empty Sun 20:00 · avg Mon", inside: true, rings: 1 }, grok: { words: "Empty Sun 05:00 · avg too", inside: true, rings: 1 } });
+}, { scene: "weekend", width: 390 });
 
 limitsTest("the first answer is drawn without the average, which joins it without a jump; the kept answer has it at once", async (s) => {
   await shared.goto(s.url);
@@ -6243,7 +6242,7 @@ limitsTest("no dots where nothing is forecast: both accounts empty, one week bac
   await limitsView((v) => v.claude.left.startsWith("0%"));
   const d = await dotted();
   expect([d.claude.lines, d.claude.usual, d.codex.lines, d.grok.lines]).toEqual([0, [], 0, 1]);
-  expect(d.claude.note).not.toContain("average");
+  expect(d.claude.note).not.toContain("avg");
   await step("earlier");
   await backView(readWith);
   expect(Object.values(await dotted()).map((c) => [c.lines, c.usual])).toEqual([[0, []], [0, []], [0, []], [0, []]]);
@@ -6360,7 +6359,7 @@ for (const [scene, font, back] of [["usual", ""], ["empty", ""], ["never", ""], 
           const today = c.querySelector(".today").getBoundingClientRect().left, svg = c.querySelector("svg.lab-mark ~ svg, .plot svg").getBoundingClientRect();
           for (const t of c.querySelectorAll(".plot text:not(.y)")) {
             const b = t.getBoundingClientRect();
-            if (b.left < today && b.right > today) out.push(c.id + " words on the Now line: " + t.textContent);
+            if (b.left < today && b.right > today && b.top < c.querySelector(".today").getBoundingClientRect().bottom) out.push(c.id + " words on the Now line: " + t.textContent);
             for (const p of c.querySelectorAll(".plot .line")) for (let q = 0, far = p.getTotalLength(); q <= far; q += 2) {
               const { x, y } = p.getPointAtLength(q);
               if (x + svg.left > b.left && x + svg.left < b.right && y + svg.top > b.top + 3 && y + svg.top < b.bottom - 3) { out.push(c.id + " words on the line: " + t.textContent); break; }
