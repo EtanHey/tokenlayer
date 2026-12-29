@@ -204,13 +204,13 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
   const recent = (at: string) => d.now() - Date.parse(at) < RELAUNCH_MS;
   const failed: Interval[] = [];
   let returns: ReturnType<typeof planReturns> | undefined;
-  const look = (r: Relaunch, only?: string, pending: Interval[] = []) => {
+  const look = (r: Relaunch, only?: string, pending: Interval[] = [], prior?: Interval) => {
     const current = d.cuts(Date.parse(r.previous), Date.parse(r.at), only);
     const open: OpenCuts = { ...memory.open };
     const reports: CutVerdict[] = [];
-    const reportOnly = (t: Cut & { earlierRestart?: boolean }, interval: Interval) => {
+    const reportOnly = (t: Cut & { earlierRestart?: boolean }, interval: Interval, earlier = t.earlierRestart) => {
       // Measure at the detecting boot, even if the first successful poll is much later.
-      if (!t.earlierRestart || Date.parse(interval.at) - t.cutAt <= UNSEEN_RESTART_MS) return false;
+      if (!earlier || Date.parse(interval.at) - t.cutAt <= UNSEEN_RESTART_MS) return false;
       const known = open[t.id];
       if (known?.run === t.run) {
         // Older versions used the cut time as a stand-in for an unseen boot.
@@ -241,8 +241,13 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     if (older.size) {
       const from = Math.min(...Array.from(older.values(), c => c.cutAt));
       const refresh = (since: number, id?: string) => {
-        for (const t of d.cuts(since, since, id))
-          if (older.get(t.id)?.run === t.run) candidates.set(t.id, t);
+        for (const t of d.cuts(since, since, id)) {
+          if (older.get(t.id)?.run !== t.run) continue;
+          // A cut-time placeholder inside the previous interval was first seen at its end.
+          // The wider scan starts at the cut itself, so it cannot mark it as an earlier restart.
+          if (prior && reportOnly(t, prior, t.cutAt > Date.parse(prior.previous))) continue;
+          candidates.set(t.id, t);
+        }
       };
       try { refresh(from, only); }
       catch (error) {
@@ -289,7 +294,7 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
           returns = planReturns(d.threads(d.now() - LOOK_BACK_MS), serving, memory.woken, exclude, d.now());
         } catch (error) { trouble(error, "T3 state unreadable"); }
         if (seen && relaunch && recent(relaunch.at)) {
-          const scan = look(relaunch, undefined, retry);
+          const scan = look(relaunch, undefined, retry, before?.relaunch ?? undefined);
           cuts = scan.verdicts;
           // A replay can find a turn even when neither refresh can read it again.
           const open: OpenCuts = Object.fromEntries(Object.entries(scan.open).filter(([, c]) =>
