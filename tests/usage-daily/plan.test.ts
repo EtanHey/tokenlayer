@@ -39,6 +39,25 @@ function vectors(rows: UsageDailyRow[]) {
 const labels = (rows: UsageDailyRow[]) =>
   rows.map(r => `${r.day} ${r.harness}/${r.client} ${r.project}/${r.model || "-"} ${r.input_tokens} ${r.source}`).sort();
 
+test("removing fork copies lowers ordinary Claude rows but holds SDK and stamped families", () => {
+  for (const client of ["claude-code", "claude-code-scripted", "agent-sdk", "t3-stamped"] as const) {
+    const stored = Array.from({ length: 7 }, (_, i) => claude(14, {
+      day: recentDay(i), client, messages: 14, source_paths: 3,
+    }));
+    const computed = stored.map(r => ({ ...r, ...vec(6), messages: 6 }));
+    const { plan, after } = run(stored, computed);
+    if (client === "agent-sdk" || client === "t3-stamped") {
+      expect(plan.held.map(h => [h.day, h.reason])).toEqual(stored.map(r => [r.day, "would-lower"]));
+      expect(plan.rows).toEqual([]);
+      expect(after).toEqual(stored);
+    } else {
+      expect(plan.held).toEqual([]);
+      expect(plan.rows).toEqual(computed);
+      expect(after).toEqual(computed);
+    }
+  }
+});
+
 describe("ordinary relabelling of legacy T3 rows the rollup wrote", () => {
   const usage = (project: string, n: number, harness = "codex", patch: Patch = {}) =>
     row(0, { project, harness, input_tokens: n, ...patch });
