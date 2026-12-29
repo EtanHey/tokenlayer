@@ -213,10 +213,10 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
     dirty = false;
   };
 
-  const deferFailure = (path: string, source: "file" | "store", lastErrorClass: string, detail: string) => {
+  const deferFailure = (path: string, source: "file" | "store", lastErrorClass: string, detail: string, statOnly = false) => {
     const count = (state.failures?.[path]?.failures ?? 0) + 1;
     const nextRetryAt = now() + Math.min(30_000 * 2 ** Math.min(count - 1, 6), 30 * 60_000);
-    (state.failures ??= {})[path] = { failures: count, nextRetryAt, source, lastErrorClass };
+    (state.failures ??= {})[path] = { failures: count, nextRetryAt, source, lastErrorClass, ...(statOnly && { statOnly }) };
     dirty = true;
     opts.log?.(`file failure; next retry at ${new Date(nextRetryAt).toISOString()}: ${detail}`);
   };
@@ -265,7 +265,8 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           const label = typeof code === "string" && /^E[A-Z0-9]+$/.test(code) ? code : "unknown";
           const error = new Error(`file stat failed: ${label}`);
           failures.push(error);
-          if (opts.fileFailureBackoff) deferFailure(path, "file", error.name, error.message);
+          // A failed stat cannot establish eligibility or revoke a prior admission.
+          if (opts.fileFailureBackoff) deferFailure(path, "file", error.name, error.message, !failure || failure.statOnly);
           continue;
         }
         // Restore only unacknowledged mutations if processing this file fails.
@@ -290,7 +291,11 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           const cursorMeta = cursor ? cursorIdentity(root.dir, physical, cursorPaths) : null;
           if (cursor && !cursorMeta) continue;
           const kiroHarness = kiro && (kiroRegistry(physical, st).has(session) || cp?.parser.harness === "t3") ? "t3" : "kiro";
-          if (!cp && !opts.files?.includes(physical) && !state.legacyReplay?.includes(path) && !(opts.fileFailureBackoff && state.failures?.[path]) && opts.sinceMs !== undefined && st.mtimeMs < opts.sinceMs) continue;
+          const admittedRetry = opts.fileFailureBackoff && failure && !failure.statOnly;
+          if (!cp && !opts.files?.includes(physical) && !state.legacyReplay?.includes(path) && !admittedRetry && opts.sinceMs !== undefined && st.mtimeMs < opts.sinceMs) {
+            if (failure?.statOnly) clearFailure();
+            continue;
+          }
           if (compressed && cp?.compressed?.complete && cp.compressed.size === st.size && cp.birthtimeMs !== undefined && matchesIdentity(cp, st) && cp.mtimeMs === st.mtimeMs && cp.ctimeMs === st.ctimeMs && !replay) { clearFailure(); continue; }
           const packedHash = compressed ? await (opts.zstd?.fingerprint ?? compressedHash)(physical) : undefined;
           const decoded = compressed ? await inspectZstd(physical, cp?.offset ?? 0, opts.zstd?.spawn, maxRecordBytes) : undefined;

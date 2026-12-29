@@ -226,6 +226,50 @@ test("acknowledged chunks survive a later per-file failure without duplicate row
   expect(f.state()).toMatchObject({ failures: {} });
 });
 
+function statError(code: string): never {
+  throw Object.assign(new Error("private detail"), { code });
+}
+
+test("stat failures alone cannot admit an old untracked file", async () => {
+  const f = fixture();
+  f.opts.sinceMs = statSync(f.path).mtimeMs + 1;
+  for (const delay of [30_000, 60_000]) {
+    await expect(shipOnce({ ...f.opts, stat: () => statError("EIO") })).rejects.toThrow("ship failed for some files");
+    expect(f.state().failures?.[f.path]?.nextRetryAt).toBe(f.now() + delay);
+    f.advance(delay);
+  }
+  expect(await shipOnce(f.opts)).toMatchObject({ files: 0, lines: 0, bytes: 0 });
+  expect(f.attempts()).toBe(0);
+  expect(f.state().files[f.path]).toBeUndefined();
+  expect(f.state().failures).toEqual({});
+});
+
+test("a stat failure keeps an admitted read retry eligible after the cutoff moves", async () => {
+  const f = fixture();
+  writeFileSync(f.path, "x".repeat(2048) + "\n");
+  await expect(shipOnce({ ...f.opts, maxRecordBytes: 1024 })).rejects.toThrow("ship failed for some files");
+  expect(f.state().failures?.[f.path]?.source).toBe("file");
+  f.advance(30_000);
+  await expect(shipOnce({ ...f.opts, stat: () => statError("EIO") })).rejects.toThrow("ship failed for some files");
+  f.advance(60_000);
+  writeFileSync(f.path, f.line("recovered"));
+  expect(await shipOnce({ ...f.opts, sinceMs: statSync(f.path).mtimeMs + 1 })).toMatchObject({ lines: 1 });
+  expect(f.state().failures).toEqual({});
+});
+
+test("a stat failure preserves admission after a store failure", async () => {
+  const f = fixture();
+  f.fail();
+  await expect(shipOnce(f.opts)).rejects.toThrow("ship failed for some files");
+  expect(f.state().failures?.[f.path]?.source).toBe("store");
+  f.recover();
+  f.advance(30_000);
+  await expect(shipOnce({ ...f.opts, stat: () => statError("EIO") })).rejects.toThrow("ship failed for some files");
+  f.advance(60_000);
+  expect(await shipOnce({ ...f.opts, sinceMs: statSync(f.path).mtimeMs + 1 })).toMatchObject({ lines: 1 });
+  expect(f.state().failures).toEqual({});
+});
+
 test("failure retry stays eligible after the daemon pickup cutoff moves", async () => {
   const f = fixture(); f.fail();
   await expect(shipOnce(f.opts)).rejects.toThrow();
@@ -255,7 +299,7 @@ test("initial stat EIO in the daemon backs off privately and retries only the fa
   expect(error).toBeInstanceOf(AggregateError);
   expect((error as AggregateError).message).toBe("ship failed for some files");
   expect((error as AggregateError).errors.map(e => e.message)).toEqual(["file stat failed: EIO"]);
-  expect(saved.failures?.[f.path]).toEqual({ failures: 1, nextRetryAt: deadline, source: "file", lastErrorClass: "Error" });
+  expect(saved.failures?.[f.path]).toEqual({ failures: 1, nextRetryAt: deadline, source: "file", lastErrorClass: "Error", statOnly: true });
   expect(f.logs).toEqual([`file failure; next retry at ${new Date(deadline).toISOString()}: file stat failed: EIO`]);
 
   f.advance(29_999);

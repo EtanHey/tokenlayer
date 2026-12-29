@@ -31,7 +31,14 @@ export type FileCheckpoint = {
 };
 
 /** Retry admission is independent of the last acknowledged checkpoint and generation. */
-export type FileFailure = { failures: number; nextRetryAt: number; lastErrorClass: string; source?: "store" | "file" };
+export type FileFailure = {
+  failures: number;
+  nextRetryAt: number;
+  lastErrorClass: string;
+  source?: "store" | "file";
+  /** No successful stat has established pickup eligibility yet. */
+  statOnly?: boolean;
+};
 
 export type ShipState = {
   version: 3;
