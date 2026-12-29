@@ -229,6 +229,20 @@ for (const stale of [true, false]) test(`another boot before upgrade keeps a leg
   }
 });
 
+for (const failed of ["scan", "refresh"]) test(`another boot before upgrade cannot revive a stale restart after an unreadable ${failed}`, async () => {
+  await legacyRestart(start - 1);
+  restart(380, WAIT_MS);
+  const first = await pass(deps({ cuts: (a, b, only) => {
+    if (failed === "scan" ? a !== b : a === b) throw Error("unreadable");
+    return cutThreads(state, a, b, only);
+  } }));
+  expect(first.status.problem).toBeTruthy();
+  await pass(deps());
+  await pass(deps());
+  expect(sent).toEqual([]);
+  expect(json("wake-memory.json").open.work).toBeUndefined();
+});
+
 test("an observed restart also found as an earlier restart keeps its recorded interval", async () => {
   await pass(deps());
   runs(202, start); alive = [202]; now = start + 30_000;
