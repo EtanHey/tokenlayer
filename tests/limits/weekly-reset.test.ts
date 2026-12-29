@@ -43,6 +43,44 @@ test("history alone must match the hub week before it can fill in", async () => 
 });
 
 const week = 7 * 86400000;
+const passed = now - 30000;
+for (const { name, end, header, seen, left, next } of [
+  { name: "keeps the refill after the intermediate deadline", end: passed - week, header: passed,
+    seen: passed - 3600000, left: 100, next: passed + week },
+  { name: "waits for the later clock at one minute of drift", end: passed, header: now + 30000,
+    seen: now - 60000, left: 0, next: now + 30000 },
+]) test("weekly reset pairing: " + name, async () => {
+  const meter = { ...saved, reset: end, observedAt: end - 90000 };
+  const account = { ...a, quota: { observed_at: new Date(seen).toISOString(),
+    signals: { "Anthropic-Ratelimit-Unified-7d-Reset": String(header / 1000) } } };
+  const s = setup(meter);
+  expect(drainRank(s, account, now)).toMatchObject({ rank: left ? 0 : 2, reset: next });
+  const limits = [];
+  for (const source of [s, state()]) {
+    const { own, card } = await read(source, end, account, meter);
+    limits.push({ own, card });
+  }
+  const files = [currentReadings(s.recovery!.a, account, now).shown];
+  const transfers = [{ files, recovery_meters: recoveryEnvelope(s, now, [account]) },
+    { files: [account], recovery_meters: recoveryEnvelope(s, now) }];
+  const usage = transfers.map(input => enrich(input, [], now));
+  expect([...limits.map(l => l.card.left), ...usage.map(u => u.accounts[0]!.left_pct)]).toEqual([left, left, left, left]);
+  for (const { own, card } of limits) {
+    expect([own.left, own.line[0]?.[1], card.future[0]?.[1]]).toEqual([left, left, left]);
+    expect([own.reset, card.resets[0]?.t]).toEqual([next, next]);
+    expect(own.past_resets).toEqual([]);
+  }
+  for (const [i, input] of transfers.entries()) {
+    expect(usage[i]!.accounts[0]).toMatchObject({ basis: left ? "inferred" : "measured", next_reset: new Date(next).toISOString(),
+      weekly_observed_at: new Date(meter.observedAt).toISOString() });
+    if (!left) {
+      expect(usage[i]!.history).toContainEqual({ label: labelHash("a"), window: "weekly", pct: 100,
+        observed_at: new Date(meter.observedAt).toISOString(), resets_at: new Date(end).toISOString() });
+      expect(enrich(input, [], header).accounts[0]).toMatchObject({ left_pct: 100, basis: "inferred" });
+    }
+  }
+});
+
 for (const [name, weeks, shift] of [
   ["ordinary new week", 1, 0], ["two resets passed", 2, 0],
   ["one minute of drift", 1, 60000], ["an hour off", 1, 3600000],
