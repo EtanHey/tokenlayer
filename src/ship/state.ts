@@ -1,6 +1,7 @@
 import { closeSync, constants, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { replaceFileSync } from "../lib/atomic-write";
+import { held, stamp } from "../lib/state-lock";
 import { writeErr } from "../lib/egress";
 import { sha256Hex } from "../lib/hash";
 import type { FileState } from "./parse";
@@ -72,7 +73,9 @@ const stat = (path: string) => statSync(path, { throwIfNoEntry: false });
 const reported = new Map<string, string>();
 
 /** History reads live snapshots without migrating them. Refuse a fold racing that read. */
-function readState(path: string, legacyError?: string) {
+export function readState(path: string, legacyError?: string, daemon?: boolean) {
+  const lock = daemon && held.get(path);
+  const id = lock && stamp(path);
   const before = stat(path);
   const text = before ? readFileSync(path, "utf8") : undefined;
   const parsed = text === undefined ? undefined : JSON.parse(text) as ShipState;
@@ -137,17 +140,28 @@ function readState(path: string, legacyError?: string) {
   } else {
     for (const [key, cp] of records) state.files[key] = cp;
   }
-  return { state, log, end, digest, unmatched, folded: base && base !== digest && !unmatched, torn: data.length !== end };
+  const save = !lock ? saveState : () => {
+    const data = JSON.stringify(state);
+    // U+FFFD could stand for invalid UTF-8. Never skip on a lossy comparison.
+    if (id && (lock.id ??= id) === id && text === data && !text.includes("\uFFFD")
+      && held.get(path) === lock && stamp(path) === id) return;
+    // Invalidate before publication, including across passes if it throws.
+    lock.id = "";
+    write(path, data);
+    lock.id = stamp(path);
+  };
+  return { state, save, log, end, digest, unmatched, folded: base && base !== digest && !unmatched, torn: data.length !== end };
 }
 
 export function loadState(path: string, legacyError?: string): ShipState {
   return readState(path, legacyError).state;
 }
 
-/** Atomic write: temp file, fsync, rename. */
-export function saveState(path: string, state: ShipState): void {
+/** Atomic write: temp file, fsync, rename. Only the locked comparison already serialized its input. */
+export const saveState: (path: string, state: ShipState) => void = write;
+function write(path: string, data: ShipState | string) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  replaceFileSync(path, JSON.stringify(state), 0o600);
+  replaceFileSync(path, typeof data === "string" ? data : JSON.stringify(data), 0o600);
 }
 
 /** The caller holds the progress lock through the final fold. A guarded importer keeps

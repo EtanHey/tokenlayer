@@ -28,7 +28,23 @@ export function lockState(who: string, path: string, whatToDo: string, sidecars:
     ?? refuse(`in use by another process (its pid is in ${basename(lock)}). Nothing was changed. ${whatToDo}`);
 }
 
+// A fresh owner per acquisition. Only file identity survives between passes, never progress bytes.
+const locks = new Map<string, { id?: string }>();
+export const held: ReadonlyMap<string, { id?: string }> = locks;
+
+/** A missing stamp always requires publication. Exclude atime, which our read may change. */
+export function stamp(path: string) {
+  try {
+    const s = lstatSync(path, { bigint: true });
+    if (s.mode === 0o100600n && s.nlink === 1n && s.uid === BigInt(process.getuid!()) && s.ino && s.ctimeNs)
+      return [s.dev, s.ino, s.gid, s.birthtimeNs, s.mtimeNs, s.ctimeNs, s.size].join();
+  } catch { /* Uncertain identity requires a write. */ }
+  return "";
+}
+
 export function lockShipState(who: string, path: string, whatToDo: string) {
   if (/\.generations(?:\.log)?$/.test(path)) throw Error("name the progress file, not a generation sidecar");
-  return lockState(who, path, whatToDo, [path + ".generations", path + ".generations.log"]);
+  const release = lockState(who, path, whatToDo, [path + ".generations", path + ".generations.log"]);
+  locks.set(path, {});
+  return () => { locks.delete(path); release(); };
 }
