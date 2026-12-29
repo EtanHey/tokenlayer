@@ -40,9 +40,14 @@ describe.skipIf(!clickhouseBinary())("live rows shipper_live_lag_s and ch_live_q
     if (events.length) await ch.client.exec(`INSERT INTO tokenlayer.session_events (machine, harness, path, session_id, generation, byte_offset, content_hash, ts, ingested_at) VALUES ${events.map(value).join(", ")}`);
   };
   /** The row's own command against the local server; HOME is empty so no real credentials are read. */
-  const measure = (id: string) => Number(lastLine(id));
+  const measure = (id: string) => {
+    const line = lastLine(id);
+    expect(line).toMatch(/^\d+(?:\.\d+)?$/);
+    return Number(line);
+  };
   const lastLine = (id: string) => {
     const run = Bun.spawnSync(["bash", "-c", row(id).command], {
+      timeout: 20_000,
       cwd: join(import.meta.dir, "../.."),
       env: childEnv({ HOME: home, CLICKHOUSE_URL: ch.client.config.url, CLICKHOUSE_USER: "default", CLICKHOUSE_PASSWORD: "", CLICKHOUSE_DB: "tokenlayer" }),
     });
@@ -91,8 +96,8 @@ describe.skipIf(!clickhouseBinary())("live rows shipper_live_lag_s and ch_live_q
 
   test("no live events in the window reads 0 (nothing is waiting), not MISSING", async () => {
     await reset(range(5, (i) => ({ machine: "m4", path: "antigravity-import", offset: i, tsAgo: "1970", ingestAgo: 5 })));
-    expect(measure("shipper_live_lag_s")).toBe(0);
-  });
+    expect(lastLine("shipper_live_lag_s")).toBe("0");
+  }, 30_000);
 
   test("the live query prunes old partitions under FINAL and returns what plain FINAL returns", async () => {
     // Two versions of each recent key (an insert retry) plus a 1970 partition.
