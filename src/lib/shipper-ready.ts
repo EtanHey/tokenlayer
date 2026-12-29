@@ -5,8 +5,8 @@
  * stuck. So the swap waits until each Mac's running shipper loaded a client that sets it.
  *
  * Each Mac answers with what launchd runs (working directory, pid), how long that process has run, and whether the
- * checkout's clickhouse.ts sets the limit and when that file last changed. A process that started before the file
- * changed may still run the old code.
+ * checkout's clickhouse.ts sets the limit. The process must postdate both the client file and any release pin:
+ * switching current can select an older file without restarting the shipper.
  */
 
 /** The line the shipper's client must carry. */
@@ -21,6 +21,9 @@ export const SHIPPER_PROBE = [
   `printf 'dir %s\\npid %s\\n' "$dir" "$pid"`,
   `[ -n "$pid" ] && printf 'etime %s\\n' "$(ps -o etime= -p "$pid" | tr -d ' ')"`,
   `[ -n "$dir" ] && printf 'mtime %s\\nhas %s\\n' "$(stat -f %m "$dir/src/lib/clickhouse.ts" 2>/dev/null)" "$(grep -cF '${SHIP_SETTING_LINE}' "$dir/src/lib/clickhouse.ts" 2>/dev/null)"`,
+  // BSD stat without -L reads the link itself. Ignore ordinary checkout directory changes.
+  'link="${dir%/}"',
+  `[ -L "$link" ] && printf 'pin %s\\n' "$(stat -f %m "$link" 2>/dev/null)"`,
   `printf 'now %s\\n' "$(date +%s)"`,
 ].join("; ");
 
@@ -39,18 +42,21 @@ export function shipperProblem(machine: string, probe: ShipperProbe): string | u
   if (probe.exitCode !== 0) {
     return `${machine}: could not read its shipper (exit ${probe.exitCode}${probe.stderr.trim() ? `: ${probe.stderr.trim().split("\n")[0]}` : ""}); wake it and retry`;
   }
-  const field = (name: string) => new RegExp(`^${name} (.*)$`, "m").exec(probe.stdout)?.[1]?.trim() ?? "";
+  const field = (name: string, missing = "") => new RegExp(`^${name} (.*)$`, "m").exec(probe.stdout)?.[1]?.trim() ?? missing;
   const dir = field("dir");
   if (!dir) return `${machine}: com.tokenlayer.ship is not loaded in launchd, so what it will run is unknown`;
   if (field("has") !== "1") return `${machine}: ${dir}/src/lib/clickhouse.ts does not set max_partitions_per_insert_block = 0; update that checkout to #199's code`;
   const pid = field("pid");
   if (!pid) return undefined; // not running now; it loads the updated checkout when it starts
-  const now = Number(field("now")), mtime = Number(field("mtime")), ran = etimeSeconds(field("etime"));
-  if (!Number.isFinite(now) || !Number.isFinite(mtime) || !Number.isFinite(ran) || !field("mtime") || !field("now")) {
+  const seconds = (name: string, missing?: string) => Number(field(name, missing) || NaN);
+  const now = seconds("now"), mtime = seconds("mtime"), ran = etimeSeconds(field("etime"));
+  const pin = seconds("pin", "0"); // absent for a checkout, empty if stat failed on a link
+  if (![now, mtime, ran, pin].every(Number.isFinite)) {
     return `${machine}: could not tell when its shipper (pid ${pid}) started or when its client changed`;
   }
-  if (now - ran <= mtime) {
-    return `${machine}: its shipper (pid ${pid}) started before ${dir}/src/lib/clickhouse.ts last changed, so it may run the old client; ` +
+  if (now - ran <= Math.max(mtime, pin)) {
+    const change = pin > mtime ? `${dir} was repointed` : `${dir}/src/lib/clickhouse.ts last changed`;
+    return `${machine}: its shipper (pid ${pid}) started before ${change}, so it may run the old client; ` +
       `restart it (launchctl kickstart -k gui/$(id -u)/com.tokenlayer.ship)`;
   }
   return undefined;
