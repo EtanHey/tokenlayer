@@ -18,22 +18,22 @@ const stat = (fd: number) => fs.fstatSync(fd, { bigint: true });
 function rotate(path: string, limit: number) {
   const out = stat(1);
   if (!out.isFile() || out.size < limit || out.nlink !== 1n) return;
-  const same = (file: typeof out) => file.dev === out.dev && file.ino === out.ino;
+  const same = (s: typeof out) => s.dev === out.dev && s.ino === out.ino;
   const named = fs.lstatSync(path, { bigint: true, throwIfNoEntry: false });
   if (!named || !same(named) || !appends(1) || (same(stat(2)) && !appends(2))) return;
 
-  const temp = path + "." + crypto.randomUUID();
-  fs.copyFileSync(path, temp, fs.constants.COPYFILE_EXCL);
+  const tmp = path + "." + crypto.randomUUID();
   try {
-    const fd = fs.openSync(temp, "r");
+    fs.copyFileSync(path, tmp, fs.constants.COPYFILE_EXCL);
+    const fd = fs.openSync(tmp, "r");
     try {
       fs.fsyncSync(fd);
       if (stat(fd).size !== out.size) throw Error();
     } finally { fs.closeSync(fd); }
-    fs.renameSync(temp, path + ".1");
-  } catch {
-    fs.unlinkSync(temp);
-    throw Error();
+    fs.renameSync(tmp, path + ".1");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") fs.rmSync(tmp, { force: true });
+    throw e;
   }
   // No daemon JS runs during this synchronous copy. A separate writer could still
   // append between the final size check and truncate. Keep the same open inode.
@@ -46,12 +46,11 @@ export function limitDaemonLog(name: "ship" | "drain" | "fable", limit = 20 * 10
   function check() {
     try { rotate(`${homedir()}/Library/Logs/tokenlayer/${name}.log`, limit); }
     catch {
-      const now = Date.now();
-      if (now < next) return;
-      next = now + 60 * 60_000;
+      if (Date.now() < next) return;
+      next = Date.now() + 3_600_000;
       writeErr("Log rotation failed, file intact");
     }
   }
   check();
-  setInterval(check, 10 * 60_000).unref();
+  setInterval(check, 600_000).unref();
 }

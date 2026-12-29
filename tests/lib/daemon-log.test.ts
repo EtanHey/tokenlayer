@@ -58,10 +58,33 @@ test("both append descriptors write from zero after replacing the previous archi
   } finally { closeSync(out); closeSync(err); }
 });
 
+test("a partial copy is removed without changing either log", () => {
+  const log = fixture();
+  writeFileSync(log + ".1", "older\n");
+  const fd = openSync(log, "a");
+  try {
+    const result = run(["-e", `
+      import fs from "node:fs";
+      import { limitDaemonLog } from "./src/lib/daemon-log";
+      crypto.randomUUID = () => "partial";
+      fs.copyFileSync = (_, temp) => {
+        fs.writeFileSync(temp, "ol", { flag: "wx" });
+        throw Object.assign(Error(), { code: "ENOSPC" });
+      };
+      limitDaemonLog("ship", 4);
+    `], fd, "pipe");
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("Log rotation failed, file intact\n");
+    expect(read(log)).toBe("old\n");
+    expect(read(log + ".1")).toBe("older\n");
+    expect(existsSync(log + ".partial")).toBe(false);
+  } finally { closeSync(fd); }
+});
+
 test("a failed exclusive copy leaves both logs whole and warns once across retries", () => {
   const log = fixture();
   writeFileSync(log + ".1", "older\n");
-  mkdirSync(log + ".busy");
+  writeFileSync(log + ".busy", "another copy");
   const fd = openSync(log, "a");
   try {
     const result = run(["-e", `
@@ -74,6 +97,7 @@ test("a failed exclusive copy leaves both logs whole and warns once across retri
       ${child}
     `], fd, "pipe");
     expect(result.status).toBe(0);
+    expect(read(log + ".busy")).toBe("another copy");
     expect(result.stderr).toBe("Log rotation failed, file intact\n");
     expect(read(log)).toBe("old\nnew\n");
     expect(read(log + ".1")).toBe("older\n");
