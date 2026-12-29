@@ -78,7 +78,10 @@ export function enrich(input: unknown, previous: Sample[], now = Date.now()) {
       observed:weekly.at, measured:weekly.basis === 'measured',
       enabled:!account.disabled && !authBlocked(c, now), rows:samples('weekly', weekly, wAt, wReset)});
     const fRows = samples('fable', fable, fAt, fReset);
-    const fRate = fable.basis === 'measured' ? measuredPace(fRows, {at:fable.at,pct:fable.pct!,reset:fable.reset}, now, 1) : null;
+    // A refusal leaves no room. Only the matching meter can tell us how much was used.
+    const fMeter = c.measured?.fable;
+    const pacePct = fable.status === 'rejected' && fMeter?.observedAt === fable.at ? round(fMeter.utilization * 100) : fable.pct!;
+    const fRate = fable.basis === 'measured' ? measuredPace(fRows, {at:fable.at,pct:pacePct,reset:fable.reset}, now, 1) : null;
     const capAt = fRate && fRate > 0 ? fable.at+(100-fable.pct!)/fRate*HOUR : null;
     const fEnd = capAt !== null && fable.reset !== null && fable.reset > now && capAt >= fable.reset
       ? null : timestamp(capAt);
