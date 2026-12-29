@@ -63,7 +63,8 @@ interface Window {
 function window(s: Map<string, string>, name: string, now: number): Window {
   const p = name ? `${PREFIX}${name}-` : PREFIX;
   const resetSec = num(s.get(`${p}reset`));
-  const resetMs = resetSec === null ? null : resetSec * 1000;
+  // Date ends 100 million days after the epoch. A later reset in seconds is unknown.
+  const resetMs = resetSec === null || resetSec > 8.64e12 ? null : resetSec * 1000;
   const util = num(s.get(`${p}utilization`));
   if (resetMs !== null && resetMs <= now) return { resetMs: null, util: null, exhausted: false };
   const exhausted = s.get(`${p}status`)?.toLowerCase() === "rejected" || (util !== null && util >= 1);
