@@ -115,6 +115,23 @@ function line(o: Partial<Line> & { path: string; day: string; at?: number; n?: n
   };
 }
 
+test("a new fork skips its marked prefix even when no original survives in the window", async () => {
+  const t = await setUp();
+  try {
+    const day = recentDay(1);
+    await t.ch.insert("session_events", [line({ path: "/other.jsonl", day })]);
+    await t.run();
+    await t.ch.insert("session_events", [
+      line({ path: "/fork.jsonl", day, raw: JSON.stringify({ entrypoint: "cli", forkedFrom: "gone" }) }),
+      line({ path: "/fork.jsonl", day, cwd: "", model: "", session_id: "" }),
+    ]);
+    const changed = await t.run({ full: true });
+    expect(changed.read).toEqual({ mode: "changed", pathsRead: 1, check: "same", fault: false });
+    expect(changed.rows).toMatchObject([{ messages: 2, sessions: 2, source_paths: 2, output_tokens: 10 }]);
+    await t.same();
+  } finally { await t.stop(); }
+}, 40_000);
+
 test("a run reads only the files that changed, and first fill, late lines, relabelling and lost rows match the full computation", async () => {
   const t = await setUp();
   try {
