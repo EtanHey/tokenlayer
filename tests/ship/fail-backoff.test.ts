@@ -247,6 +247,46 @@ test("failure log redacts source paths and leaves legacy state unchanged on load
   expect(f.logs[0]).toContain(new Date(f.now() + 30_000).toISOString());
 });
 
+test("initial stat EIO fails backfill after saving the healthy sibling", async () => {
+  // Two roots put the failed file first regardless of directory order.
+  const f = fixture(), sibling = fixture();
+  const opts = { ...f.opts, fileFailureBackoff: false, roots: [...f.opts.roots, ...sibling.opts.roots] };
+  const error = await shipOnce({ ...opts, stat(path) {
+    if (path === f.path) throw Object.assign(new Error("private detail " + path), { code: "EIO" });
+    return statSync(path);
+  } }).catch((err: unknown) => err);
+
+  const saved = f.state();
+  expect(f.rows.map(row => row.path)).toEqual([sibling.path]);
+  expect(saved.files[sibling.path].offset).toBe(statSync(sibling.path).size);
+  expect(saved.files[f.path]).toBeUndefined();
+  expect(saved.failures).toBeUndefined();
+  expect(f.logs).toEqual([]);
+  expect(error).toBeInstanceOf(AggregateError);
+  expect((error as AggregateError).message).toBe("ship failed for some files");
+  expect((error as AggregateError).errors.map(e => e.message)).toEqual(["file stat failed: EIO"]);
+
+  expect(await shipOnce(opts)).toMatchObject({ files: 1, lines: 1, resets: 0 });
+  expect(f.rows.map(row => row.path)).toEqual([sibling.path, f.path]);
+  expect(f.state().files[f.path].offset).toBe(statSync(f.path).size);
+});
+
+for (const [code, daemon] of [["ENOENT", false], ["ENOTDIR", false], ["EIO", true]] as const) {
+  test(`initial stat ${code} skips the file in ${daemon ? "daemon" : "backfill"} mode`, async () => {
+    const f = fixture();
+    let attempted = false;
+    const pass = await shipOnce({ ...f.opts, fileFailureBackoff: daemon, stat() {
+      attempted = true;
+      throw Object.assign(new Error("private detail"), { code });
+    } });
+    expect(attempted).toBe(true);
+    expect(pass).toMatchObject({ files: 0, lines: 0 });
+    expect(f.attempts()).toBe(0);
+    expect(f.state().failures).toBeUndefined();
+    expect(f.logs).toEqual([]);
+  });
+}
+
 test("one-shot defaults retry immediately and ignore persisted daemon deadlines", async () => {
   const f = fixture();
   const oneShot = { ...f.opts, fileFailureBackoff: undefined };

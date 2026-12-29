@@ -261,7 +261,14 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           let st: Stats;
           try {
             st = (opts.stat ?? statSync)(physical);
-          } catch {
+          } catch (err) {
+            // The daemon rescans. A backfill may only skip paths that vanished after discovery.
+            if (opts.fileFailureBackoff) continue;
+            const code = (err as NodeJS.ErrnoException)?.code;
+            if (code === "ENOENT" || code === "ENOTDIR") continue;
+            // The original stat message can contain the private path.
+            const label = typeof code === "string" && /^E[A-Z0-9]+$/.test(code) ? code : "unknown";
+            failures.push(new Error(`file stat failed: ${label}`));
             continue;
           }
           // The reboot test seam can supply a synthetic checkpoint identity.
