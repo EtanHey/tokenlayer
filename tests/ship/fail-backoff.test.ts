@@ -234,6 +234,44 @@ test("failure retry stays eligible after the daemon pickup cutoff moves", async 
   expect(f.state()).toMatchObject({ failures: {} });
 });
 
+test("initial stat EIO in the daemon backs off privately and retries only the failed file", async () => {
+  const f = fixture(), sibling = fixture();
+  f.opts.roots.push(...sibling.opts.roots);
+  f.opts.cache = {};
+  let probes = 0;
+  f.opts.stat = path => {
+    if (path === f.path && ++probes === 1) {
+      throw Object.assign(new Error("private detail " + path), { code: "EIO" });
+    }
+    return statSync(path);
+  };
+
+  const error = await shipOnce(f.opts).catch((err: unknown) => err);
+  const saved = f.state(), deadline = f.now() + 30_000;
+  expect(probes).toBe(1);
+  expect(f.rows.map(row => row.path)).toEqual([sibling.path]);
+  expect(saved.files[sibling.path].offset).toBe(statSync(sibling.path).size);
+  expect(saved.files[f.path]).toBeUndefined();
+  expect(error).toBeInstanceOf(AggregateError);
+  expect((error as AggregateError).message).toBe("ship failed for some files");
+  expect((error as AggregateError).errors.map(e => e.message)).toEqual(["file stat failed: EIO"]);
+  expect(saved.failures?.[f.path]).toEqual({ failures: 1, nextRetryAt: deadline, source: "file", lastErrorClass: "Error" });
+  expect(f.logs).toEqual([`file failure; next retry at ${new Date(deadline).toISOString()}: file stat failed: EIO`]);
+
+  f.advance(29_999);
+  expect(await shipOnce(f.opts)).toMatchObject({ files: 0, lines: 0, deferred: 1 });
+  expect(probes).toBe(1);
+  expect(f.attempts()).toBe(1);
+  expect(f.state().failures).toEqual(saved.failures);
+
+  f.advance(1);
+  expect(await shipOnce(f.opts)).toMatchObject({ files: 1, lines: 1, resets: 0 });
+  expect(f.state().failures).toEqual({});
+  expect(f.state().files[f.path].offset).toBe(statSync(f.path).size);
+  expect(f.rows.map(row => row.path)).toEqual([sibling.path, f.path]);
+  expect(f.logs).toHaveLength(1);
+});
+
 test("failure log redacts source paths and leaves legacy state unchanged on load", async () => {
   const f = fixture();
   writeFileSync(f.opts.statePath, JSON.stringify({ version: 3, files: {} }));
@@ -271,7 +309,7 @@ test("initial stat EIO fails backfill after saving the healthy sibling", async (
   expect(f.state().files[f.path].offset).toBe(statSync(f.path).size);
 });
 
-for (const [code, daemon] of [["ENOENT", false], ["ENOTDIR", false], ["EIO", true]] as const) {
+for (const daemon of [false, true]) for (const code of ["ENOENT", "ENOTDIR"]) {
   test(`initial stat ${code} skips the file in ${daemon ? "daemon" : "backfill"} mode`, async () => {
     const f = fixture();
     let attempted = false;
