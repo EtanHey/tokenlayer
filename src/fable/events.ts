@@ -75,11 +75,15 @@ export function finishEventTail(fd: number, path: string): "ready" | "missing-ne
     const { size } = fstatSync(fd);
     if (!size) return "ready";
     const last = Buffer.alloc(1);
-    if (readSync(fd, last, 0, 1, size - 1) !== 1) throw Error();
-    if (last[0] === 10) return "ready";
+    try {
+      if (readSync(fd, last, 0, 1, size - 1) === 1 && last[0] === 10) return "ready";
+    } catch {
+      // A failed probe tells us nothing about the separator. Check the full read below.
+    }
 
     const data = readFileSync(path);
     if (data.length !== size) throw Error();
+    if (data[size - 1] === 10) return "ready";
     const boundary = data.lastIndexOf(10) + 1;
     const tail = data.subarray(boundary);
     if (isUtf8(tail) && parseEvent(tail.toString("utf8"))) return "missing-newline";
