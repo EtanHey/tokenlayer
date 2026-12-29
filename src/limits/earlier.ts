@@ -4,12 +4,12 @@ import { history, type Sample, type Series } from "./history";
 import { DAY, H, type Point } from "./project";
 
 type Store = Pick<ClickHouse, "queryJSON">;
-export type Level = { at: unknown; pct: unknown };
-export const sessionsSQL = (from: number, cutoff: number) => `SELECT toUnixTimestamp64Milli(max(ts)) AS at,
+export type Level = { machine: string; at: unknown; pct: unknown };
+export const sessionsSQL = (from: number, cutoff: number) => `SELECT machine, toUnixTimestamp64Milli(max(ts)) AS at,
  argMax(codex_primary_pct, ts) AS pct FROM tokenlayer.session_events
  WHERE ts >= fromUnixTimestamp64Milli(${from}) AND ts < fromUnixTimestamp64Milli(${cutoff})
  AND codex_primary_minutes = 10080 AND codex_primary_pct BETWEEN 0 AND 100
- GROUP BY toStartOfMinute(ts) ORDER BY at SETTINGS max_execution_time=10`;
+ GROUP BY machine, toStartOfMinute(ts) ORDER BY at SETTINGS max_execution_time=10`;
 
 // Days here are UTC days: closed at the same moment for everybody, and all of one length, also when the clocks change.
 /** One earlier answer: a week for the page's step, and the up to two days its first question may reach into the shown past. */
