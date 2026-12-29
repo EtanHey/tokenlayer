@@ -15,6 +15,7 @@ installErrorHandlers();
 // The daemon only picks up files without a checkpoint if they changed in the last day; run --backfill once for history,
 // with a TOKENLAYER_SHIP_STATE of its own: one process per state file (src/lib/state-lock.ts).
 import { generationJournal, loadState } from "./state";
+import { limitDaemonLog } from "../lib/daemon-log";
 import { existsSync } from "node:fs";
 import { verifySessionSchema } from "../lib/session-schema";
 import { ClickHouse, fixed } from "../lib/clickhouse";
@@ -39,6 +40,8 @@ if (args.includes("--fold-generations")) {
   process.exit(0);
 }
 
+const backfill = args.includes("--backfill");
+if (!backfill) limitDaemonLog("ship");
 const env = loadEnvFiles(
   (process.env.TOKENLAYER_ENV_FILES ?? "~/.config/tokenlayer/ship.env:~/.config/tokenlayer/clickhouse.env").split(":"),
 );
@@ -48,7 +51,6 @@ if (!machine) {
   process.exit(2);
 }
 
-const backfill = args.includes("--backfill");
 const since = flag("--since");
 const sinceMs = since ? Date.parse(since) : backfill ? undefined : Date.now() - 24 * 3600 * 1000;
 if (since && Number.isNaN(sinceMs)) {

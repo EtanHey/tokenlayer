@@ -119,6 +119,7 @@ ship and drain jobs and written its config. So both Macs are pinned before anyth
    before loading credentials or querying the hub. `--since` selects files by mtime, not individual event dates. The UTC cutoff is today minus N days; an eligible
    file may contribute older events. The 2 MiB/s cap applies to shipped bytes, with extra disk reads for verification.
    Logs are `~/Library/Logs/tokenlayer/backfill{,.err}.log` (replaced each invocation); daemon logs are adjacent.
+   At startup and every ten minutes, ship, drain and Fable save a log of 20 MiB or more as `.log.1` and empty the live file when launchd opened it for append.
 
 ## Names in Login Items
 
