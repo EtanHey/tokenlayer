@@ -5,6 +5,7 @@ import { labelHash } from "../../src/lib/hash";
 import { limitsAnswer } from "../../src/limits/answer";
 import { sessionsSQL } from "../../src/limits/earlier";
 import { DAY, H } from "../../src/limits/project";
+import type { limit } from "../../src/limits/history";
 
 test("failed warmup retries on the first request, with Grok allowances and the All models block", async () => {
   let calls = 0;
@@ -560,4 +561,50 @@ test("a handle and allowances go only with the reading of their own account, als
   expect(await d.read()).toEqual([[10, null, null], [10, null, null]]);
   // Never seen together with its reading: nothing is guessed.
   expect(await dashboard(a, b).read()).toEqual([[70, null, null], [70, null, null]]);
+});
+
+async function vendorForecast(vendor: "codex" | "cursor", window: string | null, reset: number | null,
+  readings: { at: number; pct: number }[]) {
+  const empty = async () => [];
+  const handler = createHandler({ averageWeek: false,
+    logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state",
+    hub: { observations: empty, catalog: empty, registry: empty, patch: async () => { throw Error("unexpected write"); } },
+    ch: { async queryJSON<T>(sql: string): Promise<T[]> {
+      return sql.includes("vendor_usage") ? readings.map(r => ({ ...r, vendor, window, reset })) as T[] : [];
+    } }
+  });
+  const response = await handler(viewer(false));
+  const { cards } = await response.json() as { cards: { provider: string; limits: ReturnType<typeof limit>[] }[] };
+  return cards.find(c => c.provider === (vendor === "cursor" ? "grok" : "codex"))!.limits[0]!;
+}
+
+test("vendor forecast keeps a 30d Cursor allowance empty after hour 124", async () => {
+  const now = Date.now(), reset = now + DAY;
+  const line = await vendorForecast("cursor", "30d", reset, [{ at: now - 10*H, pct: 30 }, { at: now, pct: 40 }]);
+  expect(line.left).toBe(60);
+  expect(line.burn?.per_h).toBe(1);
+  expect(line.empty_at).toBe(now + 124*H);
+  expect(line.resets.map(r => (r.t - now) / H)).toEqual([24]);
+  expect(line.future.at(-1)![0]).toBeGreaterThanOrEqual(now + 240*H);
+  expect(line.future.filter(([t, left]) => t >= now + 124*H && left > 0)).toEqual([]);
+});
+
+for (const [window, hours] of [["5h", 5], ["90m", 1.5], ["8d", 192], ["43199m", 43199 / 60],
+  ["7d", 168], ["weekly", 168], ["session", 168], ["0m", 168], [null, 168]] as const) {
+  test("vendor forecast spaces Codex resets for " + window, async () => {
+    const now = Date.now();
+    const line = await vendorForecast("codex", window, now + H, [{ at: now, pct: 40 }]);
+    expect(line.resets).toHaveLength(1 + Math.floor(239 / hours));
+    expect(line.resets.slice(0, 3).map(r => (r.t - now) / H)).toEqual([1, 1 + hours, 1 + 2*hours].filter(t => t <= 240));
+  });
+}
+
+test("vendor forecast advances a passed deadline by whole periods and leaves a missing deadline unknown", async () => {
+  const now = Date.now(), readings = [{ at: now - 12*H, pct: 40 }];
+  const missing = await vendorForecast("cursor", "5h", null, readings);
+  expect(missing.each[0]!.reset).toBeNull();
+  expect(missing.resets).toEqual([]);
+  const line = await vendorForecast("cursor", "5h", now - 11*H, readings);
+  expect(line.each[0]!.reset).toBe(now + 4*H);
+  expect(line.resets[0]!.t).toBe(now + 4*H);
 });

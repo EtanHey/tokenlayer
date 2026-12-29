@@ -1,9 +1,9 @@
 import { RESET_TOLERANCE_MS } from "../forecast/rough";
-import { H, WEEK, dotted, nextWeek, project, type Point, type Short, type Span, type Usual } from "./project";
+import { H, WEEK, dotted, nextReset, project, type Point, type Short, type Span, type Usual } from "./project";
 
 export type Sample = { at: number; left: number; reset: number | null };
 export const validReading = (r: Sample) => r.left >= 0 && r.left <= 100 && (r.reset === null || r.reset >= r.at);
-export type Series = { account: string; rows: Sample[]; cool?: number; saved?: number[];
+export type Series = { account: string; rows: Sample[]; windowMs?: number; cool?: number; saved?: number[];
   /** When this account was first read at all, where that is known. Before it, it is no part of the pool. */
   first?: number;
   /** False: nobody knows what was used after a passed deadline, so the line ends there instead of standing at 100. */
@@ -63,7 +63,7 @@ export function codex(vendor: Sample[], sessions: Sample[]) {
   return result;
 }
 
-export function timeline({ rows, saved = [], selected, refills }: Pick<Series, "rows" | "saved" | "selected" | "refills">, now: number) {
+export function timeline({ rows, saved = [], selected, refills, windowMs }: Pick<Series, "rows" | "saved" | "selected" | "refills" | "windowMs">, now: number) {
   const events: (Sample & { step?: boolean; saved?: boolean; gap?: Segment["kind"] })[] = [];
   let previous: Sample | undefined;
   const unused = new Set(saved);
@@ -97,7 +97,7 @@ export function timeline({ rows, saved = [], selected, refills }: Pick<Series, "
     return events;
   }
   if (previous?.reset && previous.reset <= now) {
-    const reset = nextWeek(previous.reset, now);
+    const reset = nextReset(previous.reset, now, windowMs);
     events.push({ at: previous.reset, reset, left: 100, step: true,
       gap: previous.left === 0 ? "same" : "unknown" });
     if (previous.left === 0 && previous.reset < now)
@@ -221,7 +221,7 @@ export function alone(s: Series, now: number) {
   const latest = s.selected === undefined ? timeline(s, now).at(-1) : s.selected;
   const passed = latest?.reset != null && latest.reset < now;
   const { past, past_resets } = history([s], now);
-  return { left: latest ? passed ? 100 : latest.left : null, reset: latest ? passed ? nextWeek(latest.reset!, now) : latest.reset : null,
+  return { left: latest ? passed ? 100 : latest.left : null, reset: latest ? passed ? nextReset(latest.reset!, now, s.windowMs) : latest.reset : null,
     read_at: latest ? s.selected?.at ?? Math.max(...s.rows.filter(r => r.at <= now).map(r => r.at)) : null, past, past_resets };
 }
 
@@ -235,7 +235,7 @@ export function forecast(id: string, label: string, series: Series[], now: numbe
     const all = s.all && (s.all.selected === undefined ? timeline(s.all, now).at(-1) : s.all.selected);
     const blockedUntil = all?.left === 0 ? all.reset ?? Infinity : undefined;
     const read_at = s.selected?.at ?? s.rows.reduce((t,r) => r.at <= now && validReading(r) ? Math.max(t,r.at) : t, 0);
-    return latest ? [{ account: s.account, cool: s.cool, left: latest.left, reset: latest.reset,
+    return latest ? [{ account: s.account, cool: s.cool, left: latest.left, reset: latest.reset, windowMs: s.windowMs,
       blockedUntil, read_at, closed: s.closed, closedUsual: s.closedUsual }] : [];
   });
   const complete = accounts.length === series.length && accounts.length > 0;
