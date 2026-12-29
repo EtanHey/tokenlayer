@@ -156,11 +156,11 @@
     if (end - t > H) out.push([t, end]);
     return out;
   }
-  /** Until when nobody can serve, while nobody can now. Null when somebody can, or when that is not known as of now. */
+  /** Until when nobody can serve, while nobody can now, however near that is. Null when somebody can, or when that is not known as of now. */
   function shutUntil(a, now) {
     if (!a.accounts || !a.order || old(a.order.at, now) || old(a.plan_at, now) || a.accounts.some((c) => !c.gone && c.serves !== "none")) return null;
-    const end = now + AHEAD, span = nobody(a, end).find(([from, until]) => from <= now && until > now);
-    return span && span[1] < end ? span[1] : null;
+    const next = Math.min(...a.accounts.flatMap((c) => c.plan).filter(([, until]) => until > now).map(([from]) => from));
+    return next > now && next < now + AHEAD ? next : null;
   }
   /** What the chart says ahead of now, the most wanted first: at which end of the chart, when, and what. `ring`: the level there. */
   function moments(a, c, now) {

@@ -180,6 +180,18 @@ test("the moments ahead agree between the cards; nobody can serve only while bot
   expect(plain(R.nobody(await answer("usual"), NOW + 48 * H))).toEqual([]);
 });
 
+test("while nobody can serve now, the time of the first return is said however near it is, and goes when it comes", async () => {
+  const until = async (scene: SceneName) => { const t = R.shutUntil(await answer(scene), NOW); return t === null ? null : R.clock(t, NOW); };
+  expect([await until("soon"), await until("ending"), await until("empty")]).toEqual(["18:14", "17:57", "Sun 04:37"]);
+  for (const scene of ["usual", "first", "later", "paused", "split", "unread", "pending"] as const) expect([scene, await until(scene)]).toEqual([scene, null]);
+  const a = await answer("ending"), back = R.shutUntil(a, NOW), read = back - 2 * MIN, late = { ...a, plan_at: read, order: { ...a.order, at: read } }; // read again two minutes before the end
+  expect([R.shutUntil(late, back - 1000), R.shutUntil(late, back), R.shutUntil(late, back + MIN)]).toEqual([back, null, null]);
+  // The chart keeps its hour's limit: this short rest is not among its gaps.
+  const gaps = plain(R.nobody(a, NOW + 48 * H)) as [number, number][];
+  expect(gaps.length).toBeGreaterThan(0);
+  expect(gaps.every(([from, until]) => from > NOW && until - from > H)).toBe(true);
+});
+
 test("a list of this week or last week is that only until Monday 00:00; the others say when they were read", () => {
   let monday = Math.ceil(NOW / H) * H;
   while (R.clock(monday, NOW) !== "Mon 00:00") monday += H;

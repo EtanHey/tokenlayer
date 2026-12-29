@@ -390,7 +390,8 @@
     const gone = !dry && l.empty_at !== null && l.empty_at <= now;
     const onward = !!stop && usual.empty_at === null && !tillReset(l); // the dots go on past the ruler: no ring, as nothing ends there
     // One line of words under the axis: when it runs out, then the same for an average week.
-    const rings = !!empty && l.empty_at >= from, twin = !!stop && rings && !gone && usual.empty_at !== null && Math.abs(usual.empty_at - l.empty_at) < 6 * H;
+    const behind = !!stop && usual.empty_at !== null && usual.empty_at <= now; // the average's end is behind us: it keeps its own ring
+    const rings = !!empty && l.empty_at >= from, twin = !!stop && rings && !gone && !behind && usual.empty_at !== null && Math.abs(usual.empty_at - l.empty_at) < 6 * H;
     const main = rings ? empty : !empty && last && !unnamed && l.burn ? notEmptyBy(last[0], "N") : "";
     let avg = "";
     if (twin) avg = "too";
@@ -401,7 +402,7 @@
       avg = (empty ? "" : "empty ") + (own - now > 6 * DAY ? `${wd(own)} ${dn(own)}` : same ? when(own, now) : wd(own));
     }
     // Two ends at nearly the same time, or in nearly the same place, are one ring.
-    if (stop && stop[0] <= to && !onward && !twin && !(rings && stop[1] <= 0 && Math.abs(g.x(stop[0]) - g.x(l.empty_at)) < 9)) s += `<circle class="ring usual" cx="${X(stop[0])}" cy="${Y(stop[1])}" r="3.6"/>`;
+    if (stop && stop[0] <= to && !onward && !twin && !(!behind && rings && stop[1] <= 0 && Math.abs(g.x(stop[0]) - g.x(l.empty_at)) < 9)) s += `<circle class="ring usual" cx="${X(stop[0])}" cy="${Y(stop[1])}" r="3.6"/>`;
     if (rings) s += `<circle class="ring" cx="${X(l.empty_at)}" cy="${g.base}" r="4.6"/>`;
     if (main || avg) {
       // Under their ring and right of Now. On a phone, where the Now line ends at the axis, a long line begins before it.

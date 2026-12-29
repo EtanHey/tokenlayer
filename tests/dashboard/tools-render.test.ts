@@ -6223,6 +6223,19 @@ limitsTest("a month's meter that runs out today but lasts on average: the same s
   expect(m.grok.words).toEqual([expect.stringMatching(/^Empty Mon 09:00 · avg after Tue \d+$/)]);
 }, { scene: "weekend" });
 
+for (const width of [1440, 390]) limitsTest(`an average end that has passed is not said with the one still ahead, ${width} px`, async (s) => {
+  s.state.reply = (body) => { const l = body.cards.find((c: any) => c.provider === "grok").limits[0], [at, left] = l.future[0], ends = (t: number) => [[at, left], [t, 0], [l.future.at(-1)[0], 0]];
+    l.empty_at = body.at + 4 * 36e5; l.future = ends(l.empty_at); l.average.empty_at = body.at + 2 * 6e4; l.average.future = [[at, left], [l.average.empty_at, 0]]; return Response.json(body); };
+  await shared.goto(s.url);
+  const seen = async () => ({ words: (await limitsRead()).grok.words.filter((w) => w.startsWith("Empty")), usual: await shared.evaluate(`document.querySelectorAll("#grok .ring.usual").length`) });
+  await limitsView((v) => v.grok.words.some((w) => w.startsWith("Empty")));
+  expect(await seen()).toEqual({ words: ["Empty Sat 21:00 · avg too"], usual: 0 });
+  await pageClock(3 * 60e3); // the same answer, three minutes on
+  await pageMinute();
+  await twoFrames();
+  expect(await seen()).toEqual({ words: ["Empty Sat 21:00"], usual: 1 });
+}, { scene: "close", width });
+
 limitsTest("the readout has a ring on the dots for its second number, and none where both lines are at the same height", async (s) => {
   await shared.goto(s.url);
   await limitsView((v) => v.claude.left.startsWith("144%"));
@@ -7436,6 +7449,8 @@ const ROUTE_STATES: Partial<Record<RouteScene, object>> = {
   paused: { cards: [{ note: "Paused until 20:37", on: false, words: ["Takes over 20:37", "Hands over Sun 19:00"] }, { note: "Serving now the other is paused" }] },
   empty: { cards: [{ left: "0% left", note: "Empty now back Sun 04:37" }, { left: "0% left", note: "Empty now back Tue 04:37", words: ["Takes over Wed 23:00", "Hands over Sun 3, 17:00"], soft: ["Back Tue 04:37"] }], shut: "No Claude until Sun 04:37" },
   unread: { cards: [{ left: "24% left", soft: ["No plan: one account has no reading"] }, { left: "No reading", now: null, fable: "" }] },
+  soon: { shut: "No Claude until 18:14" },
+  ending: { shut: "No Claude until 17:57" },
   later: { shut: null, cards: [{ left: "6% left", note: "Serving now the other is empty", words: ["Empty 22:00", "Back Wed 02:00"] }, { left: "0% left", words: ["No Claude until Mon 15:37", "Takes over Mon 15:37", "Hands over Thu 19:00"] }] },
   one: { cards: [{ note: "Serving now", words: [], soft: ["No plan: the order is not confirmed"] }], order: { state: "Not confirmed", notice: "The hub says: readback unavailable or inventory changed" } },
   three: { order: { state: "Not confirmed" }, cards: [{ name: "north.example", note: "Serving now", words: [], soft: ["No plan: the order is not confirmed"] }, { name: "south.example", note: "Waiting", words: [] }, { name: "west.example", note: "Waiting", words: [] }] },
@@ -7614,6 +7629,16 @@ for (const width of [1440, 390]) routeTest(`a gap that starts later is said smal
       .toEqual({ strip: true, said: ["No Claude until Mon 15:37"], own: true, below: true, near: true, small: true, touch: [] });
   }
 }, { scene: "later", width });
+
+routeTest("the strip stands to the end of an outage, however short its rest is, and goes when the account is back", async (s) => {
+  await shared.goto(s.url);
+  expect((await routeView((m) => m.updated === "Updated 17:37")).shut).toBe("No Claude until 18:14");
+  for (const [scene, left, shut] of [["empty", "0% left", "No Claude until Sun 04:37"], ["ending", "0% left", "No Claude until 17:57"], ["usual", "24% left", null]] as const) {
+    s.swap(scene);
+    await press("#refresh-now");
+    expect([scene, (await routeView((m) => !m.busy && m.cards[0]?.left === left)).shut]).toEqual([scene, shut]);
+  }
+}, { scene: "soon" });
 
 for (const width of [1440, 390]) routeTest(`with both accounts empty the first thing on the page says until when, large and once, at ${width} px`, async (s) => {
   await shared.goto(s.url);
