@@ -1,4 +1,5 @@
 import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { ClickHouse } from '../src/lib/clickhouse';
 import { startLocalClickHouse } from '../src/lib/local-clickhouse';
@@ -15,6 +16,13 @@ if (!args.includes('--input') || !args.includes('--manifest') || args.includes('
   || args.includes('--local') === args.includes('--url'))
   throw Error('Usage: bun scripts/backfill-vendor-history.ts --input DIR --manifest FILE (--local | --url URL) [--dry-run | --apply]');
 const apply = args.includes('--apply');
+const dir = value('--input')!, manifest = value('--manifest')!;
+const names = (await readdir(dir)).filter(f=>/^\d{4}-\d{2}-\d{2}-TRIAGE-LOG\.md$/.test(f)).sort();
+const output = statSync(manifest, {bigint:true, throwIfNoEntry:false});
+if (output) for (const name of names) {
+  const input = statSync(join(dir,name), {bigint:true});
+  if (input.dev === output.dev && input.ino === output.ino) throw Error('manifest conflicts with input');
+}
 let local:Awaited<ReturnType<typeof startLocalClickHouse>>|undefined;
 try {
   let ch:ClickHouse;
@@ -28,9 +36,7 @@ try {
     if (!['http:','https:'].includes(url.protocol) || url.username || url.password) throw Error('Invalid endpoint');
     ch=new ClickHouse({url:url.toString(),database:'tokenlayer',user:process.env.CLICKHOUSE_USER || 'default',password:process.env.CLICKHOUSE_PASSWORD || ''});
   }
-  const dir = value('--input')!;
-  const files = await Promise.all((await readdir(dir)).filter(f=>/^\d{4}-\d{2}-\d{2}-TRIAGE-LOG\.md$/.test(f)).sort()
-    .map(async file=>({file,text:await readFile(join(dir,file),'utf8')})));
+  const files = await Promise.all(names.map(async file=>({file,text:await readFile(join(dir,file),'utf8')})));
   if (!files.length) throw Error('No triage files');
   const parsed = parseVendorLogs(files), now=Date.now();
   const retained = parsed.accepted.filter(r=>{
@@ -47,6 +53,6 @@ try {
   const summary={mode:apply?'apply':'dry-run',files:files.length,parsed:parsed.accepted.length,planned:plan.accepted.length,
     first:dates[0]??null,last:dates.at(-1)??null,byVendorDay,skippedByReason};
   // Write the audit before apply; all accepted candidates remain available even when deduped or expired.
-  await writeFile(value('--manifest')!,JSON.stringify({summary,accepted:parsed.accepted,planned:plan.accepted,skipped},null,2),{mode:0o600});
+  await writeFile(manifest,JSON.stringify({summary,accepted:parsed.accepted,planned:plan.accepted,skipped},null,2),{mode:0o600});
   console.log(JSON.stringify({...summary,inserted:apply ? await insertVendorBackfill(ch,plan.accepted) : 0},null,2));
 } finally {await local?.stop();}

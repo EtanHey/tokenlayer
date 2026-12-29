@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { linkSync, readFileSync, unlinkSync } from "node:fs";
+import { replaceFileSync } from "../lib/atomic-write";
 import type { ClickHouse } from "../lib/clickhouse";
 import type { ExistingCount } from "./pipeline";
 import { sanitizeOutput } from "../lib/egress";
@@ -28,5 +29,7 @@ export async function exportExisting(client: ClickHouse, out: string): Promise<v
   const sql = readFileSync(new URL("./existing.sql", import.meta.url), "utf8").replaceAll("{database:Identifier}", `\`${client.config.database}\``);
   const text = await client.exec(sql);
   parseExisting(text); // Fail closed if a file's owner cannot be established; no placeholders.
-  writeFileSync(out, text, { flag: "wx" });
+  const staged = `${out}.${crypto.randomUUID()}`;
+  replaceFileSync(staged, text, 0o600);
+  try { linkSync(staged, out); } finally { unlinkSync(staged); }
 }

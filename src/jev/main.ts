@@ -24,6 +24,11 @@ if (!machine) {
   writeErr("tokenlayer-jev: TOKENLAYER_MACHINE is not set (m4 | m1)");
   process.exit(2);
 }
+const maxDepth = Number(env.TOKENLAYER_JEV_MAX_DEPTH ?? 4);
+if (!Number.isSafeInteger(maxDepth) || maxDepth < 0) {
+  writeErr("tokenlayer-jev: TOKENLAYER_JEV_MAX_DEPTH must be a non-negative integer");
+  process.exit(2);
+}
 const dryRun = process.argv.includes("--dry-run");
 const statePath = expandHome(env.TOKENLAYER_JEV_STATE ?? "~/.config/tokenlayer/jev-state.json");
 try {
@@ -32,7 +37,7 @@ try {
   const { ledgerCountsChanged, ...r } = await drainOnce({
     machine,
     roots: (env.TOKENLAYER_JEV_ROOTS ?? DEFAULT_ROOTS).split(":").filter(Boolean).map(expandHome),
-    maxDepth: Number(env.TOKENLAYER_JEV_MAX_DEPTH ?? 4),
+    maxDepth,
     statePath,
     clickhouse: fixed(ClickHouse.fromEnv(env)),
     dryRun,
