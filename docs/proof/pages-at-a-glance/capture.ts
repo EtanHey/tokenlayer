@@ -54,7 +54,7 @@ const SHOTS: Record<string, Shot> = {
   "usage-light": { page: "usage", scene: "close", light: true }, "usage-pointing": { page: "usage", scene: "busy", act: point("#claude", 0.45) },
   agents: { page: "agents", scene: "usual" }, "agents-30d": { page: "agents", scene: "usual", path: "/agents?span=30d" }, "agents-pointing": { page: "agents", scene: "usual", act: point("#card-m4", 0.62) },
   spend: { page: "spend", scene: "usual" }, "spend-30d": { page: "spend", scene: "usual", path: "/spend?span=30d&by=location" }, "spend-pointing": { page: "spend", scene: "usual", act: point("#card-total", 0.36) },
-  routing: { page: "routing", scene: "empty" }, "routing-usual": { page: "routing", scene: "usual" }, "routing-7d": { page: "routing", scene: "empty", path: "/routing?span=7d" },
+  routing: { page: "routing", scene: "empty" }, "routing-later": { page: "routing", scene: "later" }, "routing-usual": { page: "routing", scene: "usual" }, "routing-7d": { page: "routing", scene: "empty", path: "/routing?span=7d" },
 };
 async function pair(name: string, width: number, shot: Shot) {
   const base = `${width}-${name}`;

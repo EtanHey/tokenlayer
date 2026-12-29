@@ -365,19 +365,29 @@
       const v = ends.flatMap((px) => [valueAt(l, at(px)), valueAt({ past: [], future: dots }, at(px))]).map((q) => q ? q.v : 0);
       return g.y(Math.max(...v, ...[...all, ...future, ...dots].filter((p) => g.x(p[0]) > ends[0] && g.x(p[0]) < ends[1]).map((p) => p[1])), cap) - 9;
     };
-    const named = moments(l, now).map((m) => ({ t: m.t, said: `${m.word} ${when(m.t, now)}`, rest: m.waste ? ` ${pct(m.waste)} unused` : "" }));
-    const room = () => named.reduce((n, m) => n + (m.wide = width(m.said + m.rest)) + 12, -12) <= g.w - ahead;
-    if (named.length && !room()) { named[0].said = when(named[0].t, now); room(); } // a very narrow phone: the first loses its verb
+    // What an average week leaves is left at a reset, so that reset's own words say it.
+    const stop = dots[dots.length - 1], kept = stop && usual.empty_at === null && stop[0] > now && tillReset(l) ? { t: stop[0], words: `avg ${pct(stop[1])}` } : null;
+    const keeps = (t) => !!kept && Math.abs(kept.t - t) < 1000;
+    const named = moments(l, now).map((m) => ({ ...m, rest: m.waste ? ` ${pct(m.waste)} left` : "" }));
+    // Where there is no room the first loses its verb, then the average goes (the hand still says it).
+    for (const [verb, avg] of [[true, true], [false, true], [true, false], [false, false]]) {
+      named.forEach((m, i) => {
+        m.said = `${i || verb ? m.word + " " : ""}${when(m.t, now)}`;
+        m.avg = avg && keeps(m.t) ? ` · ${kept.words}${m.rest ? "" : " left"}` : "";
+        m.wide = width(m.said + m.rest) + (m.avg ? width(m.avg, USUAL) : 0);
+      });
+      if (named.reduce((n, m) => n + m.wide + 12, -12) <= g.w - ahead) break;
+    }
     let edge = ahead;
     for (const m of named) { m.x = Math.max(edge, near(g.x(m.t), m.wide)); edge = m.x + m.wide + 12; }
     edge = g.w;
     for (const m of [...named].reverse()) { m.x = Math.min(m.x, edge - m.wide); edge = m.x - 12; }
-    for (const m of named) write(m.x, over(m.x, m.wide), m.said + (m.rest && ` <tspan class="waste${soon(m.t, now) ? " act" : ""}">${m.rest.trim()}</tspan>`), m.wide);
+    for (const m of named) write(m.x, over(m.x, m.wide), m.said + (m.rest && ` <tspan class="waste${soon(m.t, now) ? " act" : ""}">${m.rest.trim()}</tspan>`) + (m.avg && `<tspan class="usual">${m.avg}</tspan>`), m.wide);
 
     // Empty now: the answer says so, and its own line has not come back since.
     const at = valueAt(l, now), dry = l.empty_at !== null && l.empty_at <= since(l) && !(at && at.v > 0), last = future[future.length - 1];
     const empty = l.empty_at === null ? "" : dry ? "Empty now" : `Empty ${when(about(l.empty_at, now), now)}`, unnamed = l.each.some((a) => a.reset === null);
-    const gone = !dry && l.empty_at !== null && l.empty_at <= now, stop = dots[dots.length - 1];
+    const gone = !dry && l.empty_at !== null && l.empty_at <= now;
     const onward = !!stop && usual.empty_at === null && !tillReset(l); // the dots go on past the ruler: no ring, as nothing ends there
     // One line of words under the axis: when it runs out, then the same for an average week.
     const rings = !!empty && l.empty_at >= from, twin = !!stop && rings && !gone && usual.empty_at !== null && Math.abs(usual.empty_at - l.empty_at) < 6 * H;
@@ -385,8 +395,7 @@
     let avg = "";
     if (twin) avg = "too";
     else if (onward) { if (empty) avg = `after ${wd(stop[0])} ${dn(stop[0])}`; } // said only where the dashed line does not last that long
-    else if (stop && usual.empty_at === null) { if (stop[0] > now) avg = `${pct(stop[1])} left`; }
-    else if (stop && usual.empty_at > now) {
+    else if (stop && usual.empty_at !== null && usual.empty_at > now) {
       // The day is enough, unless it is today or the one the other line ends on.
       const own = about(usual.empty_at, now), same = [now, ...(empty ? [about(l.empty_at, now)] : [])].some((d) => ymd(d) === ymd(own));
       avg = (empty ? "" : "empty ") + (own - now > 6 * DAY ? `${wd(own)} ${dn(own)}` : same ? when(own, now) : wd(own));
@@ -407,7 +416,8 @@
     for (const r of l.resets) {
       if (r.t <= now || r.gain < 1 || named.some((m) => m.t === r.t)) continue;
       // First with the size of its jump, then without: on a phone only the time may fit.
-      for (const words of new Set([when(r.t, now) + (l.each.length > 1 ? ` +${pct(r.gain)}` : ""), when(r.t, now)])) {
+      const gain = l.each.length > 1 ? ` +${pct(r.gain)}` : "", avg = keeps(r.t) ? ` · ${kept.words} left` : "";
+      for (const words of new Set([gain + avg, avg, gain, ""].map((more) => when(r.t, now) + more))) {
         const wide = width(words, QUIET);
         let x = near(g.x(r.t), wide), y = over(x, wide);
         const beside = taken.find(([a, b, h]) => a < x && x < b + 10 && Math.abs(h - y) < 18);
@@ -481,7 +491,7 @@
       for (const r of allResets(l).filter((q) => q.t === t)) {
         const verb = r.used_saved ? "saved reset used" : t > now ? "resets" : "reset", words = r.account && l.each.length > 1 ? `${nameOf(c, r.account)} ${verb}` : verb[0].toUpperCase() + verb.slice(1);
         more.push(`${words}, +${pct(r.gain)}`);
-        if (t > now && wasted(l, t)) more.push(`${pct(wasted(l, t))} unused`);
+        if (t > now && wasted(l, t)) more.push(`${pct(wasted(l, t))} left`);
       }
       const usual = averageOf(l), then = usual && t > now ? valueAt({ past: [], future: usual.future }, t) : null;
       // At the reset itself the big number is from after it, an average week's from before it.

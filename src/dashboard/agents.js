@@ -183,7 +183,7 @@
     else if (known) for (const [n, y] of [[max, TOP], [0, g.base]]) s += `<text class="y" x="${g.x0 - 9}" y="${y + 4}" text-anchor="end">${n}</text>`;
     // Over the bars, so that they are read against it.
     let mark = "";
-    if (known && max > MARK) {
+    if (known && max > MARK && MARK / max >= 0.15) { // on a taller scale it would lie on the axis
       const y = g.base - MARK * k;
       mark = `<path class="mark" d="M${g.x0} ${y.toFixed(1)}H${g.w}"/>` + (g.x0 ? `<text class="y" x="${g.x0 - 9}" y="${(y + 4).toFixed(1)}" text-anchor="end">${MARK}</text>` : `<text class="y small" x="${g.w + 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="middle">${MARK}</text>`);
     }

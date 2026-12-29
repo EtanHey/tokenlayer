@@ -326,6 +326,7 @@
   shut.className = "card";
   shut.hidden = true;
   $("route").prepend(shut);
+  const noClaude = (until) => `No Claude until ${soonish(answer, until, now)}`;
   /** One line in any font: words wider than the strip get smaller, never a second line. */
   function fit() {
     shut.style.fontSize = "";
@@ -477,6 +478,9 @@
         return;
       }
     };
+    // A gap that starts later is said first, at its place on the card that ends it. One that is there now stands over the cards.
+    const gap = nobody(answer, end).find(([a, b]) => a > now && b < end);
+    if (gap && c.plan.some(([a]) => Math.abs(a - gap[1]) < MIN)) write({ t: (gap[0] + gap[1]) / 2, up: false }, [noClaude(gap[1])], "act");
     for (const m of moments(answer, c, now)) {
       if (m.ring !== null) s += `<circle class="ring" cx="${g.x(m.t).toFixed(1)}" cy="${g.y(m.ring, 100).toFixed(1)}" r="4.5"/>`;
       write(m, [`${m.words} ${soonish(answer, m.t, now)}`, soonish(answer, m.t, now)], m.quiet ? "soft" : "");
@@ -923,7 +927,7 @@
     empty();
     const until = shutUntil(answer, now);
     shut.hidden = until === null;
-    put(shut, until === null ? "" : `Nobody until ${soonish(answer, until, now)}`);
+    put(shut, until === null ? "" : noClaude(until));
     fit();
     if (answer.accounts) cards().forEach(fill);
     order();

@@ -4994,8 +4994,8 @@ for (const width of [1440, 390])
     for (const [span, words] of [["7d", "1h bars"], ["30d", "6h bars"]]) {
       await press(`#agents-span [data-value="${span}"]`);
       const { cards, ...rest } = await seen();
-      expect([span, rest, cards.map((c: any) => c.ten)]).toEqual([span, { each: words, beside: true }, [true, true, true]]);
-      for (const c of cards) { expect(Math.abs(c.line - cards[0].line)).toBeLessThan(0.2); expect(Math.abs(c.one * 10 - c.line)).toBeLessThan(1); }
+      expect([span, rest, cards.map((c: any) => c.ten)]).toEqual([span, { each: words, beside: true }, Array(3).fill(span === "7d")]); // on the taller scale of 30 days it would lie on the axis
+      if (span === "7d") for (const c of cards) { expect(Math.abs(c.line - cards[0].line)).toBeLessThan(0.2); expect(Math.abs(c.one * 10 - c.line)).toBeLessThan(1); }
     }
   }, { width });
 
@@ -5610,7 +5610,7 @@ limitsTest("the kept answer is drawn while the next one is still on its way, whi
   // No waiting here: what the page holds at its load event, with the request still open.
   const kept = await limitsRead();
   expect(kept.claude).toMatchObject({ left: "66% left of 200%", note: "Burn 2.3%/h\navg 1.0", seg: ["All models 66%*", "Fable 131%"] });
-  expect(kept.claude.words).toEqual(["Back Mon 04:18", expect.stringMatching(/^Empty Sun 22:00 · avg \d+% left$/)]);
+  expect(kept.claude.words).toEqual(["Back Mon 04:18", "Empty Sun 22:00"]);
   expect(kept.updated).toBe("Updated 17:00");
   expect(kept.days).toBeGreaterThan(9);
   await until(shared, `"{}"`, () => s.state.asked > asked);
@@ -5692,10 +5692,10 @@ limitsTest("nothing runs out", async (s) => {
   await shared.goto(s.url);
   const m = await limitsView((v) => v.claude.left !== "");
   for (const id of ["claude", "codex", "antigravity", "grok"] as const) {
-    expect(m[id].words.at(-1)).toMatch(/^Not empty by \w{3} \d+ · avg \d+% left$/);
+    expect(m[id].words.at(-1)).toMatch(/^Not empty by \w{3} \d+$/);
     expect(m[id].words.join()).not.toMatch(/Empty|Back/);
   }
-  expect(m.codex.words[0]).toMatch(/^Resets .* 9\d% unused$/);
+  expect(m.codex.words[0]).toMatch(/^Resets .* 9\d% left · avg \d\d%$/);
 }, { scene: "never" });
 
 limitsTest("an unknown number says No reading, never 0, in the card, the switch and the readout", async (s) => {
@@ -6108,12 +6108,13 @@ limitsTest("every later reset has its time where there is room; amber is only fo
   const m = await limitsView((v) => v.claude.left.startsWith("66%"));
   // Two accounts: which jump is whose size. The next one is named already.
   expect(m.claude.quiet).toHaveLength(2);
-  for (const q of m.claude.quiet) expect(q).toMatch(/^\w{3}( \d+,)? \d\d:\d\d \+\d+%$/);
+  for (const q of m.claude.quiet) expect(q).toMatch(/^\w{3}( \d+,)? \d\d:\d\d \+\d+%( · avg \d+% left)?$/);
+  expect(m.claude.quiet.filter((q) => q.includes("avg"))).toEqual(["Thu 04:00 +100% · avg 59% left"]); // the reset its dots end at
   expect(m.codex.quiet).toHaveLength(1);
   expect(m.codex.quiet[0]).toMatch(/^\w{3} \d+, 03:42$/);
-  expect(m.claude.amber).toEqual([expect.stringMatching(/^Empty Sun 22:00 · avg /)]); // in 29 h
-  expect(m.antigravity.amber).toEqual(["33% unused"]); // in 47 h
-  expect(m.grok.words[0]).toMatch(/^Resets Wed 02:12 \d+% unused$/); // in 81 h
+  expect(m.claude.amber).toEqual(["Empty Sun 22:00"]); // in 29 h
+  expect(m.antigravity.amber).toEqual(["33% left"]); // in 47 h
+  expect(m.grok.words[0]).toMatch(/^Resets Wed 02:12 \d+% left · avg \d+%$/); // in 81 h
   expect(m.grok.amber).toEqual([]);
 });
 
@@ -6138,8 +6139,8 @@ for (const width of [430, 390, 360])
   limitsTest(`the ruler names the day a card speaks of, also right beside Now, ${width} px`, async (s) => {
     await shared.goto(s.url);
     const m = await limitsView((v) => v.claude.left.startsWith("66%")), sunday = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", day: "numeric" }).format(LIMITS_NOW + 24 * 36e5);
-    expect(m.claude.words).toContainEqual(expect.stringMatching(/^Empty Sun 22:00 · avg \d+% left$/));
-    if (width >= 390) expect(m.claude.quiet).toEqual([expect.stringMatching(/^(Thu 04:00|Mon \d+, 04:18)( \+100%)?$/)]);
+    expect(m.claude.words).toContain("Empty Sun 22:00");
+    if (width >= 390) expect(m.claude.quiet).toEqual([expect.stringMatching(/^(Thu 04:00|Mon \d+, 04:18)( \+100%)?( · avg \d+% left)?$/)]);
     expect(m.ruler.some((d) => d.startsWith("Su") && d.endsWith(sunday))).toBe(true);
   }, { width });
 
@@ -6159,7 +6160,7 @@ limitsTest("an average week is a dotted line from the same point, under the dash
     usual: [expect.stringMatching(/^ · avg /)], stroke: "rgb(134, 134, 134)", note: expect.stringMatching(/^Burn \d\.\d%\/h\s+avg \d\.\d$/) }]); // one grey on every card
   expect([d.claude.ends, d.claude.usual, d.codex.ends, d.codex.usual]).toEqual([0, [" · avg Wed"], 0, [" · avg Tue"]]);
   expect(d.antigravity.ends).toBeGreaterThan(5);
-  for (const id of ["antigravity", "grok"] as const) expect(d[id].usual[0]).toMatch(/^ · avg \d+% left$/);
+  expect([d.antigravity.usual, d.grok.usual]).toEqual([[" · avg 11% left"], [expect.stringMatching(/^ · avg \d+%$/)]]);
   expect(m.claude.words).toContain("Empty Tue 11:00 · avg Wed");
   expect(m.claude.amber).toEqual([]);
 }, { scene: "busy" });
@@ -6258,9 +6259,40 @@ limitsTest("on a phone the sentence is whole on every card: its end is inside th
     return JSON.parse(await shared.evaluate(`JSON.stringify(Object.fromEntries([...document.querySelectorAll(".pool")].map((c) => { const t = c.querySelector(".plot tspan.usual")?.parentNode, r = t?.getBoundingClientRect(), p = c.querySelector(".plot").getBoundingClientRect();
       return [c.id, { words: t?.textContent ?? null, inside: !t || r.left >= p.left - 0.5 && r.right <= p.right + 0.5, rings: c.querySelectorAll(".ring").length }]; })))`)); };
   expect(await said("weekend", "95%")).toMatchObject({ claude: { words: expect.stringMatching(/^Not empty by Tue \d+ · avg empty Tue$/), inside: true, rings: 1 }, codex: { words: expect.stringMatching(/ · avg empty Mon$/), inside: true } });
-  expect(await said("busy", "144%")).toMatchObject({ antigravity: { words: "Empty Mon 00:00 · avg 11% left", inside: true, rings: 2 }, claude: { words: "Empty Tue 11:00 · avg Wed", inside: true, rings: 2 } });
+  expect(await said("busy", "144%")).toMatchObject({ antigravity: { words: "Back Wed 21:00 · avg 11% left", inside: true, rings: 2 }, claude: { words: "Empty Tue 11:00 · avg Wed", inside: true, rings: 2 } });
   expect(await said("close", "90%")).toMatchObject({ codex: { words: "Empty Sun 20:00 · avg Mon", inside: true, rings: 1 }, grok: { words: "Empty Sun 05:00 · avg too", inside: true, rings: 1 } });
 }, { scene: "weekend", width: 390 });
+
+/** The page in another font: its own words are measured and drawn anew. */
+const inFont = async (font: string) => {
+  const w = await shared.evaluate("innerWidth") as number;
+  await shared.evaluate(`document.documentElement.style.setProperty("--sans", ${JSON.stringify(font)}); true`);
+  for (const width of [w + 1, w]) { await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 }); await twoFrames(); await twoFrames(); }
+};
+const WIDER = "Verdana, 'DejaVu Sans', sans-serif";
+for (const width of [1440, 390]) limitsTest(`what an average week leaves is said at its reset, never under the axis, and no two words of a chart touch, ${width} px`, async (s) => {
+  for (const [scene, left] of [["busy", "144%"], ["usual", "66%"], ["never", "193%"]] as const) {
+    s.swap(scene);
+    await shared.evaluate("localStorage.clear(); true").catch(() => {});
+    await shared.goto(s.url);
+    await limitsView((v) => v.claude.left.startsWith(left));
+    await twoFrames();
+    for (const font of ["", WIDER]) {
+      if (font) await inFont(font);
+      const m = JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll(".pool")].map((c) => { const box = (e) => e.getBoundingClientRect(), plot = box(c.querySelector(".plot")), foot = box(c.querySelector(".edge")).top, all = [...c.querySelectorAll(".plot .data text")].map((t) => [t.textContent, box(t)]);
+        return { id: c.id, below: all.filter(([, r]) => r.top > foot).map(([w]) => w), above: all.filter(([, r]) => r.top <= foot).map(([w]) => w), out: all.filter(([, r]) => r.left < plot.left - 0.5 || r.right > plot.right + 0.5).map(([w]) => w),
+          touch: all.flatMap(([w, a], i) => all.slice(i + 1).filter(([, b]) => a.left < b.right && b.left < a.right && a.top < b.bottom - 2.5 && b.top < a.bottom - 2.5).map(([x]) => w + " on " + x)) }; }))`));
+      for (const c of m) {
+        const at = { scene, font, id: c.id };
+        expect({ ...at, below: c.below.filter((w: string) => /%/.test(w)), out: c.out, touch: c.touch }).toEqual({ ...at, below: [], out: [], touch: [] });
+        expect(c.above.join()).not.toContain("unused");
+      }
+      const words = Object.fromEntries(m.map((c: any) => [c.id, c.above.join(" | ")]));
+      if (scene === "busy") expect(words.antigravity).toMatch(/Wed 21:00 · avg 11% left/);
+      if (scene === "busy" && (width > 390 || !font)) expect(words.grok).toMatch(/Wed 02:12 37% left · avg 44%/);
+    }
+  }
+}, { scene: "busy", width });
 
 limitsTest("the first answer is drawn without the average, which joins it without a jump; the kept answer has it at once", async (s) => {
   await shared.goto(s.url);
@@ -7402,8 +7434,9 @@ const ROUTE_STATES: Partial<Record<RouteScene, object>> = {
   off: { order: { name: "Soonest reset goes first", state: "Off", since: "since 14:37, every model may use either account", press: "Turn on" } },
   split: { order: { name: "Fable split", state: "On", since: "since Thu 18:01, Fable goes to north.example" }, cards: [{ note: "Serving Fable now",soft: ["No plan while both serve"] }, { note: "Serving Opus, Sonnet now", on: true }] },
   paused: { cards: [{ note: "Paused until 20:37", on: false, words: ["Takes over 20:37", "Hands over Sun 19:00"] }, { note: "Serving now the other is paused" }] },
-  empty: { cards: [{ left: "0% left", note: "Empty now back Sun 04:37" }, { left: "0% left", note: "Empty now back Tue 04:37", words: ["Takes over Wed 23:00", "Hands over Sun 3, 17:00"], soft: ["Back Tue 04:37"] }], shut: "Nobody until Sun 04:37" },
+  empty: { cards: [{ left: "0% left", note: "Empty now back Sun 04:37" }, { left: "0% left", note: "Empty now back Tue 04:37", words: ["Takes over Wed 23:00", "Hands over Sun 3, 17:00"], soft: ["Back Tue 04:37"] }], shut: "No Claude until Sun 04:37" },
   unread: { cards: [{ left: "24% left", soft: ["No plan: one account has no reading"] }, { left: "No reading", now: null, fable: "" }] },
+  later: { shut: null, cards: [{ left: "6% left", note: "Serving now the other is empty", words: ["Empty 22:00", "Back Wed 02:00"] }, { left: "0% left", words: ["No Claude until Mon 15:37", "Takes over Mon 15:37", "Hands over Thu 19:00"] }] },
   one: { cards: [{ note: "Serving now", words: [], soft: ["No plan: the order is not confirmed"] }], order: { state: "Not confirmed", notice: "The hub says: readback unavailable or inventory changed" } },
   three: { order: { state: "Not confirmed" }, cards: [{ name: "north.example", note: "Serving now", words: [], soft: ["No plan: the order is not confirmed"] }, { name: "south.example", note: "Waiting", words: [] }, { name: "west.example", note: "Waiting", words: [] }] },
   signedOut: { cards: [{}, { note: "Signed out on the hub", now: null, words: [], fable: "" }] },
@@ -7570,16 +7603,28 @@ routeTest("every state in words; no words touch and nothing moves sideways, from
   expect(wrong).toEqual([]);
 }, { ms: 180_000 });
 
+for (const width of [1440, 390]) routeTest(`a gap that starts later is said small at its place on the chart, once, and not over the cards, ${width} px`, async (s) => {
+  await shared.goto(s.url);
+  await routeView((m) => m.cards[0]?.left === "6% left");
+  await twoFrames();
+  for (const font of ["", WIDER]) {
+    if (font) await inFont(font);
+    expect(JSON.parse(await shared.evaluate(`JSON.stringify((() => { const card = document.querySelectorAll(".pool")[1], box = (e) => e.getBoundingClientRect(), t = [...document.querySelectorAll(".plot text")].filter((e) => /No Claude/.test(e.textContent)), r = t[0] && box(t[0]), gap = box(card.querySelector(".idle"));
+      return { strip: document.getElementById("shut").hidden, said: t.map((e) => e.textContent), own: !!r && card.contains(t[0]), below: !!r && r.top > box(card.querySelector(".edge")).top, near: !!r && r.left < gap.right && r.right > gap.left, small: !!r && getComputedStyle(t[0]).fontSize === "13px", touch: (${ROUTE_TOUCH})().filter((w) => /No Claude/.test(w)) }; })())`)))
+      .toEqual({ strip: true, said: ["No Claude until Mon 15:37"], own: true, below: true, near: true, small: true, touch: [] });
+  }
+}, { scene: "later", width });
+
 for (const width of [1440, 390]) routeTest(`with both accounts empty the first thing on the page says until when, large and once, at ${width} px`, async (s) => {
   await shared.goto(s.url);
   await routeView((m) => m.cards[1]?.note.startsWith("Empty now") === true);
-  const m = JSON.parse(await shared.evaluate(`JSON.stringify((() => { const all = [...document.querySelectorAll("#route-view *")].filter((e) => !e.children.length && /^Nobody until/.test(e.textContent) && e.checkVisibility()), r = all[0].getBoundingClientRect(), s = getComputedStyle(all[0]);
+  const m = JSON.parse(await shared.evaluate(`JSON.stringify((() => { const all = [...document.querySelectorAll("#route-view *")].filter((e) => !e.children.length && /^No Claude until/.test(e.textContent) && e.checkVisibility()), r = all[0].getBoundingClientRect(), s = getComputedStyle(all[0]);
     return { said: all.map((e) => e.textContent), size: parseFloat(s.fontSize), ink: s.color === getComputedStyle(document.querySelector("h1")).color, above: r.bottom <= Math.min(...["#span", "#days", ".pool"].map((q) => document.querySelector(q).getBoundingClientRect().top)), oneLine: r.height < 70, idle: document.querySelectorAll(".idle").length }; })())`));
-  expect(m).toEqual({ said: ["Nobody until Sun 04:37"], size: width === 390 ? expect.any(Number) : 28, ink: true, above: true, oneLine: true, idle: 2 });
+  expect(m).toEqual({ said: ["No Claude until Sun 04:37"], size: width === 390 ? expect.any(Number) : 28, ink: true, above: true, oneLine: true, idle: 2 });
   // The widest time it can ever say, in the page's font and in a wider one, at this width and on the narrowest phone.
   const longest = JSON.parse(await shared.evaluate(`JSON.stringify((() => { const now = Date.now(), pen = document.createElement("canvas").getContext("2d"), wide = (s) => pen.measureText(s).width; pen.font = "600 28px Verdana, sans-serif";
-    let best = ""; for (let day = 0; day < 40; day++) for (let h = 0; h <= 240; h += 3) { const at = now + day * 864e5, words = "Nobody until " + TLRoute.clock(at + h * 36e5, at); if (wide(words) > wide(best)) best = words; } return best; })())`));
-  expect(longest).toMatch(/^Nobody until \w{3} \d\d, \d\d:\d\d$/);
+    let best = ""; for (let day = 0; day < 40; day++) for (let h = 0; h <= 240; h += 3) { const at = now + day * 864e5, words = "No Claude until " + TLRoute.clock(at + h * 36e5, at); if (wide(words) > wide(best)) best = words; } return best; })())`));
+  expect(longest).toMatch(/^No Claude until \w{3} \d\d, \d\d:\d\d$/);
   for (const font of ["", "Verdana, 'DejaVu Sans', sans-serif"]) for (const wide of [width, 360]) {
     // Whatever the page writes there becomes the longest words; then its own fitting runs.
     await shared.evaluate(`{ const e = document.getElementById("shut"), own = Object.getOwnPropertyDescriptor(Node.prototype, "textContent"); e.style.fontFamily = ${JSON.stringify(font)};
@@ -7596,7 +7641,7 @@ for (const width of [1440, 390]) routeTest(`with both accounts empty the first t
   await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
   await shared.evaluate(`delete document.getElementById("shut").textContent; window.minute(); true`); // its own words again
   await press('#span [data-value="7d"]');
-  expect((await routeRead()).shut).toBe("Nobody until Sun 04:37"); // a fact of now, whatever days are shown
+  expect((await routeRead()).shut).toBe("No Claude until Sun 04:37"); // a fact of now, whatever days are shown
   // Read too long ago, it is no longer said as now.
   await shared.evaluate("window.clock += 3 * 3600e3; window.minute(); true");
   expect((await routeRead()).shut).toBeNull();
