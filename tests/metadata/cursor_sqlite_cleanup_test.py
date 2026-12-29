@@ -5,8 +5,8 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import unittest
-import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / 'src/metadata/cursor_sqlite.py'
@@ -111,11 +111,8 @@ except m['Refusal'] as error:
 
 class CleanupTests(unittest.TestCase):
     def run_fault(self, mode, cli=False):
-        tag = 'cleanup-' + uuid.uuid4().hex
-        fixture = ROOT / '.local/cursor-sqlite-tests' / tag
-        fixture.mkdir(mode=0o700, parents=True)
-        # Private test HOME/output outside repos; only this fresh owned namespace is used.
-        home = Path.home() / '.config/tokenlayer/history-intake' / tag
+        fixture = Path(self.enterContext(TemporaryDirectory(prefix='cleanup-'))).resolve()
+        home = fixture / 'home'
         home.mkdir(mode=0o700)
         plugin = fixture / 'sitecustomize.py'
         plugin.write_text(FAULT_SITE)
