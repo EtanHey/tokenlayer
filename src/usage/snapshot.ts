@@ -2,7 +2,7 @@ import { claude, compareRoutes } from './recovery-transfer';
 import { claudeSummary } from './claude-meter';
 import { labelHash } from '../lib/hash';
 import { redactDeep } from '../lib/redact';
-import { quotaFacts } from '../steer/quota';
+import { quotaFacts, windowMeasurement } from '../steer/quota';
 import { isFable } from '../fable/core';
 import type { Cooldown, Credential } from '../steer/types';
 
@@ -79,13 +79,16 @@ const fableOnly = (pattern: string) => pattern.split('*').some(piece => piece.in
 export function snapshot(input: unknown, now = Date.now()) {
   const rows = credentials(input).filter(claude).map(c => {
     let a = quotaFacts(c, now);
-    // Like weekFull, a live shared window can stop at 99% just before the refusal.
-    const sharedFull = (a.reset7dMs !== null && (a.util7d ?? 0) >= 0.99) ||
-      (a.reset5hMs !== null && (a.util5h ?? 0) >= 0.99);
     if (a.block && c.cooldowns?.length) {
       const cooldowns = c.cooldowns.filter(cd => {
         if (cd.scope !== 'model' || typeof cd.model_key !== 'string' || !isFable(cd.model_key)) return true;
-        if (cd.reason === 'quota') return sharedFull;
+        if (cd.reason === 'quota') {
+          // A shared window can stop at 99% just before the refusal. Direct readings take priority.
+          if (a.reset5hMs !== null && (a.util5h ?? 0) >= 0.99) return true;
+          if (a.util7d !== null) return a.reset7dMs !== null && a.util7d >= 0.99;
+          const week = windowMeasurement(c.quota, false, now);
+          return week?.reset != null && week.utilization >= 0.99;
+        }
         if (cd.reason === 'unknown' && cd.http_status === 529) return false;
         return !['model_not_supported', 'not_found', 'transient_error', 'transient_rate_limit'].includes(cd.reason ?? '');
       });
