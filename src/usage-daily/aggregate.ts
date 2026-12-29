@@ -5,7 +5,7 @@ import { folderReader } from "../ship/discovery";
 import { antigravityCwd, antigravitySession, isAntigravity, parseAntigravity } from "../ship/antigravity";
 import { cursorIdentity, cursorWorkspaces, parseCursor } from "../ship/cursor";
 import { kiroMetadata, kiroSession, kiroT3Sessions, parseKiro } from "../ship/kiro";
-import { detectHarness, newFileState, parseLine, type Harness, type SourceKind } from "../ship/parse";
+import { detectHarness, newFileState, parseLine, parseProviderLine, type Harness, type SourceKind } from "../ship/parse";
 import { listJsonl, logicalSessionPath, type ShipRoot } from "../ship/ship";
 import { readCompleteLines, splitLines } from "../ship/tail";
 import { spawnZstd, type ZstdSpawner } from "../ship/zst";
@@ -102,15 +102,6 @@ function codexTokenTotal(line: string): string {
     return total !== undefined && total !== null ? JSON.stringify(total) : "null";
   } catch {
     return "null";
-  }
-}
-
-function extractClaudeEntrypoint(line: string): string {
-  try {
-    const o = JSON.parse(line) as { entrypoint?: unknown };
-    return typeof o?.entrypoint === "string" ? o.entrypoint : "";
-  } catch {
-    return "";
   }
 }
 
@@ -232,7 +223,8 @@ async function processFile(file: DiscoveredFile, zstdSpawn?: ZstdSpawner): Promi
       if (headBytes <= HEAD_BYTES) headLines.push(text);
     }
 
-    const row: ParsedRow = cursor
+    const claude = file.kind === "claude" ? parseProviderLine(text) : undefined;
+    const row: ParsedRow = claude ? claude.row : cursor
       ? parseCursor(text, parser)
       : kiro
         ? parseKiro(text, parser)
@@ -244,8 +236,10 @@ async function processFile(file: DiscoveredFile, zstdSpawn?: ZstdSpawner): Promi
     if (row.ts === EPOCH0) continue;
 
     // Scan across the full file (not just the 64 KiB head) to match rollup SQL `claude_ep` / `codex_orig`.
-    if (file.kind === "claude" && !claudeEntrypoint && (row.type === "user" || row.type === "assistant")) {
-      claudeEntrypoint = extractClaudeEntrypoint(text);
+    let copied = false;
+    if (claude && (row.type === "user" || row.type === "assistant")) {
+      if (typeof claude.fields.entrypoint === "string") claudeEntrypoint ||= claude.fields.entrypoint;
+      copied = Object.hasOwn(claude.fields, "forkedFrom");
     } else if (file.kind === "codex" && !codexOriginator && row.type === "session_meta") {
       codexOriginator = extractCodexOriginator(text);
     }
@@ -266,7 +260,8 @@ async function processFile(file: DiscoveredFile, zstdSpawn?: ZstdSpawner): Promi
       if (total === lastCodexTotal) credited = false;
       else lastCodexTotal = total;
     }
-    if (!credited) continue;
+    // Copied history still sets context for new answers in this file.
+    if (!credited || copied) continue;
 
     const inp = row.input_tokens ?? 0;
     const out = row.output_tokens ?? 0;

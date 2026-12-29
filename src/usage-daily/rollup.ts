@@ -205,7 +205,8 @@ export function creditedCTEs(rowFilter: string, dayFilter: string): string {
                JSONExtractString(e.raw, 'entrypoint'),
                tuple(e.byte_offset, e.content_hash),
                JSONExtractString(e.raw, 'entrypoint') != ''
-           ) AS entrypoint
+           ) AS entrypoint,
+           groupArrayIf(tuple(e.byte_offset, e.content_hash), JSONHas(e.raw, 'forkedFrom')) AS copied_lines
     FROM tokenlayer.session_events AS e
     WHERE e.ts > toDateTime64(0, 3, 'UTC')
       AND e.harness IN ('claude', 't3')
@@ -223,7 +224,7 @@ export function creditedCTEs(rowFilter: string, dayFilter: string): string {
       AND e.type = 'session_meta'${rowFilter}
     GROUP BY e.machine, e.path
 ), file_meta AS (
-    SELECT fh.machine AS machine, fh.path AS path,
+    SELECT fh.machine AS machine, fh.path AS path, ce.copied_lines AS copied_lines,
            multiIf(
                co.originator = 'T3 Code' OR (fh.harness = 't3' AND fh.codex_lines > 0), 'codex',
                fh.harness = 't3' AND match(fh.path, '${T3_ANTIGRAVITY_PATH_SQL}'), 'antigravity',
@@ -271,6 +272,7 @@ export function creditedCTEs(rowFilter: string, dayFilter: string): string {
 ), ctx AS (
     SELECT d.machine AS machine, fm.harness AS harness, fm.client AS client, d.path AS path,
            d.byte_offset AS byte_offset, d.content_hash AS content_hash,
+           has(fm.copied_lines, tuple(d.byte_offset, d.content_hash)) AS copied,
            d.ev_type AS ev_type, d.ev_message_id AS ev_message_id, d.ev_role AS ev_role,
            d.input_tokens AS input_tokens, d.output_tokens AS output_tokens,
            d.cache_read_tokens AS cache_read_tokens, d.cache_creation_tokens AS cache_creation_tokens,
@@ -298,7 +300,8 @@ export function creditedCTEs(rowFilter: string, dayFilter: string): string {
     FROM ctx AS c
     LEFT JOIN msg_credit AS mc USING (machine, path, byte_offset, content_hash)
     LEFT JOIN token_credit AS tc USING (machine, path, byte_offset, content_hash)
-    WHERE multiIf(c.ev_message_id != '', mc.credit, c.ev_type = 'event_msg' AND c.ev_role = 'token_count', tc.credit, 1) = 1
+    WHERE NOT c.copied
+      AND multiIf(c.ev_message_id != '', mc.credit, c.ev_type = 'event_msg' AND c.ev_role = 'token_count', tc.credit, 1) = 1
       AND (c.input_tokens + c.output_tokens + c.cache_read_tokens + c.cache_creation_tokens + c.reasoning_tokens > 0 OR c.ev_type = 'kiro:usage_summary')${dayFilter}
 )`;
 }
