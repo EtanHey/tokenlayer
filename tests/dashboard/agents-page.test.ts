@@ -138,6 +138,30 @@ test("unknown is never 0: a Mac that never sent, both of them, and a Mac that an
   expect([quiet.m1.now, quiet.m1.late, quiet.m4.now]).toEqual([1, false, null]);
 });
 
+test("without a heartbeat an expired last write leaves the same unknown answer as a cold start", async () => {
+  let now = SATURDAY + 37 * MIN, lookups = 0;
+  const last = now - 30 * DAY + H, words = () => ({ m1: null, m4: heardFrom(now).m4 });
+  const d = agentsDashboard({ now: () => now, words: words(), writes: [write("m1", "old", last)],
+    before: (sql) => { if (sql.includes("AS running,") && sql.includes(`Milli(${last})`)) lookups++; } });
+  expect((await settled(d)).m1).toEqual({ now: 1, hour: null, usual: null, heard: last, late: true });
+
+  now += 2 * H;
+  d.state.words = words();
+  d.state.writes = [write("m4", "here", now - MIN)];
+  const warm = await settled(d, again), cold = await answer({ now: () => now, words: words(), writes: d.state.writes });
+  expect(cold.m1).toEqual({ now: null, hour: null, usual: null, heard: null, late: false });
+  expect(cold.both).toEqual({ now: 1, hour: 1, usual: null });
+  expect(warm.m1).toEqual(cold.m1);
+  expect(warm).toEqual(cold);
+
+  const before = lookups;
+  expect(await settled(d, again)).toEqual(cold);
+  expect(lookups).toBe(before); // no more counts at the vanished write
+  d.state.writes.push(write("m1", "back", now - MIN));
+  const back = await settled(d, again);
+  expect([back.m1.now, back.m1.hour, back.m1.late, back.both.now]).toEqual([1, 1, false, 2]);
+});
+
 test("a closed day is read again now and then: rows that come after every good word still reach its bar and the usual hour", async () => {
   const start = SATURDAY + 37 * MIN;
   let now = start;
