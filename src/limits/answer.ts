@@ -213,8 +213,9 @@ function vendors(rows: VendorRow[], sessions: Level[], now: number, series: Retu
   const samples = (key: string) => vendorSamples(rows, key);
   const joined = series.codexSamples(rows, sessions);
   const single = (provider: string, name: string, readings: Sample[], key: string) => ({ provider, name, accounts: 1,
-    limits: [limit("weekly", name, [{ account: provider, rows: readings, windowMs: vendorWindowMs(windowOf(rows, key)) }],
-      now, undefined, undefined, undefined, usualOf(provider + "/weekly", meterKey(rows, key)))] });
+    // `meter`: which one the line is of. The earlier days a page holds are good only for the same one.
+    limits: [{ ...limit("weekly", name, [{ account: provider, rows: readings, windowMs: vendorWindowMs(windowOf(rows, key)) }],
+      now, undefined, undefined, undefined, usualOf(provider + "/weekly", meterKey(rows, key))), ...(windowOf(rows, key) ? { meter: meterKey(rows, key) } : {}) }] });
   const limits = (["gemini", "other"] as const).map(id => {
     const key = "antigravity-" + id;
     const windows = samples(key + "-5h"), short = windows.at(-1);

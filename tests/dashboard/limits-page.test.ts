@@ -401,5 +401,7 @@ test("the furthest step back holds the oldest reading; other accounts are told b
   const same = (a: any, b: any) => TL.samePools(TL.poolsOf(a), TL.poolsOf(b));
   expect([same(answer("c"), answer("c")), same(answer("c"), answer(undefined)), same(answer(undefined), answer("c"))]).toEqual([true, true, true]);
   expect([same(answer("c"), answer("e")), same(answer("c"), answer("c", 2))]).toEqual([false, false]);
+  const on = (meter?: string) => { const a = answer("c"); (a.cards[0]!.limits[0] as any).meter = meter; return a; };
+  expect([same(on("codex 7d"), on("codex 7d")), same(on("codex 7d"), on()), same(on(), on("codex 5h")), same(on("codex 7d"), on("codex 5h"))]).toEqual([true, true, true, false]);
   expect([2, 4].map((d) => TL.goodFor({ before: now - d * DAY }, now) / 60_000)).toEqual([10, 1440]);
 });

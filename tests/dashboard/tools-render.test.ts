@@ -7249,12 +7249,13 @@ for (const refuse of [false, true]) routeTest("a pre-switch reply in another tab
     const result = refuse ? "Not confirmed" : "Off";
     expect(await until(shared, state, value => value === result)).toBe(result);
     expect(Number(await shared.evaluate('localStorage.getItem("tokenlayer.route.changed")'))).toBeGreaterThan(ROUTE_NOW);
+    // It lands before this tab is looked at again: from then on the tab has a question of its own, which is kept back.
+    s.state.hold = true;
+    held.resolve();
+    expect((await routeView(x => !x.busy || s.state.held.length > 0)).order).toMatchObject({ state: "Not confirmed", press: null });
   } finally { await shared.evaluate("window.other?.close(); true"); }
   await until(shared, "JSON.stringify(document.hidden)", hidden => !hidden);
-  s.state.hold = true;
-  held.resolve();
-  // The held Refresh has either finished or asked again. Keep that next answer back too.
-  const m = await routeView(x => !x.busy || s.state.held.length > 0);
+  const m = await routeRead();
   expect([m.order.state === "On", m.order.press === "Turn off"]).toEqual([false, false]);
   expect(m.order).toMatchObject({ state: "Not confirmed", press: null });
   expect(m.cards.map(c => c.left)).toEqual(["24% left", "96% left"]);
@@ -7314,11 +7315,14 @@ routeTest("a second tab after an Off the hub refused: no order is claimed and no
   await shared.goto(s.url); // nothing of this browser is drawn: only the server's answer
   const m = await routeView((x) => !x.busy && x.cards.length === 2);
   expect(m.order).toMatchObject({ state: "Not confirmed", since: "", press: null });
-  expect(m.cards.map((c) => [c.left, c.note.includes("Serving"), c.soft])).toEqual([["24% left", false, ["No plan until the hub is read again"]], ["96% left", false, []]]);
+  expect(m.cards.map((c) => [c.left, c.note.includes("Serving"), c.words, c.soft])).toEqual(["24% left", "96% left"].map((left) => [left, false, [], ["No plan until the hub is read again"]]));
   s.state.deaf = s.hub.stuck = false;
   setSystemTime(ROUTE_NOW + 16_000);
   await press("#refresh-now");
-  expect((await routeView((x) => !x.busy && x.order.state === "On")).order.press).toBe("Turn off");
+  // Read again, the hub still has the order it had, and Off is still asked for: that is said, with the button.
+  const read = await routeView((x) => !x.busy && x.order.press !== null);
+  expect(read.order).toMatchObject({ state: "Not confirmed", press: "Turn off", notice: expect.stringContaining("The hub says:") });
+  expect(read.cards[0]!.note).toStartWith("Serving now");
 });
 
 routeTest("a change that failed is said, and stays said, beside what the hub has", async (s) => {

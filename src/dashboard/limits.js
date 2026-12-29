@@ -146,6 +146,7 @@
     resets: list(l.resets, (r) => ({ account: word(r.account), t: time(r.t), gain: num(r.gain) })), empty_at: orNull(l.empty_at, time),
     unused_at_reset: orNull(l.unused_at_reset, (u) => ({ t: time(u.t), left: num(u.left) })), hold: orNull(l.hold, (h) => ({ until: time(h.until) })),
     each: list(l.each, (e) => ({ account: word(e.account), left: orNull(e.left, num), reset: orNull(e.reset, time), serving: flag(e.serving), blocked_by: blocker(e.blocked_by) })),
+    ...(l.meter === undefined ? {} : { meter: word(l.meter) }), // which one the line is of, where an account can change it
     // An answer kept from before there was an average week has none.
     average: orNull(l.average ?? null, (a) => ({ weeks: num(a.weeks), per_h: num(a.per_h), empty_at: orNull(a.empty_at, time), future: line(a.future) })) });
   /** A copy of the answer with only the fields this page draws, its cards in the page's order; null when any of them is
@@ -174,11 +175,12 @@
   }
   /** How long an earlier stretch on the page is good for: as the server's days (src/limits/earlier.ts), which change with late rows. */
   const goodFor = (s, now) => now - s.before < 3 * DAY ? H / 6 : DAY;
-  /** Whose limits an answer tells of, by provider: `size` is what its lines are drawn on, `who` its accounts. */
-  const poolsOf = (a) => Object.fromEntries(a.cards.map((c) => [c.provider, { size: [c.accounts, ...c.limits.map((l) => l.capacity)].join(),
+  /** Whose limits an answer tells of, by provider: `size` is what its lines are drawn on, `meter` which ones they
+   * are of, `who` its accounts. */
+  const poolsOf = (a) => Object.fromEntries(a.cards.map((c) => [c.provider, { size: [c.accounts, ...c.limits.map((l) => l.capacity)].join(), meter: c.limits.map((l) => l.meter || "").join(),
     who: Object.entries(c.who).map(([id, w]) => `${id} ${w.handle || ""}`).sort().join() }]));
-  /** Whether both are the same accounts. An answer that names nobody says nothing against it. */
-  const samePools = (a, b) => Object.keys(b).every((p) => !a[p] || a[p].size === b[p].size && (!a[p].who || !b[p].who || a[p].who === b[p].who));
+  /** Whether both are the same accounts and meters. An answer that names nobody, or no meter, says nothing against it. */
+  const samePools = (a, b) => Object.keys(b).every((p) => !a[p] || a[p].size === b[p].size && ["who", "meter"].every((k) => !a[p][k] || !b[p][k] || a[p][k] === b[p][k]));
   /** The furthest step back that has a day with a reading in it. */
   const furthest = (now, oldest) => Math.max(0, Math.ceil((now - BEFORE - oldest) / WEEK));
   /** The two weeks on the ruler, `weeks` weeks before today's, and the midnights in them. */
@@ -654,7 +656,7 @@
       tried.clear();
       if (onWay) onWay.abort();
     }
-    for (const p of Object.keys(next)) pools[p] = { size: next[p].size, who: next[p].who || (pools[p] ? pools[p].who : "") };
+    for (const p of Object.keys(next)) { const { size, who, meter } = next[p], was = pools[p] || { who: "", meter: "" }; pools[p] = { size, who: who || was.who, meter: meter || was.meter }; }
     if (!cards().length) $("cards").replaceChildren(...a.cards.map(build)); // always the same four: they stay, and are filled anew
     tell();
     void readEarlier();
@@ -728,11 +730,14 @@
   let fetching = false;
   /** A stretch in which a limit could not be read, though a newer answer than the one it was asked under may know more. Once a minute. */
   const lacks = (s) => answer.at > s.under && Date.now() - s.asked >= 55e3 && Object.values(s.cards).some((c) => Object.values(c).some((l) => !l.past));
+  /** The stretches to keep good: those on the page. With no reading in the store none can be shown, and the one that said so
+   * is asked again in their place, or Earlier stayed off for good. */
+  const looked = () => oldest === Infinity ? held : got.map(({ s }) => s);
   /** The next stretch to ask for, by where it ends: what the shown days still miss, else one of them that is wanted anew, lacks a limit or is too old. */
   function nextEarlier() {
     if (open !== null && !tried.has(askUpTo(open))) return askUpTo(open);
-    const old = got.find(({ s }) => !tried.has(s.before) && (again.has(s.before) || lacks(s) || Date.now() - s.read >= goodFor(s, Date.now())));
-    return old ? old.s.before : null;
+    const old = looked().find((s) => !tried.has(s.before) && (again.has(s.before) || lacks(s) || Date.now() - s.read >= goodFor(s, Date.now())));
+    return old ? old.before : null;
   }
   /** Reads what `nextEarlier` names, one stretch after the other. One that failed is asked for again with the next minute,
    * step or Refresh. What was read stays drawn until its new answer is there, so the same days are there at once the next time. */
@@ -786,7 +791,7 @@
   async function refresh() {
     if (refreshing) return;
     busy(refreshing = true);
-    for (const { s } of got) again.add(s.before);
+    for (const s of looked()) again.add(s.before);
     void readEarlier();
     const agy = post("/api/refresh", { provider: "antigravity" }, AbortSignal.timeout(75e3)).then((r) => r.ok, () => false);
     await ask(true);
