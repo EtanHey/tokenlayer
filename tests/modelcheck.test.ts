@@ -517,6 +517,22 @@ test("saved readings keep a full week and a recent answer beside a broken entry"
   expect(savedLog(f)).toEqual(["Saved account readings: skipped invalid data in one or more entries"]);
 });
 
+test("saved readings silently skip a removed account and an old index without hiding stale accounts", async () => {
+  using f = fixture();
+  f.options.get = covered;
+  const now = f.options.now, saved = JSON.parse(storedWeek(now));
+  saved.recovery.c = { ...saved.recovery.a, index: "c", answeredAt: now.getTime() };
+  saved.baseline.d = { auth_index: "d" };
+  saved.recovery.d = { ...saved.recovery.a, index: "old", answeredAt: now.getTime() };
+  writeFileSync(f.options.stored, JSON.stringify(saved));
+  f.options.accounts = [account("b", now, 1, { priority: 100 }),
+    ...["a", "c", "d"].map(id => account(id, now, 0, { quota: null }))];
+  expect(await check(f.routed)).toBe(1);
+  expect(f.alarm()).not.toContain(labelHash("a"));
+  for (const id of ["c", "d"]) expect(f.alarm()).toContain("ACCOUNT STALE: claude " + labelHash(id));
+  expect(savedLog(f)).toEqual([]);
+});
+
 test("saved readings reject a recovery list even when its positions match account IDs", async () => {
   using f = fixture();
   f.options.get = covered;
