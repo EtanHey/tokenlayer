@@ -112,8 +112,42 @@ describe("ordinary relabelling of legacy T3 rows the rollup wrote", () => {
       expect(after).toEqual(stored);
       expect(plan.rows).toEqual([]);
       expect(plan.held.map(h => [h.project, h.reason, h.warning]).sort()).toEqual([
-        ["A", "would-lower", undefined], ["B", "unverified-source", undefined],
+        ["A", "would-lower", kept], ["B", "unverified-source", undefined],
       ]);
+      state = after;
+    }
+  });
+
+  test("daily moves: a withheld twin keeps a legacy sender skipped by the first pass", () => {
+    const sender = usage("C", 50, "claude");
+    const stored = [old, twin, sender];
+    const computed = [a, { ...sender, project: "A" }];
+    let state = stored;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { after, plan } = run(state, computed);
+      expect(after.reduce((sum, r) => sum + r.input_tokens, 0)).toBe(650);
+      expect(after).toEqual(stored);
+      expect(plan.rows).toEqual([]);
+      expect(plan.held.find(h => h.project === "C")?.reason).toBe("would-lower");
+      expect(plan.held.find(h => h.project === "A")?.warning).toBe(kept);
+      state = after;
+    }
+  });
+
+  test("daily moves: a withheld twin blocks D to C to A but leaves E to F alone", () => {
+    // C looks balanced because D replaces all five counters. Visit D's move first.
+    const upstream = agy(50, { project: "D" });
+    const middle = row(50, { project: "C", harness: "claude" });
+    const independent = row(7, { project: "E", client: "t3-stamped" });
+    const destination = { ...independent, project: "F" };
+    const retained = [upstream, middle, old, twin];
+    const computed = [{ ...upstream, project: "C" }, { ...middle, project: "A" }, a, destination];
+    let state = [...retained, independent];
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { after, plan } = run(state, computed);
+      expect(plan.rows).toEqual([destination]);
+      expect(after).toEqual([...retained, destination]);
+      expect(plan.held.map(h => h.project).sort()).toEqual(["A", "B", "C", "D"]);
       state = after;
     }
   });

@@ -122,7 +122,7 @@ export function planRollupWrites(input: RollupPlanInput): RollupPlan {
 
   // Only release a loss against an independently publishable destination. Other gains never inherit a hold.
   const unverified = new Set<string>();
-  const recheck = new Set<string>();
+  const ambiguousRelabels = new Set<string>();
   const moved = new Map<Change, string>();
   const labels = groupBy(changes.values(), c => unitLabel(c.row));
   const t3Units = groupBy([...changes.values()].filter(c => isT3(c.row)), c => unitOf(c.row));
@@ -148,7 +148,7 @@ export function planRollupWrites(input: RollupPlanInput): RollupPlan {
     if (loss.row.source !== "rollup") {
       if (exact.length === 1 && !computed.has(dailyRowKey(loss.row))) {
         unverified.add(dailyRowKey(match.row)).add(dailyRowKey(loss.row));
-        if (balancedRelabels.has(match.family)) recheck.add(match.family);
+        if (balancedRelabels.has(match.family)) ambiguousRelabels.add(match.family);
       }
       continue;
     }
@@ -156,22 +156,23 @@ export function planRollupWrites(input: RollupPlanInput): RollupPlan {
       match.delta.every((n, i) => n + delta[i]! >= 0))) moved.set(loss, match.family);
   }
 
-  // A withheld twin cannot balance a local relabel. A new hold also blocks
-  // moves into that family, so settle those holds before releasing any losses.
-  const stillLowers = (f: string) => lowers(families.get(f)!.filter(c => {
-    const destination = moved.get(c);
-    return (destination === undefined || held.has(destination)) && !unverified.has(dailyRowKey(c.row));
-  }));
-  let previousSize: number;
-  do {
-    previousSize = held.size;
-    for (const f of recheck) {
-      if (!held.has(f) && stillLowers(f)) held.set(f, "would-lower");
-    }
-  } while (held.size > previousSize);
-
+  // Check local balances without withheld twins, assuming recorded moves can land.
+  for (const f of ambiguousRelabels) held.set(f, "would-lower");
   for (const [f, reason] of held) {
-    if (reason === "would-lower" && !stillLowers(f)) held.delete(f);
+    if (reason !== "would-lower") continue;
+    const remaining = families.get(f)!.filter(c => !moved.has(c) && !unverified.has(dailyRowKey(c.row)));
+    if (!lowers(remaining)) held.delete(f);
+  }
+
+  // A newly held destination must keep every sender, even one skipped above
+  // or balanced by another move. Map iteration visits those senders in turn.
+  if (ambiguousRelabels.size && moved.size) {
+    const incoming = groupBy(moved, ([, destination]) => destination);
+    for (const destination of held.keys()) {
+      for (const [loss] of incoming.get(destination) ?? []) {
+        if (!held.has(loss.family)) held.set(loss.family, "would-lower");
+      }
+    }
   }
 
   const owned = new Set(stored.map(dailyRowKey));
@@ -182,10 +183,10 @@ export function planRollupWrites(input: RollupPlanInput): RollupPlan {
     const { machine, day, client, project, model } = (own.find(c => isGits(c.row)) ?? losses[0] ?? own[0]!).row;
     const item: HeldGroup = { machine, day, client, project, model, reason };
     const warnings = losses.flatMap(c => {
-      // Local twins are withheld together. A different project may still publish
-      // part of the same usage, even on a retry when its delta is zero.
-      const split = isGeneric(c.row) && own.some(d => isNewLabel(d.row));
-      if (isGeneric(c.row) && !t3Units.get(unitOf(c.row))?.some(d => {
+      // A retained backfill can duplicate a local relabel even if nothing was published.
+      const ambiguous = ambiguousRelabels.has(f);
+      const split = isGeneric(c.row) && (ambiguous || own.some(d => isNewLabel(d.row)));
+      if (isGeneric(c.row) && !ambiguous && !t3Units.get(unitOf(c.row))?.some(d => {
         const key = dailyRowKey(d.row);
         // A later hold preserves a previously published row in another project.
         return computed.has(key) && !unverified.has(key) &&
