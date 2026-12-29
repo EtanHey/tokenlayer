@@ -64,6 +64,23 @@ test("a valid event missing only its newline keeps its original bytes", async ()
   expect(logs).toEqual([]);
 });
 
+test("one tail read EIO after a newline does not insert an empty event", async () => {
+  const first = row("first"), next = row("next");
+  event(first, path);
+  const read = spyOn(fs, "readSync").mockImplementationOnce(() => {
+    throw Object.assign(Error("read failed"), { code: "EIO" });
+  });
+  try {
+    event(next, path);
+    expect(read).toHaveBeenCalled();
+  } finally { read.mockRestore(); }
+  await ship();
+  await ship();
+  expect(sent).toEqual([["first", "next"]]);
+  expect(contents()).toBe(JSON.stringify(first) + "\n" + JSON.stringify(next) + "\n");
+  expect(logs).toEqual([]);
+});
+
 test("a pinned batch retries unchanged before the new event", async () => {
   event(row("old"), path);
   let token: string | undefined;

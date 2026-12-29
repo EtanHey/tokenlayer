@@ -1,4 +1,5 @@
 import {
+  readFileSync,
   writeFileSync,
   renameSync,
   mkdirSync,
@@ -69,6 +70,31 @@ export async function locked<T>(
 export const eventPath = () =>
   process.env.TOKENLAYER_FABLE_EVENTS ??
   join(homedir(), ".local/state/tokenlayer/fable/events.jsonl");
+
+/** Under the controller lock, recover an append interrupted before the debt was cleared. */
+export function retryEvent(value: unknown, path = eventPath()) {
+  let lines: string[];
+  try {
+    lines = readFileSync(path, "utf8").split("\n");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return event(value, path);
+  }
+  const line = JSON.stringify(value);
+  if (lines.at(-1) === line) {
+    // The shipper needs the delimiter. Keep the exact payload and its event ID.
+    const fd = openSync(path, "a", 0o600);
+    try {
+      appendFileSync(fd, "\n");
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } else if (!lines.includes(line)) {
+    event(value, path);
+  }
+}
+
 export function event(value: unknown, path = eventPath()) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   let fd: number;
