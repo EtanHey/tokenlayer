@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import fixture from '../fixtures/steer/credentials-live-redacted.json';
+import { currentReadings } from '../../src/fable/current-readings';
 import { enrich } from '../../src/usage/projection';
 import { routingEnvelope } from '../../src/usage/recovery-transfer';
 import { snapshot, staleSnapshot } from '../../src/usage/snapshot';
@@ -81,6 +82,39 @@ for (const window of ['5h', '7d']) {
     }
   });
 }
+const unified = 'anthropic-ratelimit-unified-';
+const representativeWeek = {
+  [unified+'5h-utilization']:'0.2', [unified+'5h-reset']:String(now/1000+120),
+  [unified+'representative-claim']:'seven_day', [unified+'utilization']:'0.99',
+};
+for (const claim of ['seven_day', '7d']) {
+  test(`representative weekly ${claim} keeps a Fable quota cooldown until reset in the writer`, () => {
+    const signals = {...representativeWeek, [unified+'representative-claim']:claim, [unified+'reset']:String(now/1000+30)};
+    const top = {...fb21, quota:{...fb21.quota, signals}, cooldowns:[fableCooldown]};
+    const files = [top, dc7e].map(c => currentReadings(undefined, c, now).shown);
+    expect(files[0]!.quota?.signals).toEqual(signals);
+    const choices = (at: number) => enrich({files}, [], at).accounts.map(c => [c.status, c.active]);
+    expect(choices(now)).toEqual([['rejected', false], ['allowed', true]]);
+    expect(choices(now+30_000)).toEqual([['allowed', true], ['allowed', false]]);
+  });
+}
+test('representative weekly evidence needs a live shared meter and yields to a direct reading', () => {
+  const live = {...representativeWeek, [unified+'reset']:String(now/1000+30)};
+  const below = {...live, [unified+'utilization']:'0.98'};
+  const pick = (signals: Record<string,string>, cooldown = fableCooldown) =>
+    active({...fb21, quota:{...fb21.quota, signals}, cooldowns:[cooldown]}, dc7e);
+  expect(pick(below)).toEqual([true, false]);
+  expect(pick(representativeWeek)).toEqual([true, false]);
+  expect(pick({...live, [unified+'reset']:String(now/1000-1)})).toEqual([true, false]);
+  expect(pick({...live, [unified+'representative-claim']:'seven_day_oi'})).toEqual([true, false]);
+  expect(pick({...live, ...fb21.quota.signals})).toEqual([true, false]);
+  const direct = {...below, ...fb21.quota.signals, [unified+'7d-utilization']:'0.99'};
+  expect(active({...fb21, quota:{signals:direct}, cooldowns:[fableCooldown]}, dc7e)).toEqual([false, true]);
+  expect(pick(live, {...fableCooldown, reason:'transient_error'})).toEqual([true, false]);
+  expect(pick(below, {...fableCooldown, model_key:ordinary[0]!})).toEqual([false, true]);
+  expect(active({...fb21, quota:{signals:live}, cooldowns:[fableCooldown]}, dc7e)).toEqual([true, false]);
+  expect(active({...fb21, quota:{...fb21.quota, signals:live}}, dc7e)).toEqual([true, false]);
+});
 for (const [name, block] of Object.entries({
   'credential scope': {cooldowns:[{...fableCooldown, scope:'credential'}]},
   'missing scope': {cooldowns:[{...fableCooldown, scope:undefined}]},
