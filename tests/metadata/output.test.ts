@@ -12,6 +12,14 @@ import { project } from "../../src/metadata/run";
 import { hash } from "../../src/metadata/stream";
 import { Database } from "bun:sqlite";
 import { pauseAtFirstWrite } from "./first-write";
+test("metadata rejects a writerless pipe without waiting", () => {
+  const pipe = join(input().dir, "pipe");
+  expect(Bun.spawnSync(["mkfifo", pipe]).exitCode).toBe(0);
+  const job = Bun.spawnSync([process.execPath, "-e",
+    'import {records} from "./src/metadata/stream"; records(process.argv[1], {peak:0}).next()', pipe],
+    { timeout: 2000, killSignal: "SIGKILL" });
+  expect(job.stderr.toString()).toContain("input must be a regular file");
+});
 function input(rows=1, limits: Record<string,unknown>={}) {
   const dir=mkdtempSync(join(tmpdir(),"metadata-output-")), path=join(dir,"input");
   tempDirs.add(dir);

@@ -1,9 +1,32 @@
 import { expect, test } from 'bun:test';
+import { linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { parseVendorLogs, dedupeVendorReadings, insertVendorBackfill } from '../../src/lib/vendor-backfill';
 
 // Short numeric clauses from private triage logs; no titles, names, emails or keys.
 const day = `${new Date().getUTCFullYear()}-01-16`;
 const file = `${day}-TRIAGE-LOG.md`;
+test('dry-run manifest refuses every alias of a triage log', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vendor-')), log = join(dir, file);
+  const run = (out:string) => Bun.spawnSync([process.execPath, 'scripts/backfill-vendor-history.ts',
+    '--input', dir, '--manifest', out, '--dry-run', '--url', 'http://localhost:1'], {env:{HOME:dir}});
+  try {
+    writeFileSync(log, 'only copy');
+    linkSync(log, join(dir,'hard'));
+    symlinkSync(log, join(dir,'soft'));
+    for (const out of [log, dir+'/./'+file, join(dir,'hard'), join(dir,'soft')]) {
+      const job = run(out);
+      expect(readFileSync(log,'utf8')).toBe('only copy');
+      expect(job.stderr.toString()).toContain('manifest conflicts with input');
+      expect(job.exitCode).toBe(1);
+    }
+    const old = join(dir,'manifest');
+    writeFileSync(old,'old');
+    expect(run(old).exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(old,'utf8')).summary.mode).toBe('dry-run');
+  } finally { rmSync(dir,{recursive:true}); }
+});
 const parse = (body:string) => parseVendorLogs([{file,text:body}]);
 const line = (s:string) => `00:17 IST RUN: ${s}`;
 

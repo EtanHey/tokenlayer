@@ -23,6 +23,21 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 const drain = () => drainOnce({ machine: "fixture", roots: [dir], maxDepth: 1, statePath,
   clickhouse: { async insert(_, rows) { sent.push(...rows as SystemoneCall[]); } } });
 
+test("Jev refuses invalid depth and preserves root-only and default scans", () => {
+  writeFileSync(b, reservation);
+  const run = (depth?: string) => Bun.spawnSync([process.execPath, "src/jev/main.ts", "--dry-run"], {
+    env: { HOME: dir, TOKENLAYER_ENV_FILES: "", TOKENLAYER_MACHINE: "fixture", TOKENLAYER_JEV_ROOTS: dir,
+      TOKENLAYER_JEV_STATE: statePath, TOKENLAYER_JEV_MAX_DEPTH: depth, CLICKHOUSE_URL: "http://localhost:1" },
+  });
+  for (const depth of ["oops", "-1", "1.5", "Infinity"]) {
+    const job = run(depth);
+    expect(job.exitCode).toBe(2);
+    expect(job.stderr.toString().trim()).toMatch(/^tokenlayer-jev: TOKENLAYER_JEV_MAX_DEPTH .+$/);
+  }
+  for (const depth of ["", "0"]) expect(run(depth).stdout.toString()).toContain("ledgers=0");
+  expect(run().stdout.toString()).toContain("ledgers=1");
+});
+
 test("the job logs ledger loss once and logs recovery once", async () => {
   writeFileSync(a, reservation);
   await drain();
