@@ -5,7 +5,7 @@ import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import { constants as osConstants, homedir } from "node:os";
 import { join } from "node:path";
 import { writeErr, writeOut } from "../lib/egress";
-import { flockLock } from "../lib/flock";
+import { flockHeld, flockLock } from "../lib/flock";
 
 export const AGY_POOLS = [["gemini", "Gemini models"], ["other", "Claude and GPT models"]] as const;
 export type PoolId = typeof AGY_POOLS[number][0];
@@ -382,7 +382,8 @@ export async function refreshAgy(o: ReadOptions & { dir?: string; waitMs?: numbe
   const ran = await runOnce(o);
   if (ran.error !== "busy") return report(ran.file, null);
   const lock = join(dir, "agy-quota.lock"), until = performance.now() + (o.waitMs ?? JOIN_WAIT_MS);
-  const held = () => stat(lock).then(() => true, () => false);
+  // The scheduler owns the flock before it creates the PID marker. It can also finish between polls.
+  const held = () => stat(lock).then(() => true, () => flockHeld(lock + ".flock"));
   while (performance.now() < until && await held()) await new Promise(r => setTimeout(r, o.pollMs ?? 250));
   const f = await readAgyFile(agyFile(dir));
   // Only an attempt that finished after this request counts as its answer.
