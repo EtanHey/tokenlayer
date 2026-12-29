@@ -8,7 +8,7 @@ import { loadEnvFiles } from "../lib/env";
 import { sanitizeNaming, writeOut } from "../lib/egress";
 import { flockLock } from "../lib/flock";
 import { claude } from "../usage/recovery-transfer";
-import { accountLabel, isOff, storedAnswers, storedFull, troubles, valid, type Trouble } from "./accounts";
+import { accountLabel, isOff, storedReadings, troubles, valid, type Trouble } from "./accounts";
 import { dailyCodexLong, readLive } from "./codex-long";
 
 const repo = "pingdotgg/t3code";
@@ -125,13 +125,15 @@ export async function check(o: Options) {
   try {
     const { files } = await askHub("/v8/management/credentials", o.target.mgmtKeyVar) as { files: unknown[] };
     const now = o.now.getTime();
-    let full = new Set<string>(), answered = new Set<string>();
-    // Without the file, only the hub's own readings count.
+    const warn = (reason: string) => o.log("Saved account readings: " + reason);
+    let stored: unknown;
     try {
-      const stored: unknown = JSON.parse(readFileSync(o.stored, "utf8"));
-      full = storedFull(stored, now);
-      answered = storedAnswers(stored, now);
-    } catch {}
+      stored = JSON.parse(readFileSync(o.stored, "utf8"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+        warn(error instanceof SyntaxError ? "invalid JSON" : "could not read the file");
+    }
+    const { full, answered } = storedReadings(stored, now, warn);
     // The account list does not say which models are excluded on an account, by the controller or by hand; this list does.
     // It only ever silences an alarm, so one that cannot be read is logged and leaves the alarm on.
     const models = new Map<string, string[]>();
