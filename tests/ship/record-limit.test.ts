@@ -58,7 +58,6 @@ test("long JSONL uses bounded LF searches even with a late delimiter", () => {
     } });
     guard(chunk);
   }
-  console.log({ iterations, searches: windows.length, windows });
   expect(iterations).toBe(0);
   expect(windows).toEqual([32768, line.length + 1 - 32768, line.length + 1]);
   windows.length = 0;

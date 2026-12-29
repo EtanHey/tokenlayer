@@ -83,7 +83,7 @@ test("--once succeeds on an empty queue", async () => {
   expect(await run(200)).toEqual({ code: 0, error: "" });
 });
 
-test.each(["15s", "0", "-1", "Infinity"])("daemon refuses interval %s before polling", async interval => {
+test.each(["", "15s", "0", "-1", "Infinity"])("daemon refuses interval %s before polling", async interval => {
   const result = await run(200, interval);
   expect(result.code).toBe(2);
   expect(result.error).toMatch(/^tokenlayer-drain: TOKENLAYER_DRAIN_INTERVAL_MS .+$/);
