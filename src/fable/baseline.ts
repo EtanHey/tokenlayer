@@ -115,7 +115,12 @@ export async function migrate(
   return s;
 }
 /** Explicit adoption resets only the named credential, then records its full API catalog. */
-export async function adopt(s: State, hub: ExecutorHub, name: string) {
+export async function adopt(
+  s: State,
+  hub: ExecutorHub,
+  name: string,
+  persist: (state: State) => void,
+) {
   const before = (await hub.observations()).find(
     (c) => c.id === name || c.name === name,
   );
@@ -127,6 +132,10 @@ export async function adopt(s: State, hub: ExecutorHub, name: string) {
   )
     throw Error("third credential adoption refused");
   await hub.patch(before.id, { excluded_models: null, priority: null });
+  // The clear invalidates the old routing even if the next read fails.
+  s.applied = "UNKNOWN";
+  s.reason = "baseline adoption unconfirmed";
+  persist(s);
   const models = await hub.catalog(before.id);
   const after = (await hub.observations()).find((c) => c.id === before.id);
   if (!after || digest(before) !== digest(after) || after.priority != null)
@@ -139,7 +148,7 @@ export async function adopt(s: State, hub: ExecutorHub, name: string) {
     "explicit CLI baseline adoption",
   );
   s.schemaVersion = 2;
-  s.applied = "UNKNOWN";
   s.reason = "baseline adopted; routing not confirmed";
   delete s.pending;
+  persist(s);
 }

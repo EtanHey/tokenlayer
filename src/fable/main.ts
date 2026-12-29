@@ -140,8 +140,7 @@ async function tick() {
     if (command === "baseline") {
       if (resetAction !== "adopt" || !flags.get("--credential"))
         throw Error("baseline adopt requires credential");
-      await adopt(s, hub, flags.get("--credential")!);
-      save(s);
+      await adopt(s, hub, flags.get("--credential")!, save);
       return;
     }
     if (command === "resets") {
