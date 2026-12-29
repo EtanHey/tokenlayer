@@ -289,7 +289,7 @@
     at.style.left = mid + "px";
     // A day half under the label would read as another word.
     ds.map((d) => Math.abs(parseFloat(d.style.left) - mid) < half + d.offsetWidth / 2 + 2).forEach((on, n) => ds[n].classList.toggle("under", on));
-    const why = without(p), miss = p.uncovered.map((k) => SPLITS.agent.find(([x]) => x === k)[1]);
+    const why = without(p), miss = p.uncovered.filter((k) => !p.agents[k]).map((k) => SPLITS.agent.find(([x]) => x === k)[1]);
     const rows = why ? [] : inOrder(by === "model" ? Object.entries(p.models).sort((x, y) => y[1] - x[1]).slice(0, 6).map(([id, n]) => [family(id), modelName(id), tok(n)])
       : split3(p, by, family).map(([k, name, n]) => [k, name, tok(n)]));
     const more = by === "model" && !why ? Object.keys(p.models).length - rows.length : 0, notes = [more > 0 && `and ${more} more`, miss.length && `Not recorded yet: ${miss.join(", ")}`].filter(Boolean);

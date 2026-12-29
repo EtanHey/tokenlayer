@@ -376,16 +376,22 @@ export function createHandler(o: {
         const { mode } = body;
         if (mode !== "off" && mode !== "partition")
           return json({ error: "Choose whether to turn the Fable split on or off." }, 400);
-        // When it was over, on this clock: what was read of the hub before that is the order of before.
-        const over = (answer: Response) => { answer.headers.set("X-Tokenlayer-At", String(routingPage.switched(mode === "off"))); return answer; };
+        // When it was over, on this clock: what was read of the hub before that is the order of before. `applied`: what the hub
+        // confirmed; without it nobody knows the order until the hub is read again.
+        const over = (answer: Response, applied?: string) => {
+          const done = mode === "off" ? applied === "OFF" : ["ON", "ON_WAIT_AT_CAP", "DEGRADED"].includes(applied ?? "");
+          answer.headers.set("X-Tokenlayer-At", String(routingPage.switched(done ? mode === "off" : null)));
+          return answer;
+        };
         try {
-          return over(await locked(async () => {
+          const { answer, applied } = await locked(async () => {
             const s = await applyRouting(load(), mode, o.hub, {
               account: o.fableAccount, path, events: o.events, who: "dashboard",
               ch: o.ch.insert ? { insert: o.ch.insert.bind(o.ch) } : undefined,
             });
-            return json(routingState(s));
-          }, path));
+            return { answer: json(routingState(s)), applied: s.applied };
+          }, path);
+          return over(answer, applied);
         } catch {
           return over(json({ error: "The hub could not confirm the change." }, 503));
         }

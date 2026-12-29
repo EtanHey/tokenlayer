@@ -68,7 +68,8 @@ level now and end by the same rules; only the pace differs. One definition holds
 `average` is `{weeks, per_h, empty_at, future}`. `future` starts at the forecast's first point and ends where the line runs
 out (`empty_at`), else at the reset that ends the running week, with two accounts the later one, at the level before it. A reset further away than the ten drawn days (a monthly meter)
 is not reached: then it ends with them.
-Like the forecast it knows resets, both accounts, the order they serve in, cooldowns and the five-hour limit; for Fable it
+A Cursor or Codex meter refills after its own length (five hours, a week, 30 days); one whose length is missing or not known
+counts as weekly. Like the forecast the average knows resets, both accounts, the order they serve in, cooldowns and the five-hour limit; for Fable it
 stops where All models runs out at its own average. It is null too when the level is not known, nobody can serve now or the
 vendor names no reset. The rest of the answer does not depend on it. Earlier weeks have no forecast, so no `average`.
 

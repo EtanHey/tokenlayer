@@ -130,3 +130,30 @@ test('a confirmed pair survives dashboard restart and a changed local sign-in ne
     rmSync(dir, {recursive:true, force:true});
   }
 });
+
+test('a matched pair that could not be saved is saved with a later match, and then survives a restart without network', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'account-pair-unsaved-')), cache = join(dir, 'caches'), now = Date.now();
+  const disk = join(dir, 'vendor-account-pairs.json'), remote = '2'.repeat(32);
+  try {
+    mkdirSync(cache);
+    accountKey(dir);
+    writeFileSync(join(cache, 'codex.json'), JSON.stringify({driver:'codex', instanceId:'codex', enabled:true, status:'ready', checkedAt:new Date(now).toISOString(),
+      auth:{status:'authenticated', email:'someone@example.com'}}));
+    let asked = 0;
+    const pair = localVendorSource(cache, dir, async (_id, _remote, key) => { asked++; return (await readVendors(cache, now, dir, key)).codex!.account_proof ?? null; });
+    const local = (await pair.read(now)).codex!.account_handle!;
+    mkdirSync(disk); // nothing can be put in its place
+    expect(await pair.match('codex', local, remote)).toBe(true);
+    expect(statSync(disk).isDirectory()).toBe(true);
+    rmSync(disk, {recursive:true});
+    expect(await pair.match('codex', local, remote)).toBe(true);
+    const restarted = localVendorSource(cache, dir, async () => null);
+    expect(await restarted.match('codex', local, remote)).toBe(true);
+    expect(asked).toBe(1); // the answer is known: only the saving was missing
+    const saved = statSync(disk).mtimeMs, ino = statSync(disk).ino;
+    await pair.match('codex', local, remote);
+    expect([statSync(disk).mtimeMs, statSync(disk).ino]).toEqual([saved, ino]); // once saved, it is left alone
+  } finally {
+    rmSync(dir, {recursive:true, force:true});
+  }
+});

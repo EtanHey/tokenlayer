@@ -247,6 +247,30 @@ test("after a change what was read of the hub before it is not said any more, al
   expect((await d.settled(true)).order).toMatchObject({ state: "off", off: true, rule: "off" });
 });
 
+test("a change the hub refused claims neither order until the hub was read again", async () => {
+  let deaf = false, now = Date.now();
+  Date.now = () => now;
+  const d = dashboard({ look: () => { if (deaf) throw Error("silent"); } });
+  const was = await d.settled(), token = /name="csrf-token" content="([^"]+)"/.exec(await (await d.ask("/routing")).text())![1]!;
+  expect([was.order.state, "held" in was.order]).toEqual(["on", false]);
+  for (const mode of ["off", "partition"]) {
+    now += 11_000;
+    deaf = false;
+    await d.settled(true);
+    now += 1_000;
+    d.state.stuck = true; // the hub takes the change and reads back the old order
+    // The new order writes nothing where the hub has it already, so there the hub itself is away.
+    deaf = mode === "partition";
+    const r = await d.ask("/api/fable-split", { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": token, Origin: "https://dash.test" }, body: JSON.stringify({ mode }) });
+    expect([mode, r.status, Number(r.headers.get("X-Tokenlayer-At"))]).toEqual([mode, 503, now]);
+    deaf = true;
+    const a = await d.settled(true);
+    expect([mode, a.order.state, a.order.off, a.order.rule, a.order.since, a.order.held, a.order.at, a.accounts.map((c: any) => [c.serves, c.line.length])])
+      .toEqual([mode, "unknown", false, null, null, true, now, [[null, 0], [null, 0]]]);
+    expect(a.off).toEqual(was.off); // no stretch without an order is drawn up to now
+  }
+});
+
 test("a part that fails is named, keeps what it had, and holds nothing back", async () => {
   let broken = "";
   const d = dashboard({ before: (sql) => { if (broken && sql.includes(broken)) throw Error("Timeout exceeded"); }, look: () => { if (broken === "hub") throw Error("silent"); } });

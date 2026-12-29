@@ -77,7 +77,8 @@ export function limitsDashboard(o: Options = {}) {
   const real = o.now ?? Date.now;
   let last = 0, agyRead: string | null = null;
   const clock = () => { const t = real(); return last = t >= last && t - last < 500 ? last : t; };
-  const state = { scene: o.scene ?? "usual" as SceneName, collected: 0, emails: { ...EMAILS } as Record<keyof typeof EMAILS, string> };
+  // `unread`: the store cannot say yet since when it has readings. `codexShort`: Codex's last three hours are of its 5-hour window.
+  const state = { scene: o.scene ?? "usual" as SceneName, collected: 0, unread: false, codexShort: false, emails: { ...EMAILS } as Record<keyof typeof EMAILS, string> };
   const iso = (t: number) => new Date(t).toISOString();
   const scene = () => SCENES[state.scene] as Scene;
   const missing = (id: string) => state.scene === "unknown" && (id === "b" || id.startsWith("antigravity"));
@@ -88,7 +89,7 @@ export function limitsDashboard(o: Options = {}) {
     ["antigravity-other-weekly", "other", "7d"], ["antigravity-gemini-5h", "short", "5h"]] as const).flatMap(([vendor, key, window]) => missing(vendor) ? []
     : readings(scene()[key], now, ...(window === "5h" ? [20 * MIN, 5 * H] as const
       : [undefined, undefined, back ? DEPTH[vendor.startsWith("antigravity") ? "antigravity" : "vendor"] * 24 * H : undefined] as const)).filter((r) => window !== "5h" || r.at > now - 3 * H)
-      .map((r) => ({ vendor, window, at: r.at, pct: 100 - r.left, reset: r.reset })));
+      .map((r) => ({ vendor, window: vendor === "codex" && state.codexShort && r.at > now - 3 * H ? "5h" : window, at: r.at, pct: 100 - r.left, reset: r.reset })));
   const hub = { ...fakeHub(), observations: async () => o.silent?.() ? Promise.reject(Error("Hub unavailable")) : (["a", "b"] as const).map((id) => {
     const now = clock(), m = scene()[id], f = scene()[id === "a" ? "fableA" : "fableB"], base = observed(id);
     const quota = missing(id) ? undefined : { observed_at: iso(now - 40_000), signals: {
@@ -124,6 +125,7 @@ export function limitsDashboard(o: Options = {}) {
       if (/ORDER BY credential, meter, at/.test(sql)) return claude(clock(), back ? DEPTH.claude : undefined).filter(asked) as T[];
       if (/ORDER BY vendor, window, at/.test(sql)) return vendors(clock(), back).filter(asked) as T[];
       if (/min\((ts|observed_at)\)\) AS at/.test(sql)) {
+        if (state.unread) return [];
         if (sql.includes("proxy_usage")) {
           const first = new Map<string, { id: string; at: number; weekly_at: number | null }>();
           for (const { credential: id, meter, at } of claude(clock(), DEPTH.claude)) {

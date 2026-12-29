@@ -300,6 +300,15 @@ test("a bar from before an agent's own records start says so, and none after it 
   expect(old.coverage).toEqual([]);
 });
 
+test("an agent with a count is not called unrecorded in that bar or a later one, whatever its first day says", () => {
+  const monday = addDays(today, -((new Date(today + "T12:00:00Z").getUTCDay() + 6) % 7) - 7), day = (n: number) => addDays(monday, n);
+  const row = (period: string, client: string, harness: string, model: string) => ({ period, project: "tokenlayer", client, harness, model, input: 100, output: 0, cache_read: 0, cache_write: 0, reasoning: 0, messages: 1 });
+  const rows = [row(day(0), "claude-code", "claude", "claude-opus-5-5"), row(day(1), "t3-code", "t3", "GPT-6.1-SOL"), row(day(3), "codex-cli", "codex", "gpt-6.1-sol")];
+  const s = spendAll(rows, { today, now: Date.now(), first_day: day(0), updated: Date.now(), agent_first: `${day(0)}|${day(3)}|` }, "lastweek");
+  expect(s.periods.map(p => [p.agents.codex ?? 0, p.uncovered])).toEqual([[0, ["codex"]], [100, []], [0, []], [100, []], [0, []], [0, []], [0, []]]);
+  expect(s.coverage).toEqual([{ key: "codex", name: "Codex", first_day: day(1) }]);
+});
+
 // #304 review R1-4: exact model ids are arbitrary strings; ids that are also Object.prototype names keep their own counts.
 test("model ids named like Object.prototype members keep exact counts in every split", () => {
   const ids = ["__proto__", "constructor", "toString", "hasOwnProperty", "gpt-5.4"];
