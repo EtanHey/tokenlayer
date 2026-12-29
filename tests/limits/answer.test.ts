@@ -1,6 +1,9 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test";
 import { createHandler } from "../../src/dashboard/server";
+import { defaults } from "../../src/fable/core";
 import { labelHash } from "../../src/lib/hash";
+import { limitsAnswer } from "../../src/limits/answer";
+import { sessionsSQL } from "../../src/limits/earlier";
 import { DAY, H } from "../../src/limits/project";
 
 test("failed warmup retries on the first request, with Grok allowances and the All models block", async () => {
@@ -207,6 +210,77 @@ async function renewed(handler: (r: Request) => Promise<Response>) {
 // At 00:10 UTC the average week also reads the newly closed day.
 const midnight = () => Math.floor(Date.now() / DAY) * DAY;
 const afternoon = () => midnight() + 13 * H;
+
+type CodexRow = { vendor: string; window: string | null; at: number; pct: number; reset: number };
+type Session = { machine: string; at: number; pct: number };
+function codexReadings(vendors: CodexRow[], sessions: Session[], average = false) {
+  return limitsAnswer({ async queryJSON<T>(sql: string): Promise<T[]> {
+    if (sql.includes("proxy_usage")) return [];
+    if (sql.includes("min(observed_at)")) return [{ id: "codex", at: vendors[0]!.at }] as T[];
+    const [from, until] = [...sql.matchAll(/fromUnixTimestamp64Milli\((\d+)\)/g)].map(m => Number(m[1]));
+    const rows = sql.includes("session_events") ? sessions : vendors;
+    return rows.filter(r => r.at >= from! && r.at < until!) as T[];
+  } }, { observations: async () => [], ranks: () => new Map(), state: defaults, model: "fixture",
+    quota: () => { throw Error("No Claude accounts"); } }, false, average);
+}
+
+test("Codex sessions retain each Mac's latest weekly reading per minute", () => {
+  const sql = sessionsSQL(0, 1);
+  expect(sql.split(" FROM ")[0]).toMatch(/\bmachine\b/);
+  expect(sql).toMatch(/GROUP BY [^\n]*\bmachine\b/);
+  expect(sql).toContain("codex_primary_minutes = 10080");
+});
+
+for (const window of ["5h", "7d"]) {
+  const split = window === "7d", machine = split ? "m1" : "m4";
+  const name = split ? "M4 when M1 has its own weekly series" : "a five-hour meter";
+  const meters = (at: number, reset: number, pct: number) => [
+    { vendor: "codex", at, window, pct, reset },
+    ...(split ? [{ vendor: "codex-m1", at, window, pct: 90, reset }] : [])
+  ];
+  test("Codex sessions cannot lower " + name, async () => {
+    const now = Date.now(), at = now - 3 * 60_000, reset = now + 2 * H;
+    const read = codexReadings(meters(at, reset, 20), [{ machine, at: now - 60_000, pct: 90 }]);
+    const line = (await read()).cards[1]!.limits[0]!;
+    expect(line.left).toBe(80);
+    expect(line.read_at).toBe(at);
+    expect(line.each[0]!.reset).toBe(reset);
+  });
+
+  test("Codex sessions leave earlier readings and the average alone for " + name, async () => {
+    const end = midnight(), before = end - DAY, hours = split ? 168 : 5;
+    const vendors: CodexRow[] = [], sessions: Session[] = [];
+    for (let i = 0; i < 2 * 168; i++) {
+      const at = end - 14 * DAY + i * H;
+      vendors.push(...meters(at, at + (hours - i % hours) * H, 0));
+      sessions.push({ machine, at: at + 2 * 60_000, pct: 90 });
+    }
+    vendors.push(...meters(afternoon() - 60_000, afternoon() + H, 20));
+    try {
+      setSystemTime(afternoon());
+      const read = codexReadings(vendors, sessions, true);
+      await read();
+      await Bun.sleep(0); // let the in-memory closed-day reads and the next build finish
+      const average = (await read()).cards[1]!.limits[0]!.average;
+      const past = (await read.earlier(before)).cards[1]!.limits[0]!.past!;
+      expect([Math.min(...past.flatMap(s => s.pts.map(p => p[1]))), average?.weeks, average?.per_h]).toEqual([100, 2, 0]);
+    } finally { setSystemTime(); }
+  });
+}
+
+test("Codex sessions keep the last compatible reading of a minute, including old transfers", async () => {
+  const at = Math.floor(Date.now() / 60_000) * 60_000 - 60_000;
+  const sessions = [{ machine: "m4", at, pct: 30 }, { machine: "m1", at: at + 1000, pct: 40 }];
+  const row = { vendor: "codex", at: at - 2 * 60_000, pct: 20, reset: at + 2 * H, window: "7d" };
+  for (const window of ["7d", "weekly", null]) {
+    const read = codexReadings([{ ...row, window }], sessions);
+    expect((await read()).cards[1]!.limits[0]!.left).toBe(60);
+  }
+  const split = codexReadings([row, { ...row, vendor: "codex-m1" }], sessions);
+  expect((await split()).cards[1]!.limits[0]!.left).toBe(70);
+  const shared = codexReadings([row], [{ machine: "m4", at, pct: 50 }, sessions[1]!]);
+  expect((await shared()).cards[1]!.limits[0]!.left).toBe(60);
+});
 
 async function lateReading(hour: number) {
   const asked: number[] = [];
