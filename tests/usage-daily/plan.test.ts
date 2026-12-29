@@ -39,7 +39,23 @@ function vectors(rows: UsageDailyRow[]) {
 const labels = (rows: UsageDailyRow[]) =>
   rows.map(r => `${r.day} ${r.harness}/${r.client} ${r.project}/${r.model || "-"} ${r.input_tokens} ${r.source}`).sort();
 
-test("removing fork copies lowers ordinary Claude rows but holds SDK and stamped families", () => {
+test("only copies in the same daily row can explain a stamped loss, counter by counter", () => {
+  const current = claude(6, { client: "t3-stamped" });
+  const old = { ...current, ...vec(14) };
+  const copy = { ...current, ...vec(8) };
+  const plan = (stored = old, copied = [copy], retainedFromDay = RETAINED_FROM) =>
+    planRollupWrites({ existing: [stored], computed: [current], copied, fromGits: [], owned: () => true, retainedFromDay });
+  expect(plan().held).toEqual([]);
+  expect(plan().rows).toEqual([current]);
+  for (const counter of DAILY_COUNTERS) {
+    expect(plan({ ...old, [counter]: 15 }).held[0]?.reason).toBe("would-lower");
+  }
+  expect(plan(old, [{ ...copy, project: "other" }]).held[0]?.reason).toBe("would-lower");
+  expect(plan(old, [copy], recentDay(1)).held[0]?.reason).toBe("near-expiry");
+  expect(JSON.stringify(plan(old, []))).toBe(JSON.stringify(run([old], [current]).plan));
+});
+
+test("without copy evidence the plan lowers ordinary Claude rows but holds SDK and stamped families", () => {
   for (const client of ["claude-code", "claude-code-scripted", "agent-sdk", "t3-stamped"] as const) {
     const stored = Array.from({ length: 7 }, (_, i) => claude(14, {
       day: recentDay(i), client, messages: 14, source_paths: 3,
