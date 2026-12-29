@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { appendFileSync, chmodSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ClickHouse } from "../../src/lib/clickhouse";
@@ -63,7 +63,24 @@ test("expired replay cannot clear a deferred store error until a session insert 
   expect(beats[1]).toMatchObject({ result: "ok", lines: 1 });
 });
 
-for (const mode of ["stuck", "idle", "mixed", "recovery", "unreadable", "occasional"]) test(`15-minute heartbeat during file backoff: ${mode}`, async () => {
+function canReadDeniedFile() {
+  const dir = mkdtempSync(join(tmpdir(), "ship-permissions-"));
+  try {
+    const path = join(dir, "probe");
+    writeFileSync(path, "probe");
+    chmodSync(path, 0);
+    try { readFileSync(path); return true; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EACCES") return false;
+      throw error;
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+const privileged = canReadDeniedFile();
+for (const mode of ["stuck", "idle", "mixed", "recovery", "unreadable", "occasional"]) test.skipIf(
+  privileged && (mode === "unreadable" || mode === "occasional")
+)(`15-minute heartbeat during file backoff: ${mode}`, async () => {
   const f = fixture();
   const beats: HeartbeatRow[] = [];
   const heartbeat = new Heartbeat({ async insert(_table, rows) { beats.push(rows[0] as HeartbeatRow); } }, "m1");
@@ -158,6 +175,8 @@ test("failure backoff doubles to 30 minutes, survives reload and clears after re
   f.recover();
   expect(await shipOnce(f.opts)).toMatchObject({ lines: 1, resets: 0 });
   expect(f.state()).toMatchObject({ failures: {} });
+  expect(f.tokens).toHaveLength(10);
+  expect(f.tokens[0]).toMatch(/.+/);
   expect(f.tokens.every(token => token === f.tokens[0])).toBe(true);
 });
 

@@ -45,7 +45,8 @@ test("Cursor schema upgrade preserves explicit nullable types and is repeatable 
     }
     override async exec(query: string) {
       this.statements.push(query);
-      const match = /MODIFY COLUMN (\w+) (.+)$/.exec(query);
+      const match = /^ALTER TABLE tokenlayer\.session_events MODIFY COLUMN (\w+) (.+)$/.exec(query);
+      if (query.includes("MODIFY COLUMN") && !match) throw new Error("Unexpected alteration: " + query);
       if (match) columns.find(c => c.name === match[1])!.type = match[2];
       return "";
     }

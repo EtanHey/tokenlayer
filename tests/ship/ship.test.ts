@@ -448,8 +448,17 @@ test("middle-only rewrite before the checkpoint is detected", async () => {
 });
 
 test("final checkpoint includes progress after an intermediate save", async () => {
-  writeFileSync(claudeFile(), claudeLine(1) + "\n" + claudeLine(2) + "\n");
-  await shipOnce({ ...opts, batchBytes: 1, saveEveryMs: -1 });
+  const first = claudeLine(1) + "\n", both = first + claudeLine(2) + "\n";
+  writeFileSync(claudeFile(), both);
+  const offsets: number[] = [];
+  const clock = spyOn(performance, "now").mockImplementation(() => db.rows.length ? 100 : 0);
+  try {
+    await shipOnce({ ...opts, batchBytes: 1, saveEveryMs: 50, writeState(path, state) {
+      if (path === opts.statePath) offsets.push(state.files[claudeFile()].offset);
+      saveState(path, state);
+    } });
+  } finally { clock.mockRestore(); }
+  expect(offsets).toEqual([Buffer.byteLength(first), Buffer.byteLength(both)]);
   expect((await shipOnce(opts)).lines).toBe(0);
 });
 
