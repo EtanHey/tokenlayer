@@ -994,6 +994,7 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .limits.agents .when .seg { height: 32px; margin-bottom: 4px; }
 .limits.agents .when .seg button { height: 28px; padding: 0 10px; font-size: 13px; }
 .limits.agents .when .weeks { position: static; display: flex; align-items: center; justify-content: flex-end; gap: 2px; width: auto; height: auto; min-height: 0; margin: 0 0 4px; }
+.limits.agents .when .each { margin: 0 auto 4px 10px; color: var(--ink-3); font-size: 13px; white-space: nowrap; }
 .limits.agents .ruler { height: 38px; }
 .limits.agents .d { bottom: 11px; }
 .limits.agents .d.is-now { transform: translateX(-100%); }
@@ -1010,6 +1011,9 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .agents .pool .note.warn svg { width: 13px; height: 13px; color: var(--warning); }
 .agents .tower.m1 { fill: var(--m1); }
 .agents .tower.m4 { fill: var(--m4); }
+.agents .mark { stroke: rgba(255, 255, 255, 0.3); }
+/* On a phone its number stands in the card's margin, clear of the bars. */
+.agents .pool .plot text.y.small { font-size: 10.5px; }
 /* Hours nothing is known of: a faint band, never an empty hour. Those on their way have .wait, below. */
 .agents .unread { fill: var(--ink); opacity: 0.035; }
 /* The readout may stand anywhere over the bars: the words there make room for it. */
@@ -1022,9 +1026,10 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
   .limits.agents { --row: 40px; }
   .limits.agents .when { width: auto; height: var(--row); margin: 2px 0 0; pointer-events: auto; }
   .limits.agents .when .seg { margin: 0; }
+  .limits.agents .when .each { margin-bottom: 0; }
   .limits.agents .when .weeks { margin: 0 -6px 0 0; }
   .limits.agents .ruler { height: 32px; }
-  /* Each Mac has its own scale, so its top is said here too. */
+  /* The top of the scale is said here too. */
   .agents .pool .plot text.y { display: inline; }
   .limits.agents .d { bottom: 8px; }
   .limits.agents .at { bottom: 4px; }
@@ -1062,6 +1067,8 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .route .quiet { color: var(--ink-3); }
 .limits.agents.route .d.is-now:not(.end) { transform: translateX(-50%); }
 .route .board { position: relative; }
+.route #shut { margin: 0 0 10px; padding: 14px var(--pad); font-size: 28px; font-weight: 600; line-height: 34px; letter-spacing: -0.02em; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.route #shut[hidden] { display: none; }
 .limits.route .through { top: 0; }
 .route .pool { --accent: var(--claude); }
 /* One mark says who serves: full in Claude's colour, or an empty ring. */
@@ -1169,6 +1176,7 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
   .route .change:not(:disabled):hover { background: rgba(255, 255, 255, 0.035); }
 }
 @media (max-width: 1100px) {
+  .route #shut { font-size: 24px; }
   .route .pool .note { grid-column: 1 / -1; }
   .route .fable { grid-column: 1 / -1; margin: 0; padding-top: 2px; }
   .route .chartcol { height: auto; margin-top: 12px; }
@@ -1275,6 +1283,12 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 @media (hover: hover) and (pointer: fine) { .spend .more:hover { color: var(--ink); } }
 @media (max-width: 1100px) {
   .spend .chartcol { margin-top: 16px; }
+  /* The days, moved under their bars (spend.js). They no longer lie behind the arrows, so that row has its own ground. */
+  .spend .chartcol .ruler { position: relative; top: 0; z-index: auto; background: none; }
+  .spend .chartcol .ruler::before { content: none; }
+  .spend .chartcol .days { inset: 0; }
+  .limits.agents.spend .chartcol :is(.d, .at) { top: 2px; bottom: auto; }
+  .limits.agents.spend .when { margin-bottom: 8px; background: var(--page); }
   .spend .key { min-height: 24px; } /* the buttons stand above it */
   .spend .chartcol .plot { margin-top: 4px; }
   .spend .pool .pop { width: auto; }
@@ -1367,15 +1381,15 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .pool .plot .hand { position: absolute; top: -16px; bottom: -14px; left: 0; width: 1px; pointer-events: none; background: #8d8d8d; }
 .pool .plot .meet { position: absolute; top: -4px; left: -4px; width: 8px; height: 8px; border-radius: 50%; pointer-events: none; background: var(--ink); box-shadow: 0 0 0 2px var(--card); }
 /* The same on the dots of an average week: the ring that stands where they end. */
-.pool .plot .meet-usual { position: absolute; top: -4.5px; left: -4.5px; width: 9px; height: 9px; border-radius: 50%; pointer-events: none; background: var(--card); box-shadow: inset 0 0 0 1.6px var(--ink-2); }
+.pool .plot .meet-usual { position: absolute; top: -4.5px; left: -4.5px; width: 9px; height: 9px; border-radius: 50%; pointer-events: none; background: var(--card); box-shadow: inset 0 0 0 1.6px var(--ink-3); }
 .limits.reading .plot text:not(.y) { opacity: 0.28; }
 .pool .line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .pool .line.next { stroke-dasharray: 5 5; stroke-linecap: butt; stroke-width: 1.8; opacity: 0.85; }
 .pool .line.gap { stroke-width: 1.2; opacity: 0.45; }
-/* An average week, under the dashed line and quieter than it: round dots in the provider's colour, and a smaller ring where they end. */
-.pool .line.usual { stroke-dasharray: 0.1 4.4; stroke-width: 1.6; opacity: 0.62; }
+/* An average week, under the dashed line and quieter than it: round dots and a smaller ring, in one grey on every card. */
+.pool .line.usual { stroke: var(--ink-3); stroke-dasharray: 0.1 4.4; stroke-width: 1.8; }
 .pool .ring { fill: var(--card); stroke: var(--ink); stroke-width: 2.2; }
-.pool .ring.usual { stroke: var(--ink-2); stroke-width: 1.6; }
+.pool .ring.usual { stroke: var(--ink-3); stroke-width: 1.6; }
 .pool .dot { fill: var(--accent); stroke: var(--card); stroke-width: 2; }
 /* The value under the hand: one per card. */
 .pool .val { position: absolute; z-index: 3; pointer-events: none; width: max-content; padding: 3px 8px; border-radius: 7px; background: #242424; font-size: 13px;

@@ -156,6 +156,12 @@
     if (end - t > H) out.push([t, end]);
     return out;
   }
+  /** Until when nobody can serve, while nobody can now, however near that is. Null when somebody can, or when that is not known as of now. */
+  function shutUntil(a, now) {
+    if (!a.accounts || !a.order || old(a.order.at, now) || old(a.plan_at, now) || a.accounts.some((c) => !c.gone && c.serves !== "none")) return null;
+    const next = Math.min(...a.accounts.flatMap((c) => c.plan).filter(([, until]) => until > now).map(([from]) => from));
+    return next > now && next < now + AHEAD ? next : null;
+  }
   /** What the chart says ahead of now, the most wanted first: at which end of the chart, when, and what. `ring`: the level there. */
   function moments(a, c, now) {
     const run = c.plan.find(([, b]) => b > now), out = [], end = now + AHEAD;
@@ -303,7 +309,7 @@
   }
   /** Nothing known yet. */
   const blank = (at) => ({ at, blank: true, failed: [], accounts: null, plan_at: null, empty_at: null, since: null, served_at: null, loose: [], loose_last: null, order: null, off: [], log: [], lost: 0, bars: {}, threads: {}, projects: {} });
-  root.TLRoute = { status, facts, reason, said, valueAt, cut, servedAt, moments, nobody, noPlan, grid, bars, nice, range, orderWords, after, question, usable, filled, blank, holds, clock, about, soonish, tok, pct };
+  root.TLRoute = { status, facts, reason, said, valueAt, cut, servedAt, moments, nobody, shutUntil, noPlan, grid, bars, nice, range, orderWords, after, question, usable, filled, blank, holds, clock, about, soonish, tok, pct };
   if (typeof document === "undefined" || !document.body || document.body.dataset.page !== "routing") return;
 
   // ---------- the page ----------
@@ -314,6 +320,22 @@
   const ICON = { open: icon('<path d="m3.5 6 4.5 4.5L12.500 6"/>'), clock: icon('<circle cx="8" cy="8" r="6"/><path d="M8 4.6V8l2.2 1.4"/>'), check: icon('<path d="m3.5 8.5 3 3 6-7"/>', 1.7),
     copy: icon('<rect x="5.5" y="5.5" width="8" height="8" rx="1.8"/><path d="M10.5 3.2V3c0-.8-.6-1.5-1.5-1.5H4C3.2 1.5 2.5 2.2 2.5 3v5c0 .9.7 1.5 1.5 1.5h.2"/>', 1.5) };
   const put = (node, words) => { if (node.textContent !== words) node.textContent = words; };
+  // The one fact that comes before both cards. It stands over them only while it holds.
+  const shut = document.createElement("p");
+  shut.id = "shut";
+  shut.className = "card";
+  shut.hidden = true;
+  $("route").prepend(shut);
+  const noClaude = (until) => `No Claude until ${soonish(answer, until, now)}`;
+  /** One line in any font: words wider than the strip get smaller, never a second line. */
+  function fit() {
+    shut.style.fontSize = "";
+    if (shut.hidden) return;
+    const words = document.createRange(), s = getComputedStyle(shut), room = shut.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight);
+    words.selectNodeContents(shut);
+    const wide = words.getBoundingClientRect().width;
+    if (wide > room) shut.style.fontSize = Math.floor(parseFloat(s.fontSize) * room / wide * 10) / 10 + "px";
+  }
   const csrf = () => document.querySelector('meta[name="csrf-token"]').content;
   const post = (path, body, signal) => fetch(path, { method: "POST", credentials: "same-origin", cache: "no-store", signal, headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf() }, body: JSON.stringify(body) });
   const asked = new URLSearchParams(location.search).get("span");
@@ -456,12 +478,13 @@
         return;
       }
     };
+    // A gap that starts later is said first, at its place on the card that ends it. One that is there now stands over the cards.
+    const gap = nobody(answer, end).find(([a, b]) => a > now && b < end);
+    if (gap && c.plan.some(([a]) => Math.abs(a - gap[1]) < MIN)) write({ t: (gap[0] + gap[1]) / 2, up: false }, [noClaude(gap[1])], "act");
     for (const m of moments(answer, c, now)) {
       if (m.ring !== null) s += `<circle class="ring" cx="${g.x(m.t).toFixed(1)}" cy="${g.y(m.ring, 100).toFixed(1)}" r="4.5"/>`;
       write(m, [`${m.words} ${soonish(answer, m.t, now)}`, soonish(answer, m.t, now)], m.quiet ? "soft" : "");
     }
-    const [idle] = nobody(answer, end);
-    if (idle && idle[1] < end) write({ t: (idle[0] + idle[1]) / 2, up: false }, [`Nobody until ${soonish(answer, idle[1], now)}`], "act");
     const why = noPlan(answer), room = g.w - left;
     if (why) for (const words of [why, "No plan"]) if (wide(words, "400 13px") <= room) { s += `<text class="soft" x="${(left + (room - wide(words, "400 13px")) / 2).toFixed(1)}" y="${(g.top + g.base) / 2 + 5}">${esc(words)}</text>`; break; }
     if (answer.plan_at === null) s += `<rect class="wait${missed || answer.failed.includes("plan") ? " still" : ""}" x="${g.x0}" y="${g.top}" width="${g.w - g.x0}" height="${g.base - g.top}"/>`;
@@ -907,6 +930,10 @@
     ruler();
     for (const b of $("span").children) b.setAttribute("aria-pressed", String(b.dataset.value === mode));
     empty();
+    const until = shutUntil(answer, now);
+    shut.hidden = until === null;
+    put(shut, until === null ? "" : noClaude(until));
+    fit();
     if (answer.accounts) cards().forEach(fill);
     order();
     people();

@@ -30,6 +30,12 @@ export const SCENES = {
   /** north ran out five hours ago; south serves. */
   first: { accounts: { a: { ...north, left: 0, fable: 18, serves: [...LONG, [-78, -53], [-47.5, -30], [-27, -5]] }, b: { ...south, left: 88, serves: [...OTHER, [-30, -27], [-5, 0]] } } },
   empty: { accounts: { a: { ...north, left: 0, reset: 11, serves: [...LONG, [-100, -61]] }, b: { ...south, left: 0, reset: 59, fable: 12, serves: [...OTHER, [-61, -2]] } } },
+  /** Both are empty, and north is back in 37 minutes. */
+  soon: { accounts: { a: { ...north, left: 0, reset: 37 / 60, serves: [...LONG, [-100, -1]] }, b: { ...south, left: 0, reset: 59, fable: 12, serves: [[-0.9, -0.5]] } } },
+  /** The last twenty minutes of two days without anyone. */
+  ending: { accounts: { a: { ...north, left: 0, reset: 20 / 60, serves: [...LONG, [-100, -61]] }, b: { ...south, left: 0, reset: 59, fable: 12, serves: [...OTHER, [-61, -48]] } } },
+  /** north serves the last of its week; south is empty for two days more, so nobody can serve in between. */
+  later: { accounts: { a: { ...north, left: 6, reset: 80 }, b: { ...south, left: 0, reset: 46, fable: 12 } } },
   one: { accounts: { a: north } },
   three: { accounts: { a: north, b: south, c: { left: 71, reset: 140, fable: 80, before: 40, serves: [] } } },
   off: { accounts: { a: north, b: south }, order: "off" },
