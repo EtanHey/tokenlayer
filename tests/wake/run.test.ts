@@ -191,15 +191,19 @@ test("an older replay cannot wake an unseen restart when its own interval is sti
   expect(json("wake-memory.json").open.work).toBeUndefined();
 });
 
-test("an unseen restart saved at its cut time by the previous version stays report-only", async () => {
+async function legacyRestart(at: number) {
   await pass(deps());
-  const at = start - 1;
   t3State(state, [{ id: "work", runs: [{ ...cut(at, "Server restarted"), began: start - minute }] }]);
   restart(360, 30_000);
   await pass(deps());
+  // The old reader left even a stale cut open during this boot's grace period.
   const memory = json("wake-memory.json");
   memory.open = { work: { run: 1, cutAt: at, relaunch: iso(at) } };
   writeFileSync(join(dir, "wake-memory.json"), JSON.stringify(memory));
+}
+
+test("an unseen restart saved at its cut time by the previous version stays report-only", async () => {
+  await legacyRestart(start - 1);
   now += WAIT_MS;
   await pass(deps());
   expect(sent).toEqual([]);
@@ -207,6 +211,22 @@ test("an unseen restart saved at its cut time by the previous version stays repo
   restart(380, WAIT_MS);
   await pass(deps());
   expect(sent).toEqual([]);
+});
+
+for (const stale of [true, false]) test(`another boot before upgrade keeps a legacy unseen restart ${stale ? "report-only" : "eligible"}`, async () => {
+  const at = start - (stale ? 1 : 0);
+  await legacyRestart(at);
+  restart(380, WAIT_MS);
+  const first = await pass(deps());
+  await pass(deps());
+  expect(sent).toEqual(stale ? [] : ["work"]);
+  expect(json("wake-memory.json").open.work).toBeUndefined();
+  if (stale) {
+    expect(first.cuts[0]).toMatchObject({ kind: "left", wake: false });
+    expect(first.posted[0]).toContain("1 left out (1: unseen restart more than six hours earlier)");
+  } else {
+    expect(json("wake-memory.json").continued.work.relaunch).toBe(iso(at));
+  }
 });
 
 test("an observed restart also found as an earlier restart keeps its recorded interval", async () => {
