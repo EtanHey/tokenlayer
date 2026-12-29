@@ -55,11 +55,15 @@ export function storedReadings(state: unknown, now: number, warn: (reason: strin
   }
   let invalid = false;
   for (const [id, r] of Object.entries(state.recovery ?? {})) {
+    // Adoption and migration can replace the baseline without pruning old recovery entries.
+    if (!Object.hasOwn(state.baseline, id)) continue;
     const b = state.baseline[id];
-    if (!record(b) || typeof b.auth_index !== "string" || !b.auth_index.trim() || !record(r) || r.index !== b.auth_index) {
+    if (!record(b) || typeof b.auth_index !== "string" || !b.auth_index.trim() ||
+        !record(r) || typeof r.index !== "string" || !r.index.trim()) {
       invalid = true;
       continue;
     }
+    if (r.index !== b.auth_index) continue;
     const at = r.answeredAt;
     if (at !== undefined) {
       if (typeof at !== "number" || !Number.isSafeInteger(at)) invalid = true;
