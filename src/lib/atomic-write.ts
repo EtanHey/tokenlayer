@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, fsyncSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import * as fs from 'node:fs';
 import { chmod, rename, rm, writeFile } from 'node:fs/promises';
 
 /**
@@ -7,14 +7,19 @@ import { chmod, rename, rm, writeFile } from 'node:fs/promises';
  * The fixed temporary name is for a file with one writer at a time; otherwise pass a `temp` name of your own.
  */
 export function replaceFileSync(path: string, data: string | Uint8Array, mode: number, temp = `${path}.tmp`): void {
-  rmSync(temp, {force:true}); // left by a killed run
-  const fd = openSync(temp, 'wx', mode);
+  fs.rmSync(temp, {force:true}); // left by a killed run
+  replaceWithNewTempSync(path, data, mode, temp);
+}
+
+/** Leave an existing temporary copy alone. Only its exclusive writer can tell if it is stale. */
+export function replaceWithNewTempSync(path: string, data: string | Uint8Array, mode: number, temp = `${path}.tmp`): void {
+  const fd = fs.openSync(temp, 'wx', mode);
   try {
-    try { writeFileSync(fd, data); fsyncSync(fd); } finally { closeSync(fd); }
-    chmodSync(temp, mode);
-    renameSync(temp, path);
+    try { fs.writeFileSync(fd, data); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    fs.chmodSync(temp, mode);
+    fs.renameSync(temp, path);
   } catch (error) {
-    try { rmSync(temp, {force:true}); } catch { /* the first error is the one to report */ }
+    try { fs.rmSync(temp, {force:true}); } catch { /* the first error is the one to report */ }
     throw error;
   }
 }

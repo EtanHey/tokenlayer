@@ -96,6 +96,54 @@ test("an observer between temp sync and rename leaves the writer's copy alone", 
   } finally { cut.mockRestore(); }
 });
 
+test("a stale holder note cannot authorize removing the writer's copy", async () => {
+  spool.append([row("A")]);
+  fs.writeFileSync(temp, "still in use");
+  release();
+  release = () => {};
+  opts.maxPages = 1;
+  opts.clickhouse.insert = async () => { throw offline; };
+  await expect(restart()).rejects.toThrow();
+  expect(fs.readFileSync(temp, "utf8")).toBe("still in use");
+  expect(queue.calls).toHaveLength(0);
+});
+
+test("a failed pre-poll rewrite that cannot clean up also stops the GET", async () => {
+  spool.append([row("A")]);
+  const saved = contents();
+  opts.maxPages = 1;
+  const remove = fs.rmSync;
+  const stuck = spyOn(fs, "rmSync").mockImplementation((path, options) => {
+    if (path === temp && fs.existsSync(temp)) throw Error("cannot remove");
+    remove(path, options);
+  });
+  const write = spyOn(fs, "writeFileSync").mockImplementationOnce(() => { throw full; });
+  try {
+    await expect(restart()).rejects.toThrow("cannot remove");
+    expect(queue.calls).toHaveLength(0);
+    expect(contents() === saved).toBe(true);
+    expect(fs.existsSync(temp)).toBe(true);
+  } finally { write.mockRestore(); stuck.mockRestore(); }
+});
+
+test("an observer cannot remove a temporary copy even when inspection would repair a fragment", () => {
+  spool.append([row("A")]);
+  const saved = contents();
+  fs.appendFileSync(spool.file, "{");
+  const rename = fs.renameSync;
+  const cut = spyOn(fs, "renameSync").mockImplementationOnce((from, to) => {
+    expect(() => new Spool(spool.dir).pending()).toThrow(/EEXIST/);
+    expect(fs.readFileSync(temp, "utf8") === saved).toBe(true);
+    expect(fs.existsSync(spool.rejectsFile)).toBe(false);
+    rename(from, to);
+  });
+  try {
+    expect(spool.pending()).toBe(1);
+    expect(cut).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fs.readFileSync(spool.rejectsFile, "utf8"))).toMatchObject({ line: "{" });
+  } finally { cut.mockRestore(); }
+});
+
 function onlyEmptyFits() {
   const write = fs.writeFileSync;
   return spyOn(fs, "writeFileSync").mockImplementation((fd, data) => {
