@@ -19,6 +19,26 @@ import { aggregateLocalRoots, summarizeByClientMonth, summarizeByHarnessMonth } 
 import { parseCliArgs } from "../../src/usage-daily/main";
 import { isInBackfillScope } from "../../src/usage-daily/backfill";
 
+test("a marked Claude prefix supplies context but earns no backfill credit", async () => {
+  mkdirSync(".local", { recursive: true });
+  const dir = mkdtempSync(join(process.cwd(), ".local/fork-"));
+  try {
+    const day = recentDay(1);
+    const line = (id: string, extra: object) => JSON.stringify({
+      timestamp: day + "T12:00:00Z", type: "assistant", ...extra,
+      message: { id, role: "assistant", content: "forkedFrom", forkedFrom: "nested", usage: { output_tokens: 7 } },
+    });
+    writeFileSync(join(dir, "fork.jsonl"), [
+      line("old", { forkedFrom: null, sessionId: "fork", entrypoint: "cli", cwd: FIXTURE_HOME + "/Gits/demo" }),
+      line("new", {}),
+    ].join("\n") + "\n");
+    const { rows } = await aggregateLocalRoots({ machine: "m1", roots: [{ kind: "claude", dir }] });
+    expect(rows).toMatchObject([{ day, client: "claude-code", project: "demo", messages: 1, output_tokens: 7 }]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 describe("Israel day and live floor boundary math", () => {
   test("israelDay converts UTC timestamps across midnight into Asia/Jerusalem calendar dates", () => {
     const baseDay = recentDay(10);

@@ -14,11 +14,17 @@ for (const split of [false, true]) {
         harness: "claude", generation: "g", byte_offset: n * 100, content_hash: `h${n}`, line_bytes: 100,
         ts: `${day} 12:00:0${n}.000`, session_id, cwd: `${FIXTURE_HOME}/Gits/demo`, model: "claude-opus-5-5",
         type: "assistant", role: "assistant", message_id: `msg_${n}`, output_tokens: 2 ** n,
-        raw: JSON.stringify({ entrypoint: "cli", sessionId: session_id, message: { id: `msg_${n}` } }),
+        raw: JSON.stringify({ entrypoint: "cli", sessionId: session_id,
+          message: { id: `msg_${n}`, content: "mentions forkedFrom", forkedFrom: "nested" } }),
       });
       const original = [0, 1, 2].map(n => answer(n, "root", first));
-      const fork = [...original, answer(3, "fork", last), answer(4, "fork", last)];
-      const child = [...fork, answer(5, "child", last)];
+      // Claude rewrites the session ID and marks each copied line at the top level.
+      const copies = (lines: typeof original, id: string) => lines.map(line => ({
+        ...line, session_id: id, content_hash: id + line.content_hash,
+        raw: JSON.stringify({ ...JSON.parse(line.raw), sessionId: id, forkedFrom: line.session_id }),
+      }));
+      const fork = [...copies(original, "fork"), answer(3, "fork", last), answer(4, "fork", last)];
+      const child = [...copies(fork, "child"), { ...answer(5, "child", last), cwd: "", model: "", session_id: "" }];
       const insert = (id: string, lines: typeof original, machine = "m1") =>
         ch.client.insert("session_events", lines.map(line => ({ ...line, machine, path: `/${id}.jsonl` })));
       const read = async () => (await rollupDaily(ch.client, { apply: false })).rows;
@@ -36,6 +42,9 @@ for (const split of [false, true]) {
       expect(rows).toEqual(split
         ? [row(first, "m1", 3, 7), row(last, "m1", 2, 24), row(last, "m4", 1, 32)]
         : [row(first, "m1", 6, 63, 3)]);
+      // Known limit: an unmarked repeat in a separate file still earns credit.
+      await insert("unmarked", [original[0]!]);
+      expect((await read()).reduce((sum, r) => sum + r.messages, 0)).toBe(7);
     } finally {
       await ch.stop();
     }
