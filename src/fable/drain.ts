@@ -5,7 +5,8 @@ import { reloadHolds } from './reload';
 /** A reload is deferred until another account has fresh weekly allowance. */
 function covers(c: Observation, now: number) {
   const week=quotaWindow(c.quota,'7d',now);
-  if (!week || week.rejected || week.u >= 1 || c.disabled || c.unavailable || c.status !== 'active' ||
+  if (!week || week.rejected || week.u >= 1 || c.quota_blocked ||
+      c.disabled || c.unavailable || c.status !== 'active' ||
       Date.parse(c.next_retry_after ?? '') > now ||
       c.cooldowns?.some(x=>x.scope==='credential' && (Date.parse(x.retry_at ?? '')>now || (x.remaining_seconds ?? 0)>0))) return false;
   return true;
