@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { flockLock } from "../../src/lib/flock";
 import { readAgyFile, refreshAgy, runOnce, withLock } from "../../src/usage/agy-quota";
 
 const FAKE = join(import.meta.dir, "../fixtures/agy/fake-agy-refresh.ts");
@@ -91,6 +92,35 @@ test("a refresh joins a scheduled reader between flock and PID marker creation",
     gate.mockRestore();
     await scheduled;
   }
+});
+
+test("a startup lock at the deadline keeps a same-millisecond previous attempt from counting as a join", async () => {
+  const { dir, agy, spawns } = setup();
+  const stamp = Date.now(), now = () => stamp;
+  await runOnce({ ...agy("full"), now });
+  const release = flockLock(join(dir, "agy-quota.lock.flock"))!;
+  try {
+    const r = await refreshAgy({ ...agy("exit"), now, waitMs: 0 });
+    expect(r).toMatchObject({ outcome: "busy", joined: null, error: "busy", read_at: new Date(stamp).toISOString() });
+    expect(spawns()).toBe(1);
+  } finally { release(); }
+});
+
+test.each([false, true])("a lost startup lock leaves refresh busy with no new attempt (prior file: %s)", async prior => {
+  const { dir, agy, spawns } = setup();
+  const stamp = Date.now();
+  if (prior) await runOnce({ ...agy("full"), now: () => stamp - 60_000 });
+  let release = flockLock(join(dir, "agy-quota.lock.flock"));
+  try {
+    const r = await refreshAgy({
+      ...agy("exit"), now: () => stamp,
+      get waitMs() { release!(); release = undefined; return 2_000; },
+      get pollMs(): number { throw Error("waited after the owner dropped its lock"); },
+    });
+    expect(r).toMatchObject({ outcome: "busy", joined: null, error: "busy",
+      read_at: prior ? new Date(stamp - 60_000).toISOString() : null });
+    expect(spawns()).toBe(prior ? 1 : 0);
+  } finally { release?.(); }
 });
 
 test("a refresh that cannot get the lock in time says so and changes nothing", async () => {
