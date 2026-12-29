@@ -1,6 +1,6 @@
 import { FIXTURE_HOME, recentDay } from "../support/recent-day";
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync, utimesSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { dryRun, manifest, sha256, type Inventory } from "../../src/archaeology/pipeline";
 import { localSources } from "../../src/archaeology/sources";
@@ -9,6 +9,36 @@ import { applySchema } from "../../src/lib/schema";
 import { exportExisting, readExisting } from "../../src/archaeology/existing";
 import { shipOnce } from "../../src/ship/ship";
 import { loadState } from "../../src/ship/state";
+import { tmpdir } from "node:os";
+import { ClickHouse } from "../../src/lib/clickhouse";
+
+test("interrupted export leaves no final file and retry never replaces a winner", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "existing-")), out = join(dir, "counts");
+  const header = "machine\tsession_id\tpath\tgeneration\tcontent_hash\tcount\n";
+  const text = header + `m4\ts\tp\tg\t${"a".repeat(64)}\t1\n`;
+  const client = new ClickHouse({ database: "fixture", url: "http://localhost:1", user: "", password: "" });
+  client.exec = async () => text;
+  try {
+    const job = Bun.spawnSync([process.execPath, "-e", `
+      import * as fs from "node:fs";
+      import { spyOn } from "bun:test";
+      import { exportExisting } from "./src/archaeology/existing";
+      const write = fs.writeFileSync;
+      spyOn(fs, "writeFileSync").mockImplementation((path, data, options) => {
+        write(path, data.slice(0, data.indexOf("\\n")+1), options);
+        process.exit(73);
+      });
+      await exportExisting({config:{database:"fixture"}, exec:async()=>${JSON.stringify(text)}}, process.argv[1]);
+    `, out]);
+    expect(job.exitCode).toBe(73);
+    expect(existsSync(out)).toBe(false);
+    await exportExisting(client, out);
+    expect(readFileSync(out, "utf8")).toBe(text);
+    writeFileSync(out, "winner");
+    await expect(exportExisting(client, out)).rejects.toThrow("EEXIST");
+    expect(readFileSync(out, "utf8")).toBe("winner");
+  } finally { rmSync(dir, { recursive: true }); }
+});
 
 for (const root of ["codex", "t3-codex"] as const) for (const first of ["archaeology", "shipper"] as const)
 test.skipIf(!clickhouseBinary())(`MUST-1 ${root} cold zst: ${first} first has one live owner`, async () => {
