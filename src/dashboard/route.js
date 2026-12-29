@@ -227,7 +227,7 @@
    * hub before that is the order of before: until a newer one is there the order is what the change's own answer confirmed
    * (`applied`; null: it gave none), and who serves is not known. */
   // A switch is dated at the change itself while the hub has yet to confirm it.
-  const readBack = (o, change) => o.at > change.at || o.at === change.at && o.state !== "changing";
+  const readBack = (o, change) => o.at > change.at || o.at === change.at && o.state !== "changing" && !o.held;
   function after(a, change) {
     if (!change || !a.order || readBack(a.order, change)) return a;
     const { at, to, applied } = change, state = APPLIED[applied] || "unknown";
@@ -274,7 +274,7 @@
     try {
       const rule = oneOf([null, "reset", "split", "no-clock", "off"]);
       return { at: time(a.at), failed: list(a.failed, word), accounts: or((all) => list(all, cardOf))(a.accounts), plan_at: or(time)(a.plan_at), empty_at: or(time)(a.empty_at), since: or(time)(a.since), served_at: or(time)(a.served_at), loose: list(a.loose, span), loose_last: or(time)(a.loose_last),
-        order: or((o) => ({ at: time(o.at), state: oneOf(Object.keys(STATES))(o.state), off: flag(o.off), rule: rule(o.rule), when: rule(o.when), fable: or(word)(o.fable), other: or(word)(o.other), since: or(time)(o.since), notice: or(word)(o.notice) }))(a.order),
+        order: or((o) => ({ at: time(o.at), state: oneOf(Object.keys(STATES))(o.state), off: flag(o.off), rule: rule(o.rule), when: rule(o.when), fable: or(word)(o.fable), other: or(word)(o.other), since: or(time)(o.since), notice: or(word)(o.notice), ...(o.held ? { held: "unknown" } : {}) }))(a.order),
         off: list(a.off, span), lost: or(size)(a.lost),
         log: list(a.log, (e) => ({ t: time(e.t), kind: oneOf(["Order", "Reset", "Other"])(e.kind), sum: word(e.sum), res: oneOf(["ok", "wait", "bad"])(e.res), actor: or(word)(e.actor), op: or(word)(e.op),
           steps: list(e.steps, (s) => ({ t: time(s.t), k: word(s.k), d: word(s.d), bad: s.bad === true })) })),
@@ -860,12 +860,13 @@
   });
 
   // ---------- draw and ask ----------
+  /** Whether an answer's order is from before a switch in another tab, at `switched`. */
+  const passed = (a, switched) => a.order && a.order.at < switched && (!change || change.at < switched);
   /** An account keeps its card, so an open panel, a revealed address and the focus outlive a new answer. */
   function show(got) {
     // A newer plan can still carry an order from before a switch in another tab.
     // A switch here has its own confirmation, applied below by after().
-    const switched = marked();
-    const stale = got.order && got.order.at < switched && (!change || change.at < switched);
+    const switched = marked(), stale = passed(got, switched);
     if (stale && raw?.order && raw.order.at >= switched) return false;
     // Keep the cards already on screen. Only the other tab knows what it asked for.
     if (stale && raw?.accounts) got = raw;
@@ -997,8 +998,10 @@
     if (!running && Date.now() - askedAt >= 25e3) void ask(false); // first: no fault in drawing may stop the question
     tell();
   };
-  /** Looked at again: the clock is put right, and an answer older than 15 seconds is asked for anew at once. */
+  /** Looked at again: the clock is put right, and an answer older than 15 seconds is asked for anew at once. After a switch
+   * in another tab the order on the page is no longer known: it is taken back first, and the hub is read, however new the answer. */
   const back = () => {
+    if (passed(raw, marked())) { show(raw); return void ask(true); }
     tell();
     if (!running && (answer.blank || Date.now() - answer.at > 15e3)) void ask(false);
   };
