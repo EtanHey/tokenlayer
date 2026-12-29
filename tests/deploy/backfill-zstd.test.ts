@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { heldStore, program } from "../support/held-store";
 import { listJsonl } from "../../src/ship/ship";
+import { loadState } from "../../src/ship/state";
 
 for (const failure of ["space", "offline"] as const) {
   test("damaged archive plus " + failure, async () => {
@@ -61,6 +62,57 @@ for (const mode of ["missing", "plain", "old", "installed", "damaged"]) {
         expect(result.err).toBe(mode === "old"
           ? "warning: zstd CLI missing from PATH; skipping compressed rollouts (checkpoints unchanged)\n" : "");
       }
+    } finally { store.stop(); rmSync(home, { recursive: true, force: true }); }
+  }, 10_000);
+}
+
+for (const source of ["plain prefix", "replaced archive", "journal only"]) {
+  test(`backfill needs zstd for pending work before --since: ${source}`, async () => {
+    const home = mkdtempSync(join(tmpdir(), "backfill-"));
+    const store = heldStore("session_events");
+    store.release();
+    try {
+      const state = join(home, "progress"), plain = join(home, "session.jsonl"), archive = plain + ".zst";
+      const peer = join(home, "peer.jsonl");
+      const prefix = '{"type":"session_meta","payload":{"id":"synthetic"}}\n';
+      const suffix = '{"type":"event_msg","payload":{"type":"task_complete"}}\n';
+      const pack = (text: string) => {
+        writeFileSync(archive, Bun.zstdCompressSync(Buffer.from(text)));
+        utimesSync(archive, 1, 1);
+      };
+      const run = (since: number, withZstd: boolean) => program("scripts/deploy/backfill.ts", {
+        HOME: home, TOKENLAYER_CODEX_DIR: home, TOKENLAYER_SHIP_STATE: state, CLICKHOUSE_URL: store.url,
+        ...(withZstd ? {} : { PATH: home }),
+      }, ["--since", new Date(since).toISOString(), "--rate-mb", "2"]).ended;
+
+      if (source === "replaced archive") pack(prefix);
+      else writeFileSync(plain, prefix);
+      expect((await run(0, true)).code).toBe(0);
+      expect(store.inserts.map(row => row.byte_offset)).toEqual([0]);
+      expect(loadState(state).files[plain].offset).toBe(prefix.length);
+
+      if (source === "journal only") unlinkSync(state);
+      unlinkSync(source === "replaced archive" ? archive : plain);
+      pack(prefix + suffix);
+      const since = Date.now() - 60_000;
+      writeFileSync(peer, prefix);
+      const progress = () => JSON.stringify([state, state + ".generations", state + ".generations.log"]
+        .map(file => existsSync(file) ? readFileSync(file, "utf8") : null));
+      const before = progress(), requests = store.requests();
+      const missing = await run(since, false);
+      const refusal = { ...missing, requests: store.requests() - requests, unchanged: progress() === before };
+
+      // With zstd, resume at the acknowledged byte. Losing the checkpoint requires replay from zero.
+      expect((await run(since, true)).code).toBe(0);
+      expect(store.inserts.filter(row => row.path === plain).map(row => row.byte_offset))
+        .toEqual(source === "journal only" ? [0, 0, prefix.length] : [0, prefix.length]);
+      expect(store.inserts.filter(row => row.path === peer)).toHaveLength(1);
+      expect(loadState(state).files[plain].compressed?.complete).toBe(true);
+      expect((await run(since, false)).code).toBe(0); // The unchanged archive is now complete.
+      expect(refusal).toEqual({
+        code: 1, out: "", err: "Backfill requires zstd on PATH to read 1 compressed file.\n",
+        requests: 0, unchanged: true,
+      });
     } finally { store.stop(); rmSync(home, { recursive: true, force: true }); }
   }, 10_000);
 }
