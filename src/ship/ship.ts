@@ -3,7 +3,7 @@ import { redactText } from "../lib/redact";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, openSync, readSync, statSync, type Stats } from "node:fs";
 import { folderReader, isSessionPath, registryReader, type DiscoveryCache } from "./discovery";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { RAW_BYTES, type ClickHouse } from "../lib/clickhouse";
 import { redactArchiveLine } from "./archive-redact";
 import { StoreUnreachableError } from "../lib/clickhouse-retry";
@@ -83,13 +83,18 @@ export const ownsSessionPath = (path: string, compressed: boolean, plainExists =
   isSessionPath(path, compressed) && (path === logicalSessionPath(path) || !plainExists(logicalSessionPath(path)));
 
 export function listJsonl(dir: string, compressed = false, read = folderReader(undefined, Date.now),
-  onError?: (code: string) => void): string[] {
+  onError?: (code: string) => void, reportForFiles?: readonly string[]): string[] {
   const out: string[] = [];
   function visit(folder: string) {
     let entries;
     try {
       entries = read(folder).entries;
     } catch (err) {
+      // Only a failed ancestor can hide a selected file. Keep discovery and ownership unchanged.
+      if (reportForFiles) {
+        const prefix = join(resolve(folder), sep);
+        if (!reportForFiles.some(file => resolve(file).startsWith(prefix))) return;
+      }
       const code = (err as NodeJS.ErrnoException)?.code;
       if (code !== "ENOENT" && code !== "ENOTDIR") onError?.(code && /^E[A-Z0-9]+$/.test(code) ? code : "unknown");
       return;
@@ -215,7 +220,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
 
   try {
     for (const root of opts.roots) {
-      for (const physical of listJsonl(root.dir, root.kind === "codex", readFolder, countFolder)) {
+      for (const physical of listJsonl(root.dir, root.kind === "codex", readFolder, countFolder, opts.files)) {
         if (opts.shouldStop?.() || result.lines >= (opts.maxLines ?? Infinity)) {
           if (failures.length) throw new AggregateError(failures, "ship failed for some files");
           return result;
