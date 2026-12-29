@@ -1,8 +1,10 @@
 // Refresh usage for Antigravity: one requested read through the scheduled collector (src/usage/agy-quota.ts).
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { flockLock } from "../../src/lib/flock";
 import { readAgyFile, refreshAgy, runOnce, withLock } from "../../src/usage/agy-quota";
 
 const FAKE = join(import.meta.dir, "../fixtures/agy/fake-agy-refresh.ts");
@@ -60,6 +62,65 @@ test("a refresh during the scheduled read waits for it and reports that read, wi
   expect((await scheduled).error).toBeNull();
   expect(r).toMatchObject({ outcome: "read", joined: "scheduled", error: null });
   expect(spawns()).toBe(1);
+});
+
+test("a refresh joins a scheduled reader between flock and PID marker creation", async () => {
+  const { dir, agy, spawns } = setup();
+  const marker = join(dir, "agy-quota.lock");
+  const started = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const open = fs.open;
+  const gate = spyOn(fs, "open").mockImplementationOnce(async (path, flags, mode) => {
+    if (path !== marker || flags !== "wx") throw Error("missed marker creation");
+    started.resolve();
+    await resume.promise;
+    return open(path, flags, mode);
+  });
+  const scheduled = runOnce(agy("full"));
+  try {
+    await Promise.race([started.promise, scheduled.then(() => { throw Error("missed scheduled reader"); })]);
+    expect(existsSync(marker)).toBe(false);
+    expect(spawns()).toBe(0);
+    const r = await refreshAgy({
+      ...agy("exit"), waitMs: 2_000,
+      get pollMs() { resume.resolve(); return 10; },
+    });
+    expect(r).toMatchObject({ outcome: "read", joined: "scheduled", error: null });
+    expect(r.attempted_at).toBe((await scheduled).file!.attempted_at);
+    expect(spawns()).toBe(1);
+  } finally {
+    resume.resolve();
+    gate.mockRestore();
+    await scheduled;
+  }
+});
+
+test("a startup lock at the deadline keeps a same-millisecond previous attempt from counting as a join", async () => {
+  const { dir, agy, spawns } = setup();
+  const stamp = Date.now(), now = () => stamp;
+  await runOnce({ ...agy("full"), now });
+  const release = flockLock(join(dir, "agy-quota.lock.flock"))!;
+  try {
+    const r = await refreshAgy({ ...agy("exit"), now, waitMs: 0 });
+    expect(r).toMatchObject({ outcome: "busy", joined: null, error: "busy", read_at: new Date(stamp).toISOString() });
+    expect(spawns()).toBe(1);
+  } finally { release(); }
+});
+
+test.each([false, true])("a lost startup lock leaves refresh busy with no new attempt (prior file: %s)", async prior => {
+  const { dir, agy, spawns } = setup();
+  const stamp = Date.now();
+  if (prior) await runOnce({ ...agy("full"), now: () => stamp - 60_000 });
+  let release = flockLock(join(dir, "agy-quota.lock.flock"));
+  try {
+    const r = await refreshAgy({
+      ...agy("exit"), now: () => stamp,
+      get waitMs() { release!(); release = undefined; return 2_000; },
+      get pollMs(): number { throw Error("waited after the owner dropped its lock"); },
+    });
+    expect(r).toMatchObject({ outcome: "busy", joined: null, error: "busy",
+      read_at: prior ? new Date(stamp - 60_000).toISOString() : null });
+    expect(spawns()).toBe(prior ? 1 : 0);
+  } finally { release?.(); }
 });
 
 test("a refresh that cannot get the lock in time says so and changes nothing", async () => {
