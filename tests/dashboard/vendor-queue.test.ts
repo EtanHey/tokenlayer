@@ -6,22 +6,73 @@ import { vendorCollector } from '../../src/dashboard/vendor-history';
 import { queueVendorTransfer, readVendorInbox } from '../../src/usage/vendor-queue';
 import { envelope, sendVendorBatch } from '../../src/usage/vendor-transfer';
 
+function reading(at: number, sent = at) {
+  return JSON.stringify(envelope({codex:{pct:12,window:'7d',observed_at:new Date(at).toISOString(),stale:false}}, sent));
+}
+
+test('unreadable batches stay and are counted once per pass without blocking two readable batches', async () => {
+  const root = await mkdtemp(join(tmpdir(),'vendor-inbox-'));
+  try {
+    const dir = join(root,'vendor-inbox'), now = Date.now();
+    await mkdir(dir);
+    for (const name of ['batch-000001','batch-000002']) await mkdir(join(dir,name));
+    for (const i of [3,4,5]) await Bun.write(join(dir,`batch-00000${i}`),reading(now-i*60000));
+    const logs:string[] = [], rows:unknown[] = [];
+    const collect = vendorCollector({queryJSON:async () => [], insert:async (_,batch) => { rows.push(...batch); }},
+      async () => ({error:'unavailable'}), () => now, async () => null,
+      {inbox:() => readVendorInbox(root, message => logs.push(message))});
+    await collect();
+    expect(rows).toHaveLength(2);
+    await collect();
+    expect(rows).toHaveLength(3);
+    expect(logs).toEqual(Array(2).fill('Unreadable vendor inbox files: 2'));
+    expect((await readdir(dir)).sort()).toEqual(['batch-000001','batch-000002']);
+  } finally { await rm(root,{recursive:true,force:true}); }
+});
+
+test('transfers minutes ahead wait while a two-hour outlier lets older readings through', async () => {
+  const root = await mkdtemp(join(tmpdir(),'vendor-skew-'));
+  try {
+    const dir = join(root,'vendor-inbox'), start = Date.now(), rows:{observed_at:string}[] = [];
+    await mkdir(dir);
+    await Bun.write(join(dir,'batch-000001'),reading(start-60000,start+90000));
+    await Bun.write(join(dir,'batch-000002'),reading(start-120000,start+30000));
+    const old = start - 30*86400000 + 60000;
+    await Bun.write(join(dir,'batch-000003'),[reading(start-180000,start+2*3_600_000),reading(old)].join('\n'));
+    let now = start;
+    const collect = vendorCollector({queryJSON:async () => [], insert:async (_,batch) => { rows.push(...batch as typeof rows); }},
+      async () => ({error:'unavailable'}), () => now, async () => null,
+      {inbox:() => readVendorInbox(root, undefined, now)});
+    await collect();
+    expect((await readdir(dir)).sort()).toEqual(['batch-000001','batch-000002']);
+    expect(rows).toHaveLength(1);
+    now += 60000;
+    await collect();
+    expect(await readdir(dir)).toEqual(['batch-000001']);
+    now += 60000;
+    await collect();
+    expect(await readdir(dir)).toEqual([]);
+    expect(rows.map(row => Date.parse(row.observed_at.replace(' ','T')+'Z')))
+      .toEqual([old,start-120000,start-60000]);
+  } finally { await rm(root,{recursive:true,force:true}); }
+});
+
 test('replays the M4 queue into durable M1 storage after downtime and waits for a confirmed insert', async () => {
   const temp = await mkdtemp(join(tmpdir(),'vendor-queue-'));
   const m1 = join(temp,'m1'), m4 = join(temp,'m4');
-  await mkdir(m1);
   const now = Date.now(), reset = new Date(now+3_600_000).toISOString();
   const vendor = (at: number) => ({codex:{pct:12,window:'7d',observed_at:new Date(at).toISOString(),
     resets_at:reset,stale:false}});
   const offline = async () => {throw Error('offline');};
   try {
+    await mkdir(m1);
     for (const at of [now-120_000, now-60_000]) {
       await expect(queueVendorTransfer(m4,envelope(vendor(at),at),at,offline)).rejects.toThrow('offline');
     }
     await queueVendorTransfer(m4,envelope(vendor(now),now),now,bytes => sendVendorBatch(bytes, async (argv, input) => {
       // Exercise the production receiver in a fixture directory with no SSH or installed files.
       const script = argv.at(-1)!.replace('"$HOME/.config/tokenlayer"', JSON.stringify(m1));
-      const p = Bun.spawn(['/bin/sh','-c',script], {stdin:new Blob([input]), stderr:'pipe'});
+      const p = Bun.spawn(['/bin/sh','-c',script], {stdin:new Blob([input]), stderr:'pipe', timeout:20_000});
       const [code, err] = await Promise.all([p.exited, new Response(p.stderr).text()]);
       expect(code).toBe(0);
       expect(err).toBe('');
@@ -51,7 +102,7 @@ test('replays the M4 queue into durable M1 storage after downtime and waits for 
   } finally {
     await rm(temp,{recursive:true,force:true});
   }
-});
+}, 30_000);
 
 test('an empty latest report drains saved observations without being queued itself', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'vendor-queue-empty-'));
