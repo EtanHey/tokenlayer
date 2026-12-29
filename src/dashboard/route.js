@@ -693,8 +693,11 @@
     put($("notice"), notice);
     $("power-error").hidden = !wrong;
     put($("power-error"), wrong);
+    if (dialog.open && !offered()) dialog.close();
   }
   const dialog = $("ask"), go = $("go");
+  /** Whether the order still offers what the open question asks for. */
+  const offered = () => !!answer.order && orderWords(answer.order, now).press === go.textContent;
   $("power").addEventListener("click", () => {
     if (writing || !answer.order) return;
     const o = answer.order, { press } = orderWords(o, now);
@@ -710,7 +713,8 @@
     e.preventDefault();
     const mode_ = go.value;
     dialog.close();
-    if (writing) return;
+    if (writing || !offered()) return;
+    if (passed(raw, marked())) return back(); // switched in another tab since this page was drawn
     writing = true;
     wrong = "";
     order();

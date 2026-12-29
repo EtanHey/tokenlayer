@@ -144,7 +144,7 @@ test("no line where nothing was read; the oldest day is the first one any provid
   const near = await d.earlier(TODAY - 7 * DAY), far = await d.earlier(TODAY - 14 * DAY);
   expect([near.oldest, far.oldest]).toEqual([start, start]);
   expect(d.card(near, "codex").past[0].pts[0][0]).toBe(TODAY - 12 * DAY); // from its first reading, not before
-  expect(d.card(far, "codex")).toEqual({ id: "weekly", past: [], past_resets: [] });
+  expect(d.card(far, "codex")).toEqual({ id: "weekly", past: [], past_resets: [], meter: "codex 7d" });
   expect(d.card(far, "claude").past.length).toBeGreaterThan(0);
   for (const provider of ["grok", "antigravity"]) for (const body of [near, far]) expect(d.card(body, provider).past).toEqual([]);
   // The oldest edge: nothing can lie before it, so no day is asked for. The day it lies on is still read.
@@ -321,6 +321,10 @@ test("an earlier week keeps its meter window when a refresh changes it during th
   gate.resolve();
   expect(at(d.card(await early, "codex"), before - DAY)).toBe(rows.find(r => r.at === before - DAY)!.left);
   expect(d.card(await d.earlier(before), "codex").past).toEqual([]);
+  // Each says which meter it is of, as the main answer does; a card that can have only one says nothing.
+  expect([d.card(await early, "codex").meter, d.card(await d.earlier(before), "codex").meter]).toEqual(["codex 7d", "codex 5h"]);
+  expect(d.card(await (await d.get()).json(), "codex").meter).toBe("codex 5h");
+  expect((await early).cards.filter((c: any) => c.limits.some((l: any) => "meter" in l)).map((c: any) => c.provider)).toEqual(["codex"]);
 });
 
 test("the hub comes back while an earlier read is under way: Claude's line is still missing, not empty", async () => {

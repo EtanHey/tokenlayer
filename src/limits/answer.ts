@@ -190,6 +190,8 @@ function vendorMeters({ codex: id, cursor }: Sources, { codex: requested }: Sour
     const window = windowOf(rows, key);
     return `${key} ${window}${key === "codex" && weeklyWindow(window) && separate(rows) ? " m4" : ""}`;
   };
+  /** Which meter a line is of, for a card that can change it: the days a page holds are good only for the same one. */
+  const named = (rows: VendorRow[], key: string) => windowOf(rows, key) ? { meter: meterKey(rows, key) } : {};
   function codexSamples(vendors: VendorRow[], sessions: Level[], current = vendors) {
     const selected = windowOf(current, id);
     const window = selected === undefined ? windowOf(vendors, id) : selected;
@@ -206,16 +208,15 @@ function vendorMeters({ codex: id, cursor }: Sources, { codex: requested }: Sour
     }
     return codex(own, [...minutes.values()]);
   }
-  return { codex: id, cursor, meterKey, codexSamples };
+  return { codex: id, cursor, meterKey, named, codexSamples };
 }
 function vendors(rows: VendorRow[], sessions: Level[], now: number, series: ReturnType<typeof vendorMeters>, usualOf: UsualOf) {
   const { meterKey } = series;
   const samples = (key: string) => vendorSamples(rows, key);
   const joined = series.codexSamples(rows, sessions);
   const single = (provider: string, name: string, readings: Sample[], key: string) => ({ provider, name, accounts: 1,
-    // `meter`: which one the line is of. The earlier days a page holds are good only for the same one.
     limits: [{ ...limit("weekly", name, [{ account: provider, rows: readings, windowMs: vendorWindowMs(windowOf(rows, key)) }],
-      now, undefined, undefined, undefined, usualOf(provider + "/weekly", meterKey(rows, key))), ...(windowOf(rows, key) ? { meter: meterKey(rows, key) } : {}) }] });
+      now, undefined, undefined, undefined, usualOf(provider + "/weekly", meterKey(rows, key))), ...series.named(rows, key) }] });
   const limits = (["gemini", "other"] as const).map(id => {
     const key = "antigravity-" + id;
     const windows = samples(key + "-5h"), short = windows.at(-1);
@@ -396,8 +397,8 @@ export function limitsAnswer(store: Store, source: Source, warm = false, average
     return { before, from, oldest, cards: [
       { provider: "claude", limits: claudeLimits.map(({ id, first }) => !own ? { id, past: null, past_resets: [] } : ({ id, ...stretch(accounts.map(({ account, name }) => ({ account,
         first: first.get(account) ?? Infinity, saved: savedBy(name, id), rows: claudeSamples(rows.claude, account, id) })), from, before) })) },
-      { provider: "codex", limits: [one("weekly", "codex", shown.codexSamples(rows.vendors, rows.sessions, meters))] },
-      { provider: "grok", limits: [one("weekly", "grok", meter(shown.cursor))] },
+      { provider: "codex", limits: [{ ...one("weekly", "codex", shown.codexSamples(rows.vendors, rows.sessions, meters)), ...shown.named(meters, shown.codex) }] },
+      { provider: "grok", limits: [{ ...one("weekly", "grok", meter(shown.cursor)), ...shown.named(meters, shown.cursor) }] },
       { provider: "antigravity", limits: ["gemini", "other"].map(id => one(id, "antigravity", meter(`antigravity-${id}-weekly`))) }] };
   }
   let warming = warm;

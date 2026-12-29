@@ -380,6 +380,11 @@ test("an earlier answer that is half there, for other days or carries an address
     "a limit missing": (b) => { b.cards[0].limits.pop(); }, "a level as a word": (b) => { b.cards[1].limits[0].past[0].pts[0][1] = "50"; }, "an address": (b) => { b.cards[1].limits[0].past_resets[0].account = "someone@example.com"; } };
   expect(Object.keys(damage).filter((name) => { const b = good(); damage[name]!(b); return TL.usableEarlier(b, before) !== null; })).toEqual([]);
   for (const bad of [null, {}, { error: "Invalid before" }]) expect(TL.usableEarlier(bad, before)).toBeNull();
+  // Which meter it is of counts against the cards only where both name one: a server of before names none.
+  const of = (meter?: string) => { const b = good(); if (meter) b.cards[1].limits[0].meter = meter; return TL.usableEarlier(b, before); };
+  const cards = (meter: string) => ({ claude: { meter: "," }, codex: { meter }, grok: { meter: "" }, antigravity: { meter: "," } });
+  expect([TL.sameMeter(cards("codex 7d"), of("codex 7d")), TL.sameMeter(cards("codex 7d"), of()), TL.sameMeter(cards(""), of("codex 7d")), TL.sameMeter(cards("codex 5h"), of("codex 7d"))]).toEqual([true, true, true, false]);
+  expect("meter" in of().cards.codex.weekly).toBe(false);
 });
 
 test("an earlier limit that could not be read says up to when; the others keep their line", () => {
