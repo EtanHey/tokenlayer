@@ -124,9 +124,19 @@ export function limitsDashboard(o: Options = {}) {
       if (/ORDER BY credential, meter, at/.test(sql)) return claude(clock(), back ? DEPTH.claude : undefined).filter(asked) as T[];
       if (/ORDER BY vendor, window, at/.test(sql)) return vendors(clock(), back).filter(asked) as T[];
       if (/min\((ts|observed_at)\)\) AS at/.test(sql)) {
+        if (sql.includes("proxy_usage")) {
+          const first = new Map<string, { id: string; at: number; weekly_at: number | null }>();
+          for (const { credential: id, meter, at } of claude(clock(), DEPTH.claude)) {
+            const row = first.get(id) ?? { id, at, weekly_at: null };
+            row.at = Math.min(row.at, at);
+            if (meter === "weekly") row.weekly_at = Math.min(row.weekly_at ?? Infinity, at);
+            first.set(id, row);
+          }
+          return [...first.values()] as T[];
+        }
         const first = new Map<string, number>();
-        for (const r of sql.includes("proxy_usage") ? claude(clock(), DEPTH.claude).map((x) => ({ id: x.credential, at: x.at })) : vendors(clock(), true).map((x) => ({ id: x.vendor, at: x.at })))
-          first.set(r.id, Math.min(first.get(r.id) ?? Infinity, r.at));
+        for (const { vendor, at } of vendors(clock(), true))
+          first.set(vendor, Math.min(first.get(vendor) ?? Infinity, at));
         return [...first].map(([id, at]) => ({ id, at })) as T[];
       }
       // Only the page of before asks these two: its history by the hour and its pace over the last hours (docs/proof/usage-limits-page).
