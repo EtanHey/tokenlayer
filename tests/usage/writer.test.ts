@@ -86,6 +86,18 @@ test('fresh writer processes share counts for five minutes and retry a failed co
     await run(102);
     expect(calls.slice(before)).toEqual([37, 97, 102]);
 
+    const retryStart = calls.length;
+    await run(107, true);
+    const retry = await run(167, true);
+    const renewed = { ...error, failed_at: new Date(start + 167 * 60000).toISOString() };
+    for (const vendors of [retry, await run(168), await run(226)]) {
+      expect(vendors.codex.use).toEqual(renewed);
+      expect(vendors.antigravity.use).toEqual(renewed);
+    }
+    expect(calls.slice(retryStart)).toEqual([107, 167]);
+    expect((await run(227)).codex.use['24h'].requests).toBe(3);
+    expect(calls.slice(retryStart)).toEqual([107, 167, 227]);
+
     // At minute 103 the hour tick is ten seconds early.
     const seed = (codex: object, antigravity = codex) =>
       writeFile(target, JSON.stringify({ vendors: { codex: { use: codex }, antigravity: { use: antigravity } } }));
