@@ -5242,6 +5242,25 @@ spendTest("backfilled weeks enable Earlier even with a saved current week", asyn
   expect(await spendSees(v => v.busy)).toMatchObject({ earlier: true, rows: [] });
 });
 
+for (const span of ["week", "90d"] as const) spendTest(`an agent with a count is not called "Not recorded yet" in the same bar, ${span}`, async (s) => {
+  const { usage } = await import("./fixtures/spend"), far = spendDay(-28);
+  // Codex under T3's own name and an upper-case model on Tuesday, under its own name on Thursday: the store dates it from Thursday.
+  s.store.rows = span === "week" ? [usage(spendDay(0), "harbour", "claude-code", "claude-opus-5-5", 30e6), usage(spendDay(1), "harbour", "t3-code", "GPT-6.1-SOL", 20e6, { harness: "t3" }), usage(spendDay(3), "harbour", "codex-cli", "gpt-6.1-sol", 10e6)]
+    // Codex begins in the middle of a week that is one bar.
+    : [usage(spendAddDays(far, -7), "harbour", "claude-code", "claude-opus-5-5", 30e6), usage(far, "harbour", "claude-code", "claude-opus-5-5", 30e6), usage(spendAddDays(far, 2), "harbour", "codex-cli", "gpt-6.1-sol", 20e6), usage(spendDay(0), "harbour", "claude-code", "claude-opus-5-5", 30e6)];
+  await shared.goto(s.url + (span === "week" ? "" : "?span=90d"));
+  await spendSees((m) => m.rows.length > 0 && !m.busy);
+  const read: string[] = [];
+  await shared.evaluate(`document.getElementById("plot").focus(); true`);
+  await spendKey("plot", "Home");
+  for (let i = 0; i < (span === "week" ? 7 : 14); i++) { read.push((await spendRead()).val ?? ""); await spendKey("plot", "ArrowRight"); }
+  const counted = read.filter((v) => /^Codex\n/m.test(v));
+  expect(counted.length).toBe(span === "week" ? 2 : 1);
+  expect(counted.filter((v) => v.includes("Not recorded yet"))).toEqual([]);
+  // The bar before it still says so, and none after it does.
+  expect(read.map((v) => v.includes("Not recorded yet: Codex")).lastIndexOf(true)).toBe(read.indexOf(counted[0]!) - 1);
+});
+
 spendTest("a saved week keeps Earlier open after backfill until older records are removed", async (s) => {
   const { history } = await import("./fixtures/spend");
   const rows = history(spendToday, 25), recent = rows.filter(r => r.day >= spendDay(-7));
@@ -5490,6 +5509,7 @@ function serveLimits(scene: SceneName = "usual", warm = true) {
   const posted: string[] = [], state = { asked: 0, fail: false, gate: null as null | ReturnType<typeof Promise.withResolvers<void>>,
     reply: null as null | ((body: any) => Response | Promise<Response>), // gets the real answer and sends its own
     earlier: [] as number[], anew: [] as number[], away: false as boolean | number, slow: null as null | Promise<void>, // the earlier days: asked up to, those a Refresh wants anew, failing (all, or the one up to this time), held back
+    late: null as null | Promise<void>, made: [] as number[], // an earlier answer that is made at once and handed out later; those that were made
     silent: false }; // the hub does not answer
   const server = serve(async (r) => {
     const { pathname, searchParams } = new URL(r.url), before = searchParams.get("before");
@@ -5508,7 +5528,8 @@ function serveLimits(scene: SceneName = "usual", warm = true) {
     headers.set("Tailscale-User-Login", "fixture");
     if (state.reply) headers.delete("Accept-Encoding");
     if (pathname === "/api/limits" && !state.silent) await dashboard.ready();
-    const answer = await dashboard.handler(new Request(r, { headers }));
+    const late = state.late, answer = await dashboard.handler(new Request(r, { headers }));
+    if (before) { state.made.push(Number(before)); await late; }
     return pathname === "/api/limits" && !before && state.reply ? state.reply(await answer.json()) : answer;
   });
   // The server has had its average weeks since long before the page comes, unless a test is about the moment they arrive.
@@ -5518,7 +5539,7 @@ function serveLimits(scene: SceneName = "usual", warm = true) {
     return { ...d, ready: () => done ??= (async () => { for (let i = 0; warm && i < 100 && (await d.ask("/api/limits")).headers.has("X-Tokenlayer-Pending"); i++) await Bun.sleep(5); })() };
   };
   let dashboard = make(scene);
-  return { url: server.url.origin + "/", posted, state, stop: () => { state.gate?.resolve(); server.stop(true); }, swap: (name: SceneName) => { dashboard = make(name); },
+  return { url: server.url.origin + "/", posted, state, ask: (path: string, init?: RequestInit) => dashboard.ask(path, init), stop: () => { state.gate?.resolve(); server.stop(true); }, swap: (name: SceneName) => { dashboard = make(name); }, get store() { return dashboard.state; },
     hold() { state.gate = Promise.withResolvers<void>(); }, release() { state.gate?.resolve(); state.gate = null; } };
 }
 type LimitsView = Record<"claude" | "codex" | "antigravity" | "grok", { left: string; note: string; words: string[]; quiet: string[]; amber: string[]; val: string | null; panel: string | null; seg: string[] }> &
@@ -6603,6 +6624,102 @@ limitsTest("steps past the oldest day, before it is known, end on the oldest wee
   expect((await backView((v) => readWith(v) && v.shown !== m.shown)).days).toContain(dayOf(LIMITS_NOW - 25 * 864e5));
 });
 
+limitsTest("a store without a reading turns Earlier off, and Refresh turns it on again once there is one", async (s) => {
+  s.store.unread = true; // when each series began: nothing yet
+  await open66(s);
+  await step("earlier");
+  await asksFor(() => s.state.earlier.length === 1);
+  await backView((m) => !m.earlier && !m.toNow);
+  await until(shared, `document.getElementById("refresh-now").getAttribute("aria-busy")`, (busy) => busy === false);
+  await press("#refresh-now");
+  await until(shared, `document.getElementById("refresh-now").getAttribute("aria-busy")`, (busy) => busy === false);
+  expect((await backView(() => true)).earlier).toBe(false); // still nothing there
+  s.store.unread = false;
+  const anew = s.state.anew.length;
+  await press("#refresh-now");
+  await until(shared, `document.getElementById("refresh-now").getAttribute("aria-busy")`, (busy) => busy === false);
+  expect([s.state.anew.length > anew, (await backView((m) => m.bands === 0)).earlier]).toEqual([true, true]);
+  await step("earlier");
+  const m = await backView(readWith);
+  expect([m.toNow, m.cards.claude!.line![0] < 60, m.cards.claude!.words]).toEqual([true, true, []]);
+});
+
+limitsTest("the same account on another meter: an earlier line of the meter before is not drawn, held or on its way", async (s) => {
+  await open66(s);
+  await step("earlier");
+  const seven = await backView(readWith), asked = s.state.earlier.length, gate = Promise.withResolvers<void>();
+  expect(seven.cards.codex!.line![0]).toBeLessThan(60);
+  s.state.late = gate.promise; // made under the 7-day meter, and let go under the other one
+  await step("earlier");
+  await asksFor(() => s.state.made.length === asked + 1);
+  s.state.late = null;
+  s.store.codexShort = true; // Codex reads its 5-hour window now: same account, same size
+  setSystemTime(LIMITS_NOW + 60e3);
+  await shared.evaluate(minuteLater);
+  for (const end = performance.now() + 5000; (await keptAnswer()).at <= LIMITS_NOW && performance.now() < end;) await Bun.sleep(5);
+  expect((await keptAnswer()).at).toBeGreaterThan(LIMITS_NOW);
+  gate.resolve();
+  const old = await backView((m) => readWith(m) && !m.now);
+  expect([old.cards.codex!.line, old.cards.codex!.words]).toEqual([null, ["No reading"]]);
+  expect(old.cards.grok!.line![0]).toBeLessThan(60); // the others were read again
+  await step("later"); // the stretch that was already there is not of this meter either
+  const near = await backView((m) => readWith(m) && m.now);
+  expect(near.cards.codex!.line === null || near.cards.codex!.line![0] > 300).toBe(true);
+});
+
+/** Another tab's Refresh, past every gate: the server now reads Codex's 5-hour window (`short`) or its week. */
+async function turnCodex(s: ReturnType<typeof serveLimits>, short: boolean) {
+  s.store.codexShort = short;
+  const meter = async () => ((await (await s.ask("/api/limits", { headers: { "X-Tokenlayer-Refresh": "1" } })).json()) as any).cards.find((c: any) => c.provider === "codex").limits[0].meter;
+  for (const end = performance.now() + 5000; await meter() !== (short ? "codex 5h" : "codex 7d") && performance.now() < end;) await Bun.sleep(5);
+  expect(await meter()).toBe(short ? "codex 5h" : "codex 7d");
+}
+const oldLine = (m: Back) => m.cards.codex!.line !== null && m.cards.codex!.line[0]! < 60;
+
+limitsTest("earlier days of a meter the server went over to are not drawn under the one before: the cards are read again first", async (s) => {
+  await turnCodex(s, true);
+  await open66(s);
+  await turnCodex(s, false); // the tab still shows the 5-hour one
+  s.hold(); // its next main answer waits, so what stands there without it can be seen
+  const asked = s.state.asked;
+  await step("earlier");
+  const without = await backView((m) => oldLine(m) || s.state.asked > asked);
+  expect([oldLine(without), without.still]).toEqual([false, 0]); // neither drawn, nor called unreadable yet
+  s.release();
+  const m = await backView((v) => readWith(v) && oldLine(v));
+  expect([m.cards.codex!.left, m.cards.codex!.words, s.state.asked - asked]).toEqual(["37% left", [], 1]);
+});
+
+limitsTest("earlier days of a meter the server has left again are not kept under the one the cards show", async (s) => {
+  await turnCodex(s, true);
+  await open66(s);
+  await turnCodex(s, false);
+  const gate = Promise.withResolvers<void>();
+  s.state.late = gate.promise; // made of the week, handed out when the server is back
+  await step("earlier");
+  await asksFor(() => s.state.made.length === 1);
+  s.state.late = null;
+  await turnCodex(s, true);
+  gate.resolve();
+  const m = await backView(readWith);
+  expect([oldLine(m), s.state.earlier.length]).toEqual([false, 2]);
+  expect(m.cards.grok!.line![0]).toBeLessThan(60); // the other cards have their days
+});
+
+limitsTest("a server that goes on naming another meter for earlier days: one question more, then they could not be read", async (s) => {
+  s.state.reply = (body) => { for (const c of body.cards) if (c.provider === "codex") c.limits[0].meter = "codex 1h"; return Response.json(body); };
+  await open66(s);
+  const asked = s.state.asked;
+  await step("earlier");
+  const m = await backView((v) => oldLine(v) || v.still === 4);
+  expect(Object.values(m.cards).map((c) => c.words)).toEqual(Array(4).fill(["Could not be read"]));
+  expect([s.state.asked - asked, s.state.earlier.length]).toEqual([1, 2]);
+  await pageMinute(); // the same minute: the days are asked for as after any failure, the cards are not
+  await asksFor(() => s.state.earlier.length === 3);
+  await backView((v) => v.still === 4);
+  expect([s.state.asked - asked, s.state.earlier.length]).toEqual([1, 3]);
+});
+
 limitsTest("the minute's new answer does not throw him back to now", async (s) => {
   await open66(s);
   await step("earlier");
@@ -6869,7 +6986,7 @@ type Gate = ReturnType<typeof Promise.withResolvers<void>>;
 function serveRoute(scene: RouteScene = "usual") {
   const state = { paths: [] as string[], posted: [] as { path: string; body: any; token: string | null }[], asked: 0, long: 0, forced: 0, held: [] as Gate[], hold: false, fail: false, down: false, broken: "", deaf: false, refuse: false, post: null as Gate | null,
     /** The hub is silent as soon as the change that comes next is done. */
-    thenDeaf: false };
+    thenDeaf: false, answered: [] as number[] };
   const server = serve(async (r) => {
     const { pathname, search } = new URL(r.url), headers = new Headers(r.headers);
     state.paths.push(pathname);
@@ -6879,6 +6996,7 @@ function serveRoute(scene: RouteScene = "usual") {
       if (state.post) await state.post.promise;
       const done = state.refuse ? Response.json({ error: "Hub unavailable (render test)" }, { status: 502 }) : await dashboard.handler(new Request(r, { headers }));
       if (state.thenDeaf) state.deaf = true;
+      state.answered.push(done.status);
       return done;
     }
     if (pathname !== "/api/routing-page") return dashboard.handler(new Request(r, { headers }));
@@ -6900,7 +7018,7 @@ function serveRoute(scene: RouteScene = "usual") {
     return { ...d, ready: () => done ??= d.settled() };
   };
   let dashboard = make(scene);
-  return { url: server.url.origin + "/routing", state, swap: (name: RouteScene) => { dashboard = make(name); }, get patched() { return dashboard.state.patched; },
+  return { url: server.url.origin + "/routing", state, swap: (name: RouteScene) => { dashboard = make(name); }, get patched() { return dashboard.state.patched; }, get hub() { return dashboard.state; },
     letGo() { state.hold = false; for (const g of state.held.splice(0)) g.resolve(); }, stop() { this.letGo(); state.post?.resolve(); server.stop(true); for (const d of every) d.close(); } };
 }
 type RouteCard = { name: string; left: string; note: string; fable: string; on: boolean; words: string[]; soft: string[]; key: string; val: string | null; said: string; now: string | null; panel: string | null; bars: number };
@@ -7184,12 +7302,13 @@ for (const refuse of [false, true]) routeTest("a pre-switch reply in another tab
     const result = refuse ? "Not confirmed" : "Off";
     expect(await until(shared, state, value => value === result)).toBe(result);
     expect(Number(await shared.evaluate('localStorage.getItem("tokenlayer.route.changed")'))).toBeGreaterThan(ROUTE_NOW);
+    // It lands before this tab is looked at again: from then on the tab has a question of its own, which is kept back.
+    s.state.hold = true;
+    held.resolve();
+    expect((await routeView(x => !x.busy || s.state.held.length > 0)).order).toMatchObject({ state: "Not confirmed", press: null });
   } finally { await shared.evaluate("window.other?.close(); true"); }
   await until(shared, "JSON.stringify(document.hidden)", hidden => !hidden);
-  s.state.hold = true;
-  held.resolve();
-  // The held Refresh has either finished or asked again. Keep that next answer back too.
-  const m = await routeView(x => !x.busy || s.state.held.length > 0);
+  const m = await routeRead();
   expect([m.order.state === "On", m.order.press === "Turn off"]).toEqual([false, false]);
   expect(m.order).toMatchObject({ state: "Not confirmed", press: null });
   expect(m.cards.map(c => c.left)).toEqual(["24% left", "96% left"]);
@@ -7204,6 +7323,112 @@ for (const refuse of [false, true]) routeTest("a pre-switch reply in another tab
   }
   expect((await routeView(x => !x.busy && x.order.state === (refuse ? "On" : "Off"))).order.press).toBe(refuse ? "Turn off" : "Turn on");
   expect(await shared.evaluate(intact)).toBe(true);
+});
+
+routeTest("a tab looked at again after a switch in another one says and offers nothing of before, until the hub was read again", async (s) => {
+  await shared.goto(s.url);
+  expect((await routeView(first24)).order).toMatchObject({ state: "On", press: "Turn off" });
+  const other = "window.other.document.getElementById", state = `JSON.stringify(${other}("state")?.textContent ?? "")`;
+  await shared.send("Runtime.evaluate", { expression: "window.other = window.open(location.href); true", userGesture: true });
+  try {
+    await until(shared, state, (v) => v === "On");
+    setSystemTime(ROUTE_NOW + 5_000);
+    await shared.evaluate(`${other}("power").click(); ${other}("go").click(); true`);
+    await until(shared, state, (v) => v === "Off");
+    await until(shared, `JSON.stringify(${other}("refresh-now").getAttribute("aria-busy"))`, (v) => v === "false");
+    await shared.evaluate(`window.clock = ${ROUTE_NOW + 5_000}; true`);
+    s.state.hold = true; // the answer to the look back is kept until it was seen what stands there without it
+  } finally { await shared.evaluate("window.other?.close(); true"); }
+  await until(shared, "JSON.stringify(document.hidden)", (hidden) => !hidden);
+  const m = await routeRead();
+  expect(m.order).toMatchObject({ state: "Not confirmed", since: "", press: null });
+  expect(m.cards.map((c) => [c.left, c.note.includes("Serving"), c.on])).toEqual([["24% left", false, false], ["96% left", false, false]]);
+  await until(shared, `"{}"`, () => s.state.held.length === 1); // and it was asked
+  s.letGo();
+  expect((await routeView((x) => x.order.state === "Off")).order.press).toBe("Turn on");
+});
+
+routeTest("a tab looked at again without a switch elsewhere keeps what it says, and asks nothing within 15 seconds", async (s) => {
+  await shared.goto(s.url);
+  const before = await routeView(first24), asked = s.state.asked;
+  await shared.evaluate(`window.clock += 5000; document.dispatchEvent(new Event("visibilitychange")); true`);
+  const m = await routeRead();
+  expect([m.order, m.cards.map((c) => c.note), s.state.asked]).toEqual([before.order, before.cards.map((c) => c.note), asked]);
+});
+
+routeTest("a second tab after an Off the hub refused: no order is claimed and nothing is offered until the hub was read again", async (s) => {
+  await shared.goto(s.url);
+  await routeView(first24);
+  setSystemTime(ROUTE_NOW + 5_000);
+  s.hub.stuck = s.state.thenDeaf = true; // the hub takes the change, reads back the old order, and is silent after that
+  await press("#power");
+  await press("#go");
+  const mine = await routeView((x) => x.order.error !== null && !x.order.busy);
+  expect([s.state.answered, mine.order]).toMatchObject([[503], { state: "Not confirmed", press: null }]); // the real handler's own refusal
+  await shared.goto(s.url); // nothing of this browser is drawn: only the server's answer
+  const m = await routeView((x) => !x.busy && x.cards.length === 2);
+  expect(m.order).toMatchObject({ state: "Not confirmed", since: "", press: null });
+  expect(m.cards.map((c) => [c.left, c.note.includes("Serving"), c.words, c.soft])).toEqual(["24% left", "96% left"].map((left) => [left, false, [], ["No plan until the hub is read again"]]));
+  s.state.deaf = s.hub.stuck = false;
+  setSystemTime(ROUTE_NOW + 16_000);
+  await press("#refresh-now");
+  // Read again, the hub still has the order it had, and Off is still asked for: that is said, with the button.
+  const read = await routeView((x) => !x.busy && x.order.press !== null);
+  expect(read.order).toMatchObject({ state: "Not confirmed", press: "Turn off", notice: expect.stringContaining("The hub says:") });
+  expect(read.cards[0]!.note).toStartWith("Serving now");
+});
+
+const switches = (s: ReturnType<typeof serveRoute>) => s.state.posted.filter((p) => p.path === "/api/fable-split").length;
+for (const refused of [false, true]) routeTest(`an open "Turn off" closes when another tab ${refused ? "was refused it" : "did it"}, and posts nothing after that`, async (s) => {
+  await shared.goto(s.url);
+  await routeView(first24);
+  await press("#power");
+  expect((await routeRead()).ask).toStartWith("Turn this order off?");
+  const other = "window.other.document.getElementById", state = `JSON.stringify(${other}("state")?.textContent ?? "")`;
+  await shared.send("Runtime.evaluate", { expression: "window.other = window.open(location.href); true", userGesture: true });
+  try {
+    await until(shared, state, (v) => v === "On");
+    setSystemTime(ROUTE_NOW + 5_000);
+    if (refused) s.hub.stuck = s.state.thenDeaf = true;
+    await shared.evaluate(`${other}("power").click(); ${other}("go").click(); true`);
+    await until(shared, state, (v) => v === (refused ? "Not confirmed" : "Off"));
+    await until(shared, `JSON.stringify(${other}("refresh-now").getAttribute("aria-busy"))`, (v) => v === "false");
+    await shared.evaluate(`window.clock = ${ROUTE_NOW + 5_000}; true`);
+    s.state.hold = true;
+  } finally { await shared.evaluate("window.other?.close(); true"); }
+  await until(shared, "JSON.stringify(document.hidden)", (hidden) => !hidden);
+  const m = await routeRead();
+  await press("#go"); // a press that was already on its way
+  await until(shared, `"{}"`, () => s.state.held.length > 0);
+  await Bun.sleep(60); // time for a post that must not come
+  expect([m.order.state, m.order.press, m.ask, switches(s), (await routeRead()).order.state]).toEqual(["Not confirmed", null, null, 1, "Not confirmed"]);
+});
+
+routeTest("two windows side by side: a \"Turn off\" confirmed after the other one switched posts nothing and reads the hub", async (s) => {
+  await shared.goto(s.url);
+  await routeView(first24);
+  await press("#power");
+  await shared.evaluate(`window.clock = ${ROUTE_NOW + 5_000}; localStorage.setItem("tokenlayer.route.changed", "${ROUTE_NOW + 5_000}"); true`); // as the other one leaves it
+  s.state.hold = true;
+  await press("#go");
+  const m = await routeView((x) => x.ask === null && x.order.state !== "On");
+  await until(shared, `"{}"`, () => s.state.held.length === 1);
+  expect([m.order.state, m.order.press, switches(s)]).toEqual(["Not confirmed", null, 0]);
+});
+
+routeTest("an open confirmation whose offer still holds outlives the minute's answer, with the focus where it was", async (s) => {
+  await shared.goto(s.url);
+  await routeView(first24);
+  await press("#power");
+  await shared.evaluate(`document.getElementById("go").focus(); true`);
+  const before = await routeRead(), asked = s.state.asked;
+  setSystemTime(ROUTE_NOW + 30_000);
+  await shared.evaluate(`window.clock += 30e3; window.minute(); true`);
+  const m = await routeView((x) => s.state.asked > asked && !x.busy);
+  expect([m.ask, m.focus]).toEqual([before.ask, "go"]);
+  await press("#go");
+  await routeView((x) => x.order.state === "Off");
+  expect(switches(s)).toBe(1);
 });
 
 routeTest("a change that failed is said, and stays said, beside what the hub has", async (s) => {

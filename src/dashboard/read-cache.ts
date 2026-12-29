@@ -9,7 +9,8 @@ const RETRY_MS = 5_000;
  * whose clock differs from the server's still knows when the copy was read. */
 export function readHeaders(headers: Headers, { at, stale }: Pick<Result, "at" | "stale">) {
   if (stale) headers.set("X-Tokenlayer-Data-Stale", stale);
-  headers.set("X-Tokenlayer-Data-Age", String(Math.max(0, Date.now() - at)));
+  const age = Date.now() - at;
+  if (age >= 0) headers.set("X-Tokenlayer-Data-Age", String(age)); // below 0 the clock was put back: how old it is, nobody knows
   return headers;
 }
 export function readCache() {
@@ -23,8 +24,9 @@ export function readCache() {
     const slot = entry;
     const now = Date.now();
     const last = slot.value;
-    const age = last ? now - last.at : Infinity;
-    if (last && now < (slot.retryAt ?? 0)) return { ...last, stale: "refresh-failed" };
+    // A copy, or a wait, dated further ahead than it can be is from before the clock was put back: it says nothing now.
+    const age = last && last.at <= now ? now - last.at : Infinity, wait = (slot.retryAt ?? 0) - now;
+    if (last && wait > 0 && wait <= RETRY_MS) return { ...last, stale: "refresh-failed" };
     if (last && age < ttl && !force && slot.retryAt === undefined) return last;
 
     const hadFailure = slot.retryAt !== undefined;

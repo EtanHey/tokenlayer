@@ -29,12 +29,18 @@ export function localVendorSource(cache = join(homedir(), '.t3/caches'),
   config = join(homedir(), '.config/tokenlayer'), probe = readVendorProof) {
   const path = join(config, 'vendor-account-pairs.json');
   const pairs = readPairs(path);
-  let writes = Promise.resolve();
+  let writes = Promise.resolve(), unsaved = false;
+  /** Every write holds all pairs, so the last one says whether they are on disk. */
+  const save = (state: Pairs) => writes = writes.then(() => writeAtomic(path, JSON.stringify(state) + '\n', 0o600))
+    .then(() => { unsaved = false; }, () => { unsaved = true; });
   return {
     read: (now: number) => readVendors(cache, now, config),
     async match(id: IdentityProvider, local: string, remote: string) {
       const state = await pairs, known = state[id];
-      if (known?.local === local && known.remote === remote) return known.same;
+      if (known?.local === local && known.remote === remote) {
+        if (unsaved) await save(state); // else a restart without network would not know it
+        return known.same;
+      }
       const challenge = randomBytes(32).toString('hex');
       const [proof, remoteProof] = await Promise.all([
         readVendors(cache, Date.now(), config, challenge), probe(id, remote, challenge),
@@ -42,8 +48,7 @@ export function localVendorSource(cache = join(homedir(), '.t3/caches'),
       if (!proof[id]?.account_proof || proof[id]?.account_handle !== local || !remoteProof) return null;
       const same = proof[id].account_proof === remoteProof;
       state[id] = {local, remote, same};
-      writes = writes.then(() => writeAtomic(path, JSON.stringify(state) + '\n', 0o600)).catch(() => {});
-      await writes;
+      await save(state);
       return same;
     },
   };

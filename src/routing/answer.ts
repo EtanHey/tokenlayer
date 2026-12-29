@@ -73,7 +73,9 @@ export type RoutingAnswer = {
   /** Requests that name no account the hub still has: when, and the last one. Somebody served them; nobody can say who. */
   loose: Span[]; loose_last: number | null;
   order: null | { at: number; state: "on" | "off" | "partly" | "changing" | "unknown"; off: boolean; rule: Rule; when: HubRead["when"];
-    fable: string | null; other: string | null; since: number | null; actor: string | null; notice: string | null };
+    fable: string | null; other: string | null; since: number | null; actor: string | null; notice: string | null;
+    /** A change from this page was not confirmed, and the hub was not read since: which order it has is not known. */
+    held?: true };
   off: Span[]; log: Change[]; lost: number | null;
   bars: Partial<Record<TokenSpan, Bars>>; threads: Partial<Record<"3h" | "24h", List>>; projects: Partial<Record<SpendSpan, List>>;
 };
@@ -252,8 +254,8 @@ export function routingAnswer(store: Store, source: {
    * them (`long`), and then at most every ten minutes, Refresh or not. */
   const partsOf = (long: boolean): Part[] => long ? [...always, projects[2]!] : always;
 
-  /** The order was switched from this page: when that was over, and what was asked for. What was read before is no longer it. */
-  let switched: { at: number; off: boolean } | null = null;
+  /** The order was switched from this page: when that was over, and what the hub confirmed (null: it did not). What was read before is no longer it. */
+  let switched: { at: number; off: boolean | null } | null = null;
   // Reads are dated when they start. An empty answer must never outrank the first read still in flight.
   let firstAsked = 0;
 
@@ -263,7 +265,7 @@ export function routingAnswer(store: Store, source: {
     const names = new Map((h?.accounts ?? []).flatMap(a => a.ids.map(id => [id, a.name] as const)));
     // Who serves is read off the hub itself, so it is known also when the hub does not do what the controller wants.
     const before = switched && hub.at < switched.at ? switched : null, changing = !!h && (h.changing || h.applied === "APPLYING" || !!before);
-    const sure = !!h && !changing, off = before ? before.off : h?.applied === "OFF", rule = before ? null : h?.rule ?? null;
+    const held = before?.off === null, sure = !!h && !changing, off = before ? before.off === true : h?.applied === "OFF", rule = before ? null : h?.rule ?? null;
     const to = h ? routes(h.accounts, now) : new Map<string, string | null>(), from = now - SHOWN;
     // One account serves at a time in the forecast. Under the fixed split two do, so there is no plan to draw then.
     const drawn = rule === "reset" || rule === "off";
@@ -272,10 +274,10 @@ export function routingAnswer(store: Store, source: {
     const known_ = new Set(h?.accounts.map(a => a.key)), asked = h && served.value ? served.value.filter(r => r.slot * SLOT <= now && r.last <= now).map(r => known_.has(r.key) ? r : { ...r, key: "" }) : [], spans = stretches(asked);
     const spansOf = (key: string) => (spans.get(key) ?? []).flatMap(([x, y]): Span[] => y > from ? [[Math.max(x, from), Math.min(y, now)]] : []);
     const lastOf = (key: string, at = now) => asked.reduce<number | null>((n, r) => r.key === key && r.last <= at && r.last > (n ?? 0) ? r.last : n, null);
-    const log = h ? changes(h.events, id => names.get(id), now) : [], turned = h ? since(log, !off) : null;
+    const log = h ? changes(h.events, id => names.get(id), now) : [], turned = h && !held ? since(log, !off) : null;
     const name = (key: string | undefined) => h?.accounts.find(a => a.key === key)?.name ?? null;
     const states: Record<string, "on" | "partly" | "off"> = { ON: "on", ON_WAIT_AT_CAP: "on", DEGRADED: "partly", OFF: "off" };
-    const state = !h ? "unknown" : changing ? "changing" : states[h.applied] ?? "unknown";
+    const state = !h || held ? "unknown" : changing ? "changing" : states[h.applied] ?? "unknown";
     const list = <T>(all: Part<T>[], key: (name: string) => string) => Object.fromEntries(all.filter(x => x.value !== undefined).map(x => [key(x.name), { at: x.at, value: x.value! }]));
     const rows = (all: Part<Row[]>[]) => Object.fromEntries(Object.entries(list(all, n => n.split(" ")[1]!)).map(([k, v]) => [k, { at: v.at, rows: v.value.map(r => ({ ...r, on: r.on.map(key => name(key) ?? "an account the hub no longer has") })) }]));
     return {
@@ -283,7 +285,7 @@ export function routingAnswer(store: Store, source: {
       accounts: h ? h.accounts.map(a => cardOf(a, to, sure, p, drawn, spansOf(a.key), lastOf(a.key), lastOf(a.key, hub.at), now)).sort((a, b) => Number(!!a.gone) - Number(!!b.gone) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key)) : null,
       plan_at: p?.at ?? null, empty_at: drawn ? p?.empty_at ?? null : null, since: known ?? null, served_at: served.value ? served.at : null, loose: spansOf(""), loose_last: lastOf(""),
       order: h ? { at: before?.at ?? hub.at, state, off, rule, when: h.when, fable: name(h.fable ?? undefined), other: h.fable ? h.accounts.find(a => a.key !== h.fable)?.name ?? null : null,
-        since: turned?.at ?? null, actor: turned?.actor ?? null, notice: noticeOf(h) } : null,
+        since: turned?.at ?? null, actor: turned?.actor ?? null, notice: held ? null : noticeOf(h), ...(held ? { held } : {}) } : null,
       off: h ? offStretches(h.events, off, now).filter(([, b]) => b > now - 30 * DAY) : [], log, lost: h ? h.lost : 0,
       bars: Object.fromEntries(Object.entries(list(bars, n => n)).map(([k, v]) => [k, { at: v.at, first: known ?? null, hours: v.value.hours, starts: v.value.starts,
         by: Object.fromEntries(Object.entries(v.value.by).filter(([key]) => !h || h.accounts.some(a => a.key === key))) }])),
@@ -305,6 +307,6 @@ export function routingAnswer(store: Store, source: {
   }
   /** `working`: a part is being read, so a newer answer follows. */
   return Object.assign(answer, { working: (long = false) => partsOf(long).some(x => x.running),
-    /** A change of the order from this page is over, confirmed or not: what was read of the hub before is not the order now. */
-    switched(off: boolean) { switched = { at: Date.now(), off }; return switched.at; } });
+    /** A change of the order from this page is over, confirmed (`off`: which way) or not (null): what was read of the hub before is not the order now. */
+    switched(off: boolean | null) { switched = { at: Date.now(), off }; return switched.at; } });
 }
