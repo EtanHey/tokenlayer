@@ -239,6 +239,9 @@
     }
   }
   function ruler() {
+    // Beside the facts the days stand above the card. Where the facts stand above the bars, the days go under the bars.
+    const strip = $("days").parentNode, col = plot.parentNode;
+    if (geo().x0) { if (strip.parentNode !== box) box.insertBefore(strip, $("cards")); } else if (strip.parentNode !== col) col.append(strip);
     const days = $("days"), w = days.clientWidth, step = w / Math.max(1, bars.length), weekly = bars.length === 7 && bucket === "day", small = weekly && step < 50;
     box.classList.toggle("tight", small);
     const row = bars.map((p, i) => {
@@ -255,11 +258,12 @@
     // From today back, a day that would touch the one after it, or reach over an end, gives way: today's always stays. Weeks
     // and months keep one distance: every one of them is named, or every second, or third.
     const each = bucket === "day" ? 1 : Math.ceil((Math.max(0, ...row.map((d) => d.offsetWidth)) + 8) / step);
+    const over = geo().x0 ? 14 : 0; // how far a day may reach over an end: under the bars, not at all
     let edge = Infinity;
     row.reverse().forEach((d, i) => {
-      const half = d.offsetWidth / 2, px = i ? parseFloat(d.style.left) : Math.min(parseFloat(d.style.left), w + 14 - half);
+      const half = d.offsetWidth / 2, px = i ? parseFloat(d.style.left) : Math.min(parseFloat(d.style.left), w + over - half);
       d.style.left = px + "px";
-      if (i % each || px - half < -14 || px + half > Math.min(w + 14, edge - 8)) d.remove(); else edge = px - half;
+      if (i % each || px - half < -over || px + half > Math.min(w + over, edge - 8)) d.remove(); else edge = px - half;
     });
   }
 
