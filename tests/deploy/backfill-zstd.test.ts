@@ -66,7 +66,7 @@ for (const mode of ["missing", "plain", "old", "installed", "damaged"]) {
   }, 10_000);
 }
 
-for (const source of ["plain prefix", "replaced archive", "journal only"]) {
+for (const source of ["plain prefix", "replaced archive", "journal only", "legacy progress"]) {
   test(`backfill needs zstd for pending work before --since: ${source}`, async () => {
     const home = mkdtempSync(join(tmpdir(), "backfill-"));
     const store = heldStore("session_events");
@@ -89,9 +89,15 @@ for (const source of ["plain prefix", "replaced archive", "journal only"]) {
       else writeFileSync(plain, prefix);
       expect((await run(0, true)).code).toBe(0);
       expect(store.inserts.map(row => row.byte_offset)).toEqual([0]);
-      expect(loadState(state).files[plain].offset).toBe(prefix.length);
+      const acknowledged = loadState(state).files;
+      expect(acknowledged[plain].offset).toBe(prefix.length);
 
       if (source === "journal only") unlinkSync(state);
+      if (source === "legacy progress") {
+        // Only the path survives migration. Preflight must leave the old snapshot intact.
+        writeFileSync(state, JSON.stringify({ version: 2, files: acknowledged }));
+        unlinkSync(state + ".generations");
+      }
       unlinkSync(source === "replaced archive" ? archive : plain);
       pack(prefix + suffix);
       const since = Date.now() - 60_000;
@@ -102,10 +108,11 @@ for (const source of ["plain prefix", "replaced archive", "journal only"]) {
       const missing = await run(since, false);
       const refusal = { ...missing, requests: store.requests() - requests, unchanged: progress() === before };
 
-      // With zstd, resume at the acknowledged byte. Losing the checkpoint requires replay from zero.
+      // With zstd, resume at the acknowledged byte or replay if the checkpoint is lost or obsolete.
       expect((await run(since, true)).code).toBe(0);
+      const replay = source === "journal only" || source === "legacy progress";
       expect(store.inserts.filter(row => row.path === plain).map(row => row.byte_offset))
-        .toEqual(source === "journal only" ? [0, 0, prefix.length] : [0, prefix.length]);
+        .toEqual(replay ? [0, 0, prefix.length] : [0, prefix.length]);
       expect(store.inserts.filter(row => row.path === peer)).toHaveLength(1);
       expect(loadState(state).files[plain].compressed?.complete).toBe(true);
       expect((await run(since, false)).code).toBe(0); // The unchanged archive is now complete.
