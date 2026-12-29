@@ -43,10 +43,14 @@ export async function gate(d: GateDeps, t: Target, key: string | undefined, o: G
     const r = await inFlight(d.http, t.hubUrl, key); polls++;
     if (r.kind === "unknown") return done("busy_unknown", r.reason);
     if (r.kind === "absent") return fallback(d, t, o, start, polls);
-    const now = d.now();
+    const now = d.now(), elapsed = now - start;
     if (r.n > 0) { streak = undefined; nonZeroPolls++; maxInFlight = Math.max(maxInFlight, r.n); }
-    else { streak ??= now; if (now - streak >= o.confirmMs) return done("idle", "in_flight_zero_window"); }
-    if (now - start + o.pollMs > o.waitMs) return done("busy", "in_flight_nonzero");
+    else {
+      streak ??= now;
+      // A poll can start within the budget but finish too late to confirm idle.
+      if (elapsed <= o.waitMs && now - streak >= o.confirmMs) return done("idle", "in_flight_zero_window");
+    }
+    if (elapsed + o.pollMs > o.waitMs) return done("busy", "in_flight_nonzero");
     await d.sleep(o.pollMs);
   }
 }
