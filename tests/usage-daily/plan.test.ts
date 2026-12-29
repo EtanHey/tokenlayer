@@ -339,6 +339,24 @@ describe("a session's folder appears or disappears", () => {
   });
 
   for (const label of [{ client: "t3-stamped" }, { client: "agent-sdk", harness: "claude" }]) {
+    for (const [project, other] of [["Gits", "gits"], ["gits", "Gits"]] as const) {
+      const backfill = { ...label, source: "backfill" as const };
+      const stored = [use(project, 100, backfill), use(other, 100, backfill)];
+
+      test(`case-sensitive ${label.client} backfills both survive with ${project} first`, () => {
+        const { after, plan } = run(stored, []);
+        expect(after).toEqual(stored);
+        expect(plan.held.map(h => h.project).sort()).toEqual(["Gits", "gits"]);
+      });
+
+      test(`case-sensitive ${label.client} refresh updates only ${project}`, () => {
+        const fresh = use(project, 125, label);
+        const { after, plan } = run(stored, [fresh]);
+        expect(after).toEqual([fresh, stored[1]]);
+        expect(plan.held).toMatchObject([{ project: other, reason: "unverified-source" }]);
+      });
+    }
+
     test(`a backfilled ${label.client} can refresh but cannot move`, () => {
       for (const project of ["Gits", "(other)", "repo"]) {
         const stored = [use(project, 100, { ...label, source: "backfill" })];
