@@ -71,6 +71,20 @@ const agentsIn = "session_id != '' AND machine IN ('m1', 'm4')";
 const countsSQL = (at: number) => `SELECT machine, uniqExactIf(session_id, ts >= ${ms(at - RUNNING)}) AS running, uniqExact(session_id) AS hour
  FROM tokenlayer.session_events WHERE ts >= ${ms(at - H)} AND ts <= ${ms(at)} AND ${agentsIn}
  GROUP BY GROUPING SETS ((machine), ()) SETTINGS max_execution_time=5`;
+/** A late Mac's five-minute count and the two bars containing its last good word. Clip each Mac before
+ * taking the distinct union. Keep whole days intact so a new word restores their counts immediately. */
+function boundarySQL(at: number, { now, words }: Base) {
+  const hour = Math.floor(at / H) * H, quarter = sixOf(at), start = moment(quarter * SIX)!, end = moment((quarter + 1) * SIX)!;
+  const covered = MACS.map(m => {
+    const last = words[m].heard;
+    const through = last && now - last > LATE ? last : now - 1; // daysSQL excludes now, a last good word is inclusive
+    return `(machine = '${m}' AND ts <= ${ms(through)})`;
+  }).join(" OR ");
+  return `SELECT machine, uniqExactIf(session_id, ts >= ${ms(at - RUNNING)} AND ts <= ${ms(at)}) AS running,
+   uniqExactIf(session_id, ts >= ${ms(hour)} AND ts < ${ms(hour + H)}) AS hour, uniqExactIf(session_id, ts >= ${ms(start)}) AS six
+   FROM tokenlayer.session_events WHERE ts >= ${ms(Math.min(start, at - RUNNING))} AND ts < ${ms(end)} AND session_id != '' AND (${covered})
+   GROUP BY GROUPING SETS ((machine), ()) SETTINGS max_execution_time=5`;
+}
 /** Every count of a stretch of whole days, in one read: by hour (h), by six Israel hours (q), and for each five-minute
  * mark from `marks` on the 60 minutes before it (w). It starts an hour early, so the first windows are whole. */
 const daysSQL = (from: number, to: number, marks: number) => `SELECT machine, x.1 AS kind, x.2 AS k, uniqExact(session_id) AS n, toUnixTimestamp64Milli(max(last)) AS last
@@ -83,10 +97,11 @@ const daysSQL = (from: number, to: number, marks: number) => `SELECT machine, x.
 
 type Row = { machine: string; kind: "h" | "q" | "w"; k: unknown; n: unknown; last: unknown };
 type Count = { machine: string; running: unknown; hour: unknown };
+type BoundaryCount = Count & { six: unknown };
 type Word = { heard: number; settled: number; first: number; any: number };
 type Cell = Partial<Record<typeof ALL[number], number>>;
 /** What an answer is made from, beside the kept days: the store's time, each Mac's words, the counts, and a late Mac's count at its last word. */
-type Base = { now: number; words: Record<Mac, Word>; counts: Count[]; then: Partial<Record<Mac, { at: number; n: number }>> };
+type Base = { now: number; words: Record<Mac, Word>; counts: Count[]; then: Partial<Record<Mac, { at: number; n: number; bars?: BoundaryCount[] }>> };
 const middle = (all: number[]) => {
   const s = all.sort((a, b) => a - b), i = s.length >> 1;
   return Math.round(s.length % 2 ? s[i]! : (s[i - 1]! + s[i]!) / 2);
@@ -194,7 +209,9 @@ export function agentsAnswer(store: Store, warm = false) {
     const missing = (m: Mac) => { const at = lastOf(m, b.words, found); return at > 0 && b.now - at > LATE && b.then[m]?.at !== at; };
     for (let m: Mac | undefined; (m = MACS.find(missing)); ) {
       const at = lastOf(m, b.words, found);
-      b.then[m] = { at, n: countOf(await ask<Count>(countsSQL(at)), m).now };
+      // With no heartbeat the last sign is already the newest write, so there is nothing to clip.
+      const bars = b.words[m].heard ? await ask<BoundaryCount>(boundarySQL(at, b)) : undefined;
+      b.then[m] = { at, n: countOf(bars ?? await ask<Count>(countsSQL(at)), m).now, bars };
     }
   }
   /** Works the answer out from what is kept. */
@@ -215,12 +232,19 @@ export function agentsAnswer(store: Store, warm = false) {
     }
     const missing = (t: number) => unread.some(([a, z]) => t >= a && t < z);
     const seen = MACS.filter(m => known[m][1] > 0), late = (m: Mac) => known[m][1] < now, live = seen.filter(m => !late(m));
-    /** The distinct union can include writes after a Mac's last good word. Use it only when both Macs cover the bar. */
-    const bar = (cell: Cell | undefined, who: typeof ALL[number], start: number, end: number) => {
+    const bar = (kind: "hour" | "six", cell: Cell | undefined, who: typeof ALL[number], start: number, end: number) => {
       if (missing(start)) return null;
       const macs = (who === "both" ? MACS : [who]).filter(m => end > known[m][0] && start <= known[m][1]);
       if (!macs.length) return null;
-      return cell?.[macs.length === 2 ? "both" : macs[0]!] ?? 0;
+      const key = macs.length === 2 ? "both" : macs[0]!;
+      for (const m of macs) {
+        const edge = b.then[m];
+        if (edge?.bars && edge.at < end) {
+          const machine = key === "both" ? "" : key;
+          return Number(edge.bars.find(r => r.machine === machine)?.[kind] ?? 0);
+        }
+      }
+      return cell?.[key] ?? 0;
     };
     const usual = (who: typeof ALL[number]) => {
       const macs = who === "both" ? seen : [who], all: number[] = [];
@@ -246,8 +270,8 @@ export function agentsAnswer(store: Store, warm = false) {
     const open = sixOf(now), six = Array.from({ length: BARS }, (_, i) => open - BARS + 1 + i), starts = [...six, open + 1].map(k => moment(k * SIX)!);
     const each = (read: (who: typeof ALL[number]) => (number | null)[]) => Object.fromEntries(ALL.map(who => [who, read(who)])) as Counts;
     return { at: now, m1: view("m1"), m4: view("m4"), both, unread,
-      hours: { from: from * H, ...each(who => hours.map(k => bar(kept.h.get(k), who, k * H, (k + 1) * H))) },
-      six: { t: starts.slice(0, BARS), ...each(who => six.map((k, i) => bar(kept.q.get(k), who, starts[i]!, starts[i + 1]!))) } };
+      hours: { from: from * H, ...each(who => hours.map(k => bar("hour", kept.h.get(k), who, k * H, (k + 1) * H))) },
+      six: { t: starts.slice(0, BARS), ...each(who => six.map((k, i) => bar("six", kept.q.get(k), who, starts[i]!, starts[i + 1]!))) } };
   }
 
   /** The counts of now and of the open day, with yesterday when it is not kept yet, or when a Refresh asks and it is due. */
