@@ -1,6 +1,9 @@
 import { expect, test } from 'bun:test';
+import { currentReadings } from '../../src/fable/current-readings';
 import { predictClaude } from '../../src/forecast/claude-prediction';
-import { enrich } from '../../src/usage/projection';
+import { enrich, parseHistory } from '../../src/usage/projection';
+import { routingEnvelope } from '../../src/usage/recovery-transfer';
+import { serialize } from '../../src/usage/snapshot';
 import { labelHash } from '../../src/lib/hash';
 
 const MIN = 60_000, HOUR = 60 * MIN;
@@ -50,6 +53,32 @@ test('usage.json counts a handoff once and omits a Fable cap after the serving a
     burn_fable_pct_per_hour: 20, fable_resets_at: at(refill), projected_fable_cap_at: null,
   });
   expect(value.claude).toMatchObject({ pool_demand_pct_per_hour: 10, pool_empty_at: at(now + 2 * HOUR) });
+});
+
+for (const [ids, measured, pace] of [
+  [['a', 'b'], 20, 40], [['a'], 20, 20], [['a', 'b'], 100, 200],
+] as const) test(`weekly refusal with ${ids.length} account(s) counts only the measured rise to ${measured}%`, () => {
+  const at = (t: number) => new Date(t).toISOString();
+  const files = ids.map(id => currentReadings(undefined, {
+    id, auth_index: id, provider: 'claude', account_type: 'oauth', status: 'active',
+    quota: { observed_at: at(now), signals: {
+      'anthropic-ratelimit-unified-7d-utilization': String((id === 'a' ? measured : 20) / 100),
+      'anthropic-ratelimit-unified-7d-status': id === 'a' ? 'rejected' : 'allowed',
+      'anthropic-ratelimit-unified-7d-reset': String(reset / 1000),
+    } },
+  }, now).shown);
+  const input = { files, routing: routingEnvelope(routing, files) };
+  const before = ids.map(id => ({ label: labelHash(id), window: 'weekly' as const,
+    observed_at: at(now - 30 * MIN), pct: 10, resets_at: at(reset) }));
+  const { history, ...published } = enrich(input, before, now);
+  expect(published.accounts[0]).toMatchObject({ active: false, left_pct: 0, weekly_status: 'rejected', next_reset: at(reset) });
+  expect(history).toContainEqual({ ...before[0]!, observed_at: at(now), pct: measured });
+  expect(published.claude).toMatchObject({ pool_demand_pct_per_hour: pace,
+    pool_empty_at: at(ids.length === 1 ? now : now + 80 / pace * HOUR) });
+  expect(published.accounts[0]!.burn_weekly_pct_per_hour).toBe((measured - 10) * 2);
+  // The writer can see the same reading again after the transfer and history both round-trip.
+  const saved = parseHistory(history.map(row => JSON.stringify(row)).join('\n'));
+  expect(enrich(JSON.parse(JSON.stringify(input)), saved, now)).toEqual({ ...JSON.parse(serialize(published)), history });
 });
 
 test('an account quiet for two hours no longer adds its pace from the day', () => {

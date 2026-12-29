@@ -80,9 +80,11 @@ export function enrich(input: unknown, previous: Sample[], now = Date.now()) {
     }
     const cool = Math.max(0, ...(c.cooldowns ?? []).filter((x:any)=>x.scope === 'credential').map((x:any)=>
       Math.max(Date.parse(x.retry_at ?? '') || 0, now+(x.remaining_seconds ?? 0)*1000)));
+    const meter = c.measured?.weekly;
     inputs.push({id:account.label, rank:routing?.ranks?.[account.label], cool,
       used:weekly.basis ? weekly.pct : null, reset:weekly.reset,
       observed:weekly.at, measured:weekly.basis === 'measured',
+      measuredPct:weekly.status === 'rejected' && meter?.observedAt === weekly.at ? round(meter.utilization * 100) : undefined,
       enabled:!account.disabled && !authBlocked(c, now), rows:samples('weekly', weekly, wAt, wReset)});
     const fRows = samples('fable', fable, fAt, fReset);
     const fRate = fable.basis === 'measured' ? measuredPace(fRows, {at:fable.at,pct:fable.pct!,reset:fable.reset}, now, 1) : null;
