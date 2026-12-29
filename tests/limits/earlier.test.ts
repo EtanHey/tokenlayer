@@ -7,7 +7,7 @@ const H = 3_600_000, DAY = 24 * H, WEEK = 7 * DAY;
 const israelHour = (t: number) => Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", hour: "2-digit", hourCycle: "h23" }).format(t));
 /** Three days after Israel's clocks last changed, so that the change lies in the first days asked for. */
 const TODAY = (() => { let t = Math.floor(Date.now() / DAY) * DAY; while (israelHour(t) === israelHour(t - DAY)) t -= DAY; return t + 2 * DAY; })(), NOW = TODAY + 15 * H;
-type Read = { id: string; at: number; left: number; reset: number; window?: string };
+type Read = { id: string; at: number; left: number; reset: number; window?: string; meter?: "weekly" | "fable" };
 /** One reading an hour over weeks that each go from 100 to `low` and end at `reset` or whole weeks from it. */
 const weeks = (id: string, from: number, to: number, reset: number, low = 30): Read[] => Array.from({ length: Math.ceil((to - from) / H) }, (_, i) => {
   const at = from + i * H, end = reset + Math.ceil((at + 1 - reset) / WEEK) * WEEK;
@@ -16,23 +16,42 @@ const weeks = (id: string, from: number, to: number, reset: number, low = 30): R
 beforeEach(() => { setSystemTime(NOW); });
 afterEach(() => { setSystemTime(); });
 
+/** Each invented proxy row has one header. Apply the query's mapContains predicates before taking minima. */
+function claudeFirst(sql: string, rows: Read[]) {
+  const where = sql.match(/WHERE provider = 'claude' AND (.+)\s+GROUP BY id/)![1]!;
+  const headers = where.replace(/^\((.+)\)$/, "$1").split(" OR ")
+    .map(term => term.match(/^mapContains\(ratelimit, '([^']+)'\)$/)![1]!);
+  const weekly = sql.match(/minIf\(ts, mapContains\(ratelimit, '([^']+)'\)\)/)?.[1];
+  const header = (r: Read) => `anthropic-ratelimit-unified-${r.meter === "fable" ? "7d_oi" : "7d"}-utilization`;
+  const first = new Map<string, { id: string; at: number; weekly_at: number | null }>();
+  for (const r of rows) {
+    if (!headers.includes(header(r))) continue;
+    const entry = first.get(r.id) ?? { id: labelHash(r.id), at: r.at, weekly_at: null };
+    entry.at = Math.min(entry.at, r.at);
+    if (header(r) === weekly) entry.weekly_at = Math.min(entry.weekly_at ?? Infinity, r.at);
+    first.set(r.id, entry);
+  }
+  return [...first.values()];
+}
+
 /** A dashboard over the readings given. It answers with the rows of the asked time only and notes every question. */
 function dashboard(rows: Read[], accounts = ["one"], held: string[] = [], averageWeek = true) {
-  const asked: { table: string; from: number; until: number }[] = [], state = { fail: "", silent: false, slow: null as null | Promise<void> };
+  const asked: { table: string; from: number; until: number }[] = [], state = { fail: "", silent: false, disabled: "", slow: null as null | Promise<void> };
   const handler = createHandler({ logins: ["viewer"], origin: "https://example.test", secret: "fixture", path: ".local/no-state", averageWeek,
-    hub: { observations: async () => state.silent ? Promise.reject(Error("Hub unavailable")) : accounts.map((id) => ({ id, auth_index: id, ...held.includes(id) ? { quota_blocked: true } : {} })) } as any,
+    hub: { observations: async () => state.silent ? Promise.reject(Error("Hub unavailable")) : accounts.map((id) => ({ id, auth_index: id, disabled: id === state.disabled, ...held.includes(id) ? { quota_blocked: true } : {} })) } as any,
     ch: { async queryJSON<T>(sql: string): Promise<T[]> {
       const table = ["proxy_usage", "vendor_usage", "session_events"].find((t) => sql.includes(t))!, claude = table === "proxy_usage";
       if (state.fail && sql.includes(state.fail)) throw Error("offline");
-      const own = rows.filter((r) => table !== "session_events" && claude === accounts.includes(r.id)), name = (r: Read) => claude ? labelHash(r.id) : r.id;
+      const own = rows.filter((r) => table !== "session_events" && claude === (!!r.meter || accounts.includes(r.id))), name = (r: Read) => claude ? labelHash(r.id) : r.id;
       if (/min\((ts|observed_at)\)\) AS at/.test(sql)) {
         asked.push({ table, from: -Infinity, until: Infinity });
         await state.slow;
+        if (claude) return claudeFirst(sql, own) as T[];
         return [...new Set(own.map((r) => r.id))].map((id) => ({ id: name({ id } as Read), at: Math.min(...own.filter((r) => r.id === id).map((r) => r.at)) })) as T[];
       }
       const [from, until] = [...sql.matchAll(/fromUnixTimestamp64Milli\((\d+)\)/g)].map((m) => Number(m[1])) as [number, number];
       asked.push({ table, from, until });
-      return own.filter((r) => r.at >= from && r.at < until).map((r) => claude ? { credential: name(r), meter: "weekly", at: r.at, u: (100 - r.left) / 100, reset: r.reset, available: r.at }
+      return own.filter((r) => r.at >= from && r.at < until).map((r) => claude ? { credential: name(r), meter: r.meter ?? "weekly", at: r.at, u: (100 - r.left) / 100, reset: r.reset, available: r.at }
         : { vendor: name(r), window: r.window ?? "7d", at: r.at, pct: 100 - r.left, reset: r.reset }) as T[];
     } } });
   const get = (query = "", headers = {}) => handler(new Request("https://example.test/api/limits" + query, { headers: { "Tailscale-User-Login": "viewer", ...headers } }));
@@ -133,6 +152,36 @@ test("no line where nothing was read; the oldest day is the first one any provid
   expect(none.cards.flatMap((c: any) => c.limits).every((l: any) => !l.past.length && !l.past_resets.length)).toBe(true);
   expect(fresh.asked.filter((q) => q.from !== -Infinity && q.until < TODAY)).toEqual([]);
   expect(d.card(await d.earlier(TODAY - 29 * DAY), "claude").past[0].pts[0][0]).toBe(start);
+});
+
+test("Fable-only readings open Earlier at the first point without a weekly line", async () => {
+  const first = TODAY - 8 * DAY + 2 * H, before = TODAY - DAY;
+  const row = { id: "one", meter: "fable" as const, reset: first + WEEK };
+  const d = dashboard([{ ...row, at: first + H, left: 60 }, { ...row, at: first, left: 80 }], ["one"], [], false);
+  const body = await d.earlier(before), [weekly, fable] = body.cards[0].limits;
+  expect([body.oldest, weekly.past, fable.past[0]]).toEqual([first, [], { kind: "read", pts: [[first, 80], [first + H, 60]] }]);
+  expect(d.days("proxy_usage")).toContainEqual([-8, 0]);
+  d.forget();
+  expect(await d.earlier(before)).toEqual(body);
+  expect(d.asked).toEqual([]);
+});
+
+test("Fable starts Earlier without moving another account's weekly line", async () => {
+  const first = TODAY - 8 * DAY + 2 * H, before = TODAY - DAY, start = first + DAY;
+  const weekly = weeks("two", start, start + 2 * H, start + WEEK);
+  const d = dashboard([{ id: "one", meter: "fable", at: first, left: 80, reset: first + WEEK }, ...weekly], ["one", "two"], [], false);
+  const body = await d.earlier(before);
+  expect(d.card(body, "claude").past[0].pts).toEqual(weekly.map(r => [r.at, r.left]));
+  expect(body.oldest).toBe(first);
+});
+
+test("Fable history for disabled and missing accounts cannot open Earlier", async () => {
+  const rows = ["two", "gone"].map(id => ({ id, meter: "fable" as const, at: TODAY - 8 * DAY, left: 80, reset: TODAY - DAY }));
+  const d = dashboard(rows, ["one", "two"], [], false);
+  d.state.disabled = "two";
+  const body = await d.earlier(TODAY - DAY);
+  expect(body.oldest).toBeNull();
+  expect(body.cards[0].limits.map((l: { past: unknown }) => l.past)).toEqual([[], []]);
 });
 
 test("Refresh finds the first vendor reading after an empty earlier answer", async () => {
