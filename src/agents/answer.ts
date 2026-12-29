@@ -3,6 +3,7 @@
 // An unknown number is null, never 0. Only the open day is read for every answer; a closed one is kept, and read again now
 // and then behind the answer. After a start the first answer holds today and yesterday; the days before them follow.
 import type { ClickHouse } from "../lib/clickhouse";
+import { SESSION_RETENTION_DAYS as KEEP_DAYS } from "../lib/session-retention";
 
 type Store = Pick<ClickHouse, "queryJSON">;
 export type Mac = "m1" | "m4";
@@ -25,8 +26,8 @@ const RUNNING = 5 * MIN;
 const LATE = 3 * MIN;
 /** "Usually": the middle of the same 60 minutes on the last 14 days, and at least 7 of them must be known. */
 const USUAL_DAYS = 14, USUAL_NEEDS = 7;
-/** session_events drops a row 30 days after it was written (schema/011). 120 six-hour bars never reach that far back. */
-const KEEP_DAYS = 30, BARS = 120;
+/** 120 six-hour bars never reach the oldest partial hour of the 30 days kept by schema/011. */
+const BARS = 120;
 /** Rows can come long after their day: from a file that could not be read, or was found late. A good word does not rule that
  * out (src/ship/heartbeat.ts). So a closed day is read again: for three days every REREAD, then once a day, and every REREAD
  * when a Mac that had given no good word CLOSES after that day's end is heard again. */
@@ -199,9 +200,16 @@ export function agentsAnswer(store: Store, warm = false) {
   }
   /** Works the answer out from what is kept. */
   function compose(b: Base): AgentsAnswer {
-    const { now, counts } = b, today = dayOf(now), known = knownOf(b);
+    const { now, counts } = b, today = dayOf(now), cutoff = now - KEEP_DAYS * DAY;
+    // A heartbeat can report zero. A last write counts itself until the store drops it.
+    // Deletion can lag or skip a row, so use the count at that write to confirm expiry.
+    for (const m of MACS) {
+      const count = b.then[m];
+      if (!b.words[m].heard && count?.at === newest[m] && count.at < cutoff && count.n === 0) newest[m] = 0;
+    }
+    const known = knownOf(b);
     // The store drops an hour's rows one by one once they are 30 days old, so an hour is whole only when it began after that.
-    const from = Math.max(Math.ceil((now - KEEP_DAYS * DAY) / H), midnight(today - KEEP_DAYS) / H);
+    const from = Math.max(Math.ceil(cutoff / H), midnight(today - KEEP_DAYS) / H);
     for (const map of [days, failed]) for (const day of map.keys()) if (day < today - KEEP_DAYS) map.delete(day);
     for (const k of kept.q.keys()) if (k < (today - KEEP_DAYS) * 4) kept.q.delete(k);
     for (const k of kept.h.keys()) if (k < from) kept.h.delete(k);
