@@ -10,7 +10,7 @@ import { labelHash } from "../lib/hash";
 import { usual, WEEKS } from "./average";
 import { claudeSamples, closedUntil, earlierReadings, reach, SEED, sessionsSQL, SPAN, stretch, type Level, type Rows } from "./earlier";
 import { alone, codex, forecast, limit, validReading, type Sample, type Series } from "./history";
-import { H, WEEK, type Span, type Usual } from "./project";
+import { DAY, H, WEEK, type Span, type Usual } from "./project";
 
 type Store = Pick<ClickHouse, "queryJSON">;
 /** By account: the short name every view shows, and the opaque handle a deliberate reveal sends back. Never an address. */
@@ -160,6 +160,14 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
     card: { provider: "claude", name: "Claude", accounts: enabled.length, limits } };
 }
 
+// Only a duration from the vendor fixes the interval. A kind alone keeps the weekly fallback.
+function vendorWindowMs(window: string | null | undefined) {
+  const match = /^(\d{1,5})([mhd])$/.exec(window ?? "");
+  if (!match) return WEEK;
+  const unit = match[2] === "d" ? DAY : match[2] === "h" ? H : 60_000;
+  return Number(match[1]) * unit || WEEK;
+}
+
 type Sources = { codex: string; cursor: string };
 const byAt = (a: { at: unknown }, b: { at: unknown }) => Number(a.at) - Number(b.at);
 /** The window a series' last reading is for. */
@@ -174,7 +182,8 @@ function vendors(rows: VendorRow[], sessions: Level[], now: number, series: Sour
   const samples = (key: string) => vendorSamples(rows, key);
   const joined = codexSamples(samples(series.codex), sessions, series);
   const single = (provider: string, name: string, readings: Sample[], key: string) => ({ provider, name, accounts: 1,
-    limits: [limit("weekly", name, [{ account: provider, rows: readings }], now, undefined, undefined, undefined, usualOf(provider + "/weekly", meterKey(rows, key)))] });
+    limits: [limit("weekly", name, [{ account: provider, rows: readings, windowMs: vendorWindowMs(windowOf(rows, key)) }],
+      now, undefined, undefined, undefined, usualOf(provider + "/weekly", meterKey(rows, key)))] });
   const limits = (["gemini", "other"] as const).map(id => {
     const key = "antigravity-" + id;
     const windows = samples(key + "-5h"), short = windows.at(-1);

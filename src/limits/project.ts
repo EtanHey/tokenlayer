@@ -7,17 +7,18 @@ export type Point = [number, number];
 // From the first moment up to, not including, the second.
 export type Span = [from: number, until: number];
 // `closed`: later stretches in which the All models forecast has this account at 0.
-export type Account = { account: string; left: number; reset: number | null; cool?: number;
+export type Account = { account: string; left: number; reset: number | null; windowMs?: number; cool?: number;
   read_at?: number; blockedUntil?: number; closed?: Span[] };
 export type Short = { left: number; reset: number | null; share: number };
 
-export const nextWeek = (reset: number, now: number) =>
-  reset + Math.max(0, Math.floor((now - reset) / WEEK) + 1) * WEEK;
+/** The first reset strictly after now, anchored to the reported deadline. */
+export const nextReset = (reset: number, now: number, windowMs = WEEK) =>
+  reset + Math.max(0, Math.floor((now - reset) / windowMs) + 1) * windowMs;
 
 // Inputs are in hub order. Stable sorting preserves that order for equal deadlines.
 export function project(input: Account[], now: number, demand: number | Rate, mode?: string, short?: Short) {
   const state = input.map(a => a.reset !== null && a.reset < now
-    ? { ...a, left: 100, reset: nextWeek(a.reset, now) } : { ...a });
+    ? { ...a, left: 100, reset: nextReset(a.reset, now, a.windowMs) } : { ...a });
   const resets: { account: string; t: number; gain: number }[] = [];
   const outages = new Map<string, Span[]>(); // from running out here to the account's own reset
   let t = now, empty_at: number | null = null, spent = 0;
@@ -50,7 +51,7 @@ export function project(input: Account[], now: number, demand: number | Rate, mo
       if (!resets.length) spent = 100 - a.left;
       resets.push({ t, account: a.account, gain: blocked(a) ? 0 : 100 - a.left });
       a.left = 100;
-      a.reset += WEEK;
+      a.reset += a.windowMs ?? WEEK;
       mark(levels());
     }
   }
