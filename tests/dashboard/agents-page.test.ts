@@ -601,7 +601,7 @@ test("a card's words: now, late, never seen, none, too little history, and a cop
 
 test("the readout says what is counted once and what is not counted; the peak and the scale fit the bars", () => {
   const v = { m1: [2, null, 1, null], m4: [3, 4, 0, null], both: [4, 4, 1, null], t: [0, 1, 2, 3, 4].map((i) => SATURDAY + i * H), gap: ["", "", "", ""] };
-  expect([0, 1, 2, 3].map((i) => plain(TL.said(v, "both", i)))).toEqual([["4 conversations", "1 on both Macs"], ["4 conversations", "M1 not counted"], ["1 conversation"], ["No reading"]]);
+  expect([0, 1, 2, 3].map((i) => plain(TL.said(v, "both", i)))).toEqual([["4 working", "1 on both Macs"], ["4 working", "M1 not counted"], ["1 working"], ["No reading"]]);
   expect([plain(TL.said(v, "m1", 0)), plain(TL.said(v, "m1", 1)), plain(TL.said(v, "m4", 2))]).toEqual([["2"], ["No reading"], ["0"]]);
   expect(["", "wait", "lost"].map((why) => plain(TL.said({ ...v, gap: Array(4).fill(why) }, "m1", 1)))).toEqual([["No reading"], ["Reading…"], ["Could not be read"]]);
   // The fixture picks a recent Saturday at 17:00 in Israel, always the same calendar day in UTC.

@@ -8,7 +8,7 @@
   const H = 36e5, DAY = 24 * H, LATE = 5 * 60e3;
   const CARDS = [["both", "Both Macs"], ["m1", "M1"], ["m4", "M4"]], NAME = Object.fromEntries(CARDS), IDS = CARDS.map(([id]) => id);
   /** Bars on the page, and bars in a week, for each span. Six-hour bars fill the page with all there is: no week before it. */
-  const SPANS = { "7d": { key: "hours", bars: 168, back: true }, "30d": { key: "six", bars: 120, back: false } };
+  const SPANS = { "7d": { key: "hours", bars: 168, back: true, each: "1h bars" }, "30d": { key: "six", bars: 120, back: false, each: "6h bars" } };
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   const fmt = (o) => { const f = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", hourCycle: "h23", ...o }); return (t) => f.format(t); };
   const hm = fmt({ hour: "2-digit", minute: "2-digit" }), wd = fmt({ weekday: "short" }), dn = fmt({ day: "numeric" }), month = fmt({ month: "long" }), mon = (t) => month(t).slice(0, 3); // "Sep", as months.js
@@ -74,7 +74,7 @@
     if (n === null) return [WORDS[v.gap[i]]];
     if (id !== "both") return [String(n)];
     const twice = one !== null && four !== null ? one + four - n : 0;
-    return [`${n} ${n === 1 ? "conversation" : "conversations"}`, ...(twice > 0 ? [`${twice} on both Macs`] : []),
+    return [`${n} working`, ...(twice > 0 ? [`${twice} on both Macs`] : []),
       ...["m1", "m4"].filter((m) => v[m][i] === null).map((m) => `${NAME[m]} not counted`)];
   }
   /** "Fri 14:00 to 15:00"; with its date where the weekday alone could be another week's. */
@@ -131,6 +131,9 @@
   // `now` is this clock's time. `answer.at` is when the numbers are from. `v` is what stands on the page: the bars of a span, `weeks` weeks back.
   // `missed`: the last question got no new count.
   let answer = null, now = 0, v = null, weeks = 0, missed = false, span = new URLSearchParams(location.search).get("span") === "30d" ? "30d" : "7d";
+  const each = document.createElement("span"); // how long a bar is, beside the spans
+  each.className = "each";
+  $("agents-span").after(each);
   const cards = () => [...document.querySelectorAll(".pool")], size = () => SPANS[span].bars;
   const put = (node, words) => { if (node.textContent !== words) node.textContent = words; };
 
@@ -160,6 +163,7 @@
   }
 
   // ---------- the bars ----------
+  const MARK = 10; // the count with a line of its own. All cards have one scale: the same height is the same number, so a quiet Mac is low
   const TOP = 24, FOOT = 8, pen = document.createElement("canvas").getContext("2d"); // the pen only measures words
   function geo(plot) {
     const w = plot.clientWidth, h = plot.firstElementChild.clientHeight, x0 = parseFloat(getComputedStyle(plot).getPropertyValue("--gut")) || 0, step = (w - x0) / size();
@@ -168,7 +172,7 @@
   /** A bar from its foot, its top corners a little round. */
   const bar = (x, w, y, h, cls, r) => `<path class="${cls}" d="M${x.toFixed(2)} ${y.toFixed(2)}v${-(h - r).toFixed(2)}q0 ${-r} ${r} ${-r}h${(w - 2 * r).toFixed(2)}q${r} 0 ${r} ${r}v${(h - r).toFixed(2)}z"/>`;
   function draw(el) {
-    const plot = el.querySelector(".plot"), id = el.dataset.p, g = geo(plot), all = v[id], max = nice(Math.max(0, ...all)), k = (g.base - TOP) / max, font = getComputedStyle(plot);
+    const plot = el.querySelector(".plot"), id = el.dataset.p, g = geo(plot), all = v[id], max = Math.max(MARK, nice(Math.max(0, ...IDS.flatMap((x) => v[x])))), k = (g.base - TOP) / max, font = getComputedStyle(plot);
     const gap = g.step > 5 ? 1.5 : g.step > 2.5 ? 0.8 : 0.3, wide = g.step - gap, known = !answer.blank && all.some((n) => n !== null);
     let s = "";
     for (const t of midnights(v.t[0], v.t[all.length])) if (t > v.t[0] && t < v.t[all.length] && (span === "7d" || wd(t) === "Mon")) s += `<path class="grid" d="M${g.x(t).toFixed(1)} ${TOP}V${g.base}"/>`;
@@ -177,6 +181,12 @@
     // With no room beside the bars, the scale's top stands on its own line, at the left end.
     if (known && !g.x0) s += `<text class="y" x="0" y="${TOP - 6}">${max}</text>`;
     else if (known) for (const [n, y] of [[max, TOP], [0, g.base]]) s += `<text class="y" x="${g.x0 - 9}" y="${y + 4}" text-anchor="end">${n}</text>`;
+    // Over the bars, so that they are read against it.
+    let mark = "";
+    if (known && max > MARK) {
+      const y = g.base - MARK * k;
+      mark = `<path class="mark" d="M${g.x0} ${y.toFixed(1)}H${g.w}"/>` + (g.x0 ? `<text class="y" x="${g.x0 - 9}" y="${(y + 4).toFixed(1)}" text-anchor="end">${MARK}</text>` : `<text class="y small" x="${g.w + 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="middle">${MARK}</text>`);
+    }
     // The stretches nothing is known of. On Both Macs also those only one Mac is known in: the band lies behind its bars.
     const why = all.map((n, i) => n === null || id === "both" && (v.m1[i] === null || v.m4[i] === null) ? v.gap[i] || "none" : "");
     let data = "", words = "";
@@ -205,7 +215,7 @@
       const w = need(rest), x = Math.max(left, Math.min(g.w - w, g.x0 + (hi + 0.5) * g.step - w / 2));
       data += `<text class="peak" x="${x.toFixed(1)}" y="${y.toFixed(1)}">${n} <tspan>${rest}</tspan></text>`;
     }
-    data += words;
+    data += mark + words;
     plot.firstElementChild.innerHTML = `${s}<g class="data">${data}</g>`;
     plot.setAttribute("aria-valuemax", all.length - 1);
     if (hand === null) {
@@ -323,6 +333,7 @@
     v = bars(answer, span, weeks, now, missed);
     ruler();
     for (const b of $("agents-span").children) b.setAttribute("aria-pressed", String(b.dataset.value === span));
+    put(each, SPANS[span].each);
     $("to-now").hidden = !weeks;
     $("later").setAttribute("aria-disabled", String(!weeks));
     $("earlier").setAttribute("aria-disabled", String(answer.blank || !older(answer, span, v)));

@@ -4766,7 +4766,7 @@ function agentsTest(name: string, body: (s: ReturnType<typeof serveAgents>) => P
 // Any two words on the page that touch, and any that leave their card or the window.
 const AGENTS_TOUCH = `(() => {
   const seen = (e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 1 && r.height > 1 && s.visibility !== "hidden" && s.display !== "none" ? r : null; };
-  const all = [...document.querySelectorAll(".top h1, .top .updated, .top .btn, #agents-span, .weeks button, .limits .d:not(.under), #at, .pool h2, .left b, .left span, .note > span, .plot text, .val")]
+  const all = [...document.querySelectorAll(".top h1, .top .updated, .top .btn, #agents-span, .when .each, .weeks button, .limits .d:not(.under), #at, .pool h2, .left b, .left span, .note > span, .plot text, .val")]
     .filter((e) => e.textContent.trim() || e.matches("button")).map((e) => [e, seen(e)]).filter(([, r]) => r);
   const name = (e) => (e.id || e.className.baseVal || e.className || e.tagName) + ":" + e.textContent.trim().slice(0, 24), out = [];
   all.forEach(([a, p], i) => {
@@ -4785,7 +4785,7 @@ async function loadWithoutCachedScripts(url: string) {
 agentsTest("three cards say how many work now, the last hour and a usual one, from one small answer and without overview.js", async (s) => {
   await loadWithoutCachedScripts(s.url);
   const m = await agentsView((x) => x.both.left.startsWith("9"));
-  expect(m.both).toMatchObject({ left: "9 working now", note: expect.stringMatching(/^\d+ in the last hour usually \d+$/), scale: [expect.stringMatching(/^\d+$/), "0"], unread: 0 });
+  expect(m.both).toMatchObject({ left: "9 working now", note: expect.stringMatching(/^\d+ in the last hour usually \d+$/), scale: [expect.stringMatching(/^\d+$/), "0", "10"], unread: 0 });
   expect([m.m1.left, m.m4.left, m.updated, m.span, m.now, m.earlier, m.later]).toEqual(["3 working now", "6 working now", "Updated 17:37", "7d", false, true, false]);
   for (const c of [m.both, m.m1, m.m4]) expect(c.peak).toMatch(/^\d+ (Sun|Mon|Tue|Wed|Thu|Fri|Sat) \d\d:00$/); // written on its own bar
   expect(m.ruler.at(-1)).toBe("Now");
@@ -4891,7 +4891,7 @@ agentsTest("one hand reads all three cards: by pointer, by keyboard, and gone ag
   await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 48 + (box.width - 48) * (150.5 / 168), y: box.y + 60 });
   const m = await agentsView((x) => x.at !== null);
   expect(m.at).toMatch(/^Sat 00:00 to 01:00$/); // the 151st of 168 bars, the last one from 17:00
-  expect([m.both.val, m.m1.val, m.m4.val]).toEqual([expect.stringMatching(/^\d+ conversations?(\n\d+ on both Macs)?$/), expect.stringMatching(/^\d+$/), expect.stringMatching(/^\d+$/)]);
+  expect([m.both.val, m.m1.val, m.m4.val]).toEqual([expect.stringMatching(/^\d+ working(\n\d+ on both Macs)?$/), expect.stringMatching(/^\d+$/), expect.stringMatching(/^\d+$/)]);
   expect(m.m4.said).toBe(`Sat 00:00 to 01:00: ${m.m4.val}`);
   await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
   expect((await agentsView((x) => x.at === null)).m1.val).toBeNull();
@@ -4974,13 +4974,30 @@ agentsTest("going back, the days say their month, and the arrows stay with them 
   }
 });
 
-agentsTest("on a phone every chart says the top of its own scale", async (s) => {
+agentsTest("on a phone every chart says the top of the one scale", async (s) => {
   await shared.goto(s.url);
   const m = await agentsView((x) => x.both.left.startsWith("9"));
   const seen = JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll(".plot text.y")].map((t) => { const r = t.getBoundingClientRect(), p = t.closest(".plot").getBoundingClientRect(); return [t.textContent, r.width > 0 && r.left >= p.left - 1 && r.top >= p.top]; }))`));
-  expect(seen).toEqual([m.both, m.m1, m.m4].map((c) => [c.scale[0], true]));
-  expect(new Set(seen.map(([n]: [string]) => n)).size).toBeGreaterThan(1); // each Mac has its own
+  expect(seen).toEqual([m.both, m.m1, m.m4].flatMap((c) => [[c.scale[0], true], ["10", true]]));
+  expect(new Set(seen.map(([n]: [string]) => n)).size).toBe(2); // the same top on all three, and 10
 }, { width: 390 });
+
+for (const width of [1440, 390])
+  agentsTest(`the same height is the same number on every card, with a line at 10 and how long a bar is beside the spans, ${width} px`, async (s) => {
+    const seen = async () => JSON.parse(await shared.evaluate(`JSON.stringify((() => { const each = document.querySelector(".when .each")?.getBoundingClientRect(), span = document.getElementById("agents-span").getBoundingClientRect();
+      return { each: document.querySelector(".when .each")?.textContent ?? null, beside: !!each && each.left > span.right && each.left - span.right < 20 && each.top < span.bottom && each.bottom > span.top,
+        cards: [...document.querySelectorAll(".pool")].map((c) => { const box = c.getBoundingClientRect(), foot = c.querySelector(".edge").getBoundingClientRect().top, line = c.querySelector(".mark")?.getBoundingClientRect().top, ten = [...c.querySelectorAll(".plot text.y")].find((t) => t.textContent === "10")?.getBoundingClientRect();
+          const [, n] = c.querySelector(".peak").textContent.match(/^(\\d+)/), top = Math.min(...[...c.querySelectorAll(".tower")].map((b) => b.getBoundingClientRect().top));
+          return { line: foot - line, ten: !!ten && Math.abs(ten.top + ten.height / 2 - line) < 4 && ten.right <= box.right, one: (foot - top) / n }; }) }; })())`));
+    await shared.goto(s.url);
+    await agentsView((m) => m.both.left.startsWith("9"));
+    for (const [span, words] of [["7d", "1h bars"], ["30d", "6h bars"]]) {
+      await press(`#agents-span [data-value="${span}"]`);
+      const { cards, ...rest } = await seen();
+      expect([span, rest, cards.map((c: any) => c.ten)]).toEqual([span, { each: words, beside: true }, [true, true, true]]);
+      for (const c of cards) { expect(Math.abs(c.line - cards[0].line)).toBeLessThan(0.2); expect(Math.abs(c.one * 10 - c.line)).toBeLessThan(1); }
+    }
+  }, { width });
 
 agentsTest("no words touch and nothing moves sideways, from 360 to 1920 px, in every state", async (s) => {
   const wrong: string[] = [];
@@ -5019,7 +5036,7 @@ agentsTest("a finger: a tap reads, moving sideways reads on, scrolling reads not
     await touch("touchStart", x); await touch("touchEnd");
     const first = (await agentsView((m) => m.at !== null)).at;
     await touch("touchStart", x); await touch("touchMove", x + 20); await touch("touchMove", x + 60); await touch("touchEnd");
-    expect((await agentsView((m) => m.at !== null && m.at !== first)).both.val).toMatch(/conversation/);
+    expect((await agentsView((m) => m.at !== null && m.at !== first)).both.val).toMatch(/^\d+ working/);
     await shared.evaluate(`document.querySelector("#agents-view h1").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); true`);
     await agentsView((m) => m.at === null);
     await touch("touchStart", x); await touch("touchMove", x, y - 30); await touch("touchMove", x, y - 80); await touch("touchEnd");
