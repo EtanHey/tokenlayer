@@ -92,6 +92,7 @@ async function withState(d: Deps, t: Target, base: Result, body: (state: State, 
   try { privateDir(t.stateDir); } catch { return { ...base, reason: "state_dir_unwritable" }; }
   const release = (d.lock ?? flockLock)(join(t.stateDir, "run.lock"));
   if (!release) return { ...base, decision: "locked", reason: "another_run_holds_the_lock" };
+  let failed = false;
   try {
     const path = join(t.stateDir, "state.json"); let state: State = {};
     if (existsSync(path)) try { state = JSON.parse(readFileSync(path, "utf8")); } catch { return { ...base, reason: "state_unreadable" }; }
@@ -99,7 +100,13 @@ async function withState(d: Deps, t: Target, base: Result, body: (state: State, 
     const out = await body(state, save);
     Object.assign(out, { failedVersions: Object.keys(state.failed ?? {}), lastSuccessAt: state.lastSuccessAt, halted: state.halted });
     return out;
-  } finally { release(); }
+  } catch (error) { failed = true; throw error; }
+  finally {
+    try { release(); } catch (error) {
+      if (!failed) throw error;
+      d.log(JSON.stringify({ event: "unlock_failed", at: new Date(d.now()).toISOString() }));
+    }
+  }
 }
 
 export async function run(d: Deps, t: Target): Promise<Result> {
@@ -146,12 +153,23 @@ class Run {
 
   /** A long command: its PID and start time go into the journal before we wait on it. */
   async long(j: Journal, cmd: string, args: string[], timeout: number, env?: Record<string, string | undefined>, onFailureOutput?: (stdout: string) => void) {
+    let saveFailure: { error: unknown } | undefined;
+    const record = (operation: "start" | "clear") => {
+      try { this.save(); } catch (error) {
+        saveFailure ??= { error };
+        this.log("save_failed", { id: j.id, cmd, operation });
+      }
+    };
     const onSpawn = (pid: number) => {
       j.child = { cmd, pid, since: this.at() }; this.save();
-      void this.procStart(pid).then(start => { if (start && j.child?.pid === pid) { j.child.start = start; this.save(); } });
+      void this.procStart(pid).then(start => { if (start && j.child?.pid === pid) { j.child.start = start; record("start"); } });
     };
-    try { return await command(this.d.run, args, timeout, env, cmd, onSpawn, onFailureOutput); }
-    finally { if (j.child) { delete j.child; this.save(); } }
+    let output: string;
+    try { output = await command(this.d.run, args, timeout, env, cmd, onSpawn, onFailureOutput); }
+    finally { if (j.child) { delete j.child; record("clear"); } }
+    // Only a successful command reaches here. Never roll back while it is running.
+    if (saveFailure) throw saveFailure.error;
+    return output;
   }
   async procStart(pid: number) { try { return (await command(this.d.run, ["ps", "-o", "lstart=", "-p", String(pid)])).trim() || undefined; } catch { return undefined; } }
   /**
@@ -402,7 +420,9 @@ class Run {
       writeAtomic(join(dir, "config"), f.config, 0o600); writeAtomic(join(dir, "plist"), f.plist, 0o600); this.save();
       await this.long(j, "ditto", ["ditto", `${rack}/${from}`, join(dir, "keg")], 300_000);
     } catch (error) {
-      rmSync(dir, { recursive: true, force: true }); delete this.state.journal;
+      try { rmSync(dir, { recursive: true, force: true }); }
+      catch { this.log("backup_cleanup_failed", { id }); }
+      delete this.state.journal;
       this.log("failure", { id, reason: "save_failed", commandError: failure(error) });
       return { ...seen, decision: "save_failed", reason: "save_failed", upgrade: { ...upgrade, commandError: failure(error) } };
     }
@@ -512,7 +532,8 @@ class Run {
         ? { step: error.step, kind: "check_failed", probe: error.probe }
         : { step: "rollback_unexpected", kind: "check_failed" });
       this.state.halted = { at: this.at(), reason: "rollback_failed", version: j.to, commandError, opt };
-      this.save(); this.log("rollback_failed", { id: j.id, reason, commandError, opt });
+      this.log("rollback_failed", { id: j.id, reason, commandError, opt });
+      this.save();
       return { ...seen, decision: "rollback_failed", reason, upgrade, forced };
     }
     if (markFailed) (this.state.failed ??= {})[j.to] = { at: this.at(), reason, step: failedStep };
@@ -527,7 +548,8 @@ class Run {
       try { if (!(await this.info()).kegs.includes(v)) await this.long(j, "mv", ["mv", join(this.aside(j), v), `${rack}/${v}`], 300_000); }
       catch { left.push(v); }
     }
-    j.aside = left; this.save();
+    j.aside = left;
+    try { this.save(); } catch { this.log("save_failed", { id: j.id, operation: "put_back" }); }
     if (relink) try { await this.brew(["link", this.t.formula], LINK_LIMITS); } catch { /* opt still points at a keg that exists */ }
     this.log("put_back", { id: j.id, left });
   }
