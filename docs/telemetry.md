@@ -219,8 +219,9 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   and can reuse stale generations or create extra revisions. With the writer stopped, use the newer checkout
   to run `bun src/ship/main.ts --fold-generations <statePath>` for each daemon and backfill state.
   Require success and an empty or absent log before starting old code. This command takes the lock offline.
-- For up to ten minutes between full checks, readers can see the old text of a same-length middle edit
-  alongside new lines under the old generation. The next full check replays the corrected file under a new
+- Between full checks, readers can see the old text of a same-length middle edit alongside new lines under the old
+  generation. A check reads the whole file, so it is due every ten minutes up to 8 MiB, and for a larger file every ten
+  minutes per 8 MiB, at most a day (or at the next start of the shipper). The next full check replays the corrected file under a new
   generation, so readers of the archive can see both versions.
 - A journal ahead of a surviving checkpoint on the same generation (a failed insert, or a stop between the
   journal write and the checkpoint) resumes from the acknowledged checkpoint once both prefixes verify; only the
