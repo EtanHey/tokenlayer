@@ -99,6 +99,62 @@ describe.skipIf(!clickhouseBinary())("live rows shipper_live_lag_s and ch_live_q
     expect(lastLine("shipper_live_lag_s")).toBe("0");
   }, 30_000);
 
+  test("a lone event one second ahead of the M1's clock is on time: 0, not MISSING", async () => {
+    await reset([{ machine: "m4", path: "m4-live", offset: 0, tsAgo: 10, ingestAgo: 11 }]);
+    expect(lastLine("shipper_live_lag_s")).toBe("0");
+  });
+
+  test("a clock that runs ahead hides no real lag, on its own machine or on another", async () => {
+    const ahead = (machine: string) => range(40, (i) => ({ machine, path: `${machine}-ahead`, offset: i, tsAgo: 60 + i, ingestAgo: 61 + i }));
+    const late = range(5, (i) => ({ machine: "m4", path: "m4-late", offset: i, tsAgo: 20 * 60 + i, ingestAgo: 30 }));
+    for (const machine of ["m1", "m4"]) {
+      await reset([...ahead(machine), ...late]);
+      const lag = measure("shipper_live_lag_s");
+      expect(lag).toBeGreaterThan(19 * 60);
+      expect(evaluate(row("shipper_live_lag_s"), lag)).toBe(false);
+    }
+  });
+
+  test("events that were days ahead when they landed never dilute a real lag once their time comes", async () => {
+    await reset([
+      ...range(40, (i) => ({ machine: "m4", path: "m4-future", offset: i, tsAgo: 600 + i, ingestAgo: 3 * 86400 })),
+      { machine: "m4", path: "m4-late", offset: 0, tsAgo: 20 * 60, ingestAgo: 30 },
+    ]);
+    const lag = measure("shipper_live_lag_s");
+    expect(lag).toBe(20 * 60 - 30);
+    expect(evaluate(row("shipper_live_lag_s"), lag)).toBe(false);
+  });
+
+  // One Claude reply `tsAgo` seconds before now (negative: ahead) with its cache tokens, `w1h` of the created ones for an hour.
+  const reply = (id: string, tsAgo: number, read: number, created: number, w1h: number) => ch.client.exec(
+    "INSERT INTO tokenlayer.session_events (machine, harness, path, session_id, content_hash, ts, ingested_at, cache_read_tokens, cache_creation_tokens, raw) VALUES "
+    + `('m1', 'claude', '${id}', '${id}', '${id}', ${at(tsAgo)}, ${at(0)}, ${read}, ${created}, '${JSON.stringify({ message: { usage: { cache_creation: { ephemeral_1h_input_tokens: w1h } } } })}')`);
+
+  test("an event dated in the future cannot lift the 24 h cache rows: a bad ratio still alarms", async () => {
+    await reset([]);
+    await reply("now", 3600, 50, 100, 40);
+    await reply("future", -2 * 86400, 10_000, 100, 100);
+    const ratio = measure("cache_read_write_ratio_24h");
+    expect(ratio).toBe(0.5);
+    expect(evaluate(row("cache_read_write_ratio_24h"), ratio)).toBe(false);
+    expect(measure("w1h_share_24h")).toBe(0.4);
+  });
+
+  test("nor sink them, while an event within the allowed clock skew counts", async () => {
+    await reset([]);
+    await reply("now", 3600, 300, 100, 40);
+    await reply("future", -2 * 86400, 0, 10_000, 0);
+    expect(measure("cache_read_write_ratio_24h")).toBe(3);
+    await reply("skewed", -60, 100, 100, 0);
+    expect(measure("cache_read_write_ratio_24h")).toBe(2);
+  });
+
+  test("a store with only future-dated events has no 24 h ratio: MISSING, not a pass", async () => {
+    await reset([]);
+    await reply("future", -2 * 86400, 10_000, 100, 100);
+    for (const id of ["cache_read_write_ratio_24h", "w1h_share_24h"]) expect(() => measure(id)).toThrow();
+  });
+
   test("the live query prunes old partitions under FINAL and returns what plain FINAL returns", async () => {
     // Two versions of each recent key (an insert retry) plus a 1970 partition.
     const recent = range(50, (i) => ({ machine: "m1", path: `s${i % 5}`, offset: i, tsAgo: 3600 + i, ingestAgo: 60 }));

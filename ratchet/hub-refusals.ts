@@ -4,6 +4,7 @@
 // credential list, and one live usage read for each account that holds a lasting quota cooldown.
 import type { Hub } from '../src/fable/io';
 import { idleReading, requestUsage, usageMeters } from '../src/fable/recovery';
+import { isOff } from '../src/lib/account-off';
 import type { Measured } from './live-schedule';
 
 /** A cooldown that ends sooner frees itself before anyone could act on the row. */
@@ -33,7 +34,7 @@ function full(body: Record<string, unknown>, held: string, now: number) {
 }
 
 export async function readHubRefusals(hub: Pick<Hub, 'observations' | 'request'>, clock = Date.now): Promise<Measured> {
-  const listed = await hub.observations(), accounts = listed.filter(c => !c.disabled);
+  const listed = await hub.observations(), accounts = listed.filter(c => !isOff(c));
   // Accounts that are switched off are refused nothing. No account at all is a list that lost them, not a zero.
   if (!listed.length) return { value: 'skip', unreadable: 'the hub lists no Claude account' };
   const held: string[] = [];

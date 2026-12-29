@@ -1,4 +1,5 @@
 import { accountEmail } from "../lib/account-email";
+import { isOff } from "../lib/account-off";
 import { SIGNIN } from "../lib/egress";
 import { labelHash } from "../lib/hash";
 import { isFable } from "../fable/core";
@@ -89,7 +90,7 @@ export function needsSignIn(f: Account) {
   const message = typeof f.status_message === "string" ? f.status_message : "";
   return f.requires_sign_in === true || (f.status === "error" && /\b401\b|unauthorized/i.test(message));
 }
-export const isOff = (f: Account) => !!f.disabled || f.status === "disabled";
+export { isOff };
 export const accountLabel = (f: Account) => labelHash(f.auth_index || f.id);
 /** The first four characters of the account's label, or all of it when another account starts the same way. */
 export function shortId(f: Account, all: Account[]) {

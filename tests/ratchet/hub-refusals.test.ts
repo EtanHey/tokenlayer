@@ -84,6 +84,13 @@ test("each account is read once and every pair counts", async () => {
   const r = await row([account("a", quota(opus), quota(sonnet), quota(opus)), account("b", quota(opus))], { a: usage({}), b: usage({}) });
   expect(r.value).toBe(3); expect(reads.sort()).toEqual(["a", "b"]);
 });
+test("an account that is switched off by its status only is refused nothing", async () => {
+  const off = { ...account("a", quota(opus)), disabled: undefined, status: "disabled" };
+  expect((await row([off], { a: usage({}) })).value).toBe(0); expect(reads).toEqual([]);
+  // Beside it a real refusal still counts, also on an account whose status says something else is wrong.
+  const failing = { ...account("b", quota(opus)), status: "error" };
+  expect((await row([off, failing], { a: usage({}), b: usage({}) })).value).toBe(1); expect(reads).toEqual(["b"]);
+});
 test("a cooldown of the whole account counts once, under the hub's own label for it", async () => {
   const whole = { scope: "credential", reason: "credential_quota", retry_at: later() };
   const r = await row([account("a", whole)], { a: usage({}) });
