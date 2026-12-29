@@ -9,7 +9,7 @@ import { redactArchiveLine } from "./archive-redact";
 import { StoreUnreachableError } from "../lib/clickhouse-retry";
 import { sha256Hex } from "../lib/hash";
 import { detectHarness, newFileState, parseLine, type Harness, type SourceKind } from "./parse";
-import { generationJournal, loadState, saveState, type FileCheckpoint, type ShipState } from "./state";
+import { generationJournal, readState, type saveState, type FileCheckpoint } from "./state";
 import { boundedRowsBytes, MAX_SERIALIZED_BATCH_BYTES } from "../lib/row-size";
 import { recordLimit } from "./record-limit";
 import { readCompleteLines } from "./tail";
@@ -172,9 +172,10 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
   const maxRecordBytes = opts.maxRecordBytes;
   if (maxRecordBytes !== undefined) recordLimit(maxRecordBytes);
   if (opts.maxBatchJsonBytes !== undefined && (!Number.isSafeInteger(opts.maxBatchJsonBytes) || opts.maxBatchJsonBytes < 1 || opts.maxBatchJsonBytes > MAX_SERIALIZED_BATCH_BYTES)) throw Error("invalid maxBatchJsonBytes");
-  const writeState = opts.writeState ?? saveState;
   const now = opts.now ?? Date.now;
-  const state: ShipState = loadState(opts.statePath);
+  // As with the final fold, only the daemon keeps a cache. A guarded writer always wins.
+  const { state, save } = readState(opts.statePath, undefined, !!opts.cache);
+  const write = opts.writeState ?? save;
   const cache = opts.cache ?? {};
   const prefixes = opts.cache && (opts.cache.prefixes ??= new Map<string, Prefix>());
   if (prefixes?.size) {
@@ -207,8 +208,8 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
   const folders = new Map<string, number>();
   const countFolder = (code: string) => folders.set(code, (folders.get(code) ?? 0) + 1);
 
-  const save = () => {
-    writeState(opts.statePath, state);
+  const flush = () => {
+    write(opts.statePath, state);
     lastSave = performance.now();
     dirty = false;
   };
@@ -543,7 +544,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
               const ahead = result.bytes / rate - (performance.now() - started) / 1000;
               if (ahead > 0) await Bun.sleep(ahead * 1000);
             }
-            if (performance.now() - lastSave > saveEveryMs) save();
+            if (performance.now() - lastSave > saveEveryMs) flush();
             // Finish any slices already read, then stop before reopening the missing path.
             if (deletedSize) continue;
             const after = (opts.stat ?? statSync)(physical);
@@ -594,7 +595,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
       }
     }
   } finally {
-    if (dirty) save();
+    if (dirty) flush();
     // One-shot callers stop here. The daemon retains the log between cached passes.
     if (!opts.cache && !journalFailed) journal.fold();
   }
