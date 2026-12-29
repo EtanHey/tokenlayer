@@ -105,6 +105,7 @@ export function planRollupWrites(input: RollupPlanInput): RollupPlan {
 
   const families = groupBy(changes.values(), c => c.family);
   const held = new Map<string, HoldReason>();
+  const balancedRelabels = new Set<string>();
   for (const [f, old] of groupBy(stored, familyOf)) {
     const r = old[0]!;
     const own = families.get(f)!;
@@ -116,11 +117,13 @@ export function planRollupWrites(input: RollupPlanInput): RollupPlan {
     if (old.some(o => o.source !== "rollup" && (isGeneric(o) || !computed.has(dailyRowKey(o))))) held.set(f, "unverified-source");
     else if (r.day < input.retainedFromDay) held.set(f, "near-expiry");
     else if (lowers(own)) held.set(f, "would-lower");
+    else if (own.some(loses)) balancedRelabels.add(f);
   }
 
   // Only release a loss against an independently publishable destination. Other gains never inherit a hold.
   const unverified = new Set<string>();
-  const moved = new Set<Change>();
+  const recheck = new Set<string>();
+  const moved = new Map<Change, string>();
   const labels = groupBy(changes.values(), c => unitLabel(c.row));
   const t3Units = groupBy([...changes.values()].filter(c => isT3(c.row)), c => unitOf(c.row));
   for (const group of labels.values()) {
@@ -145,15 +148,30 @@ export function planRollupWrites(input: RollupPlanInput): RollupPlan {
     if (loss.row.source !== "rollup") {
       if (exact.length === 1 && !computed.has(dailyRowKey(loss.row))) {
         unverified.add(dailyRowKey(match.row)).add(dailyRowKey(loss.row));
+        if (balancedRelabels.has(match.family)) recheck.add(match.family);
       }
       continue;
     }
     if (exact.length === 1 || ((unknown(loss.row) || unknown(match.row)) &&
-      match.delta.every((n, i) => n + delta[i]! >= 0))) moved.add(loss);
+      match.delta.every((n, i) => n + delta[i]! >= 0))) moved.set(loss, match.family);
   }
 
+  // A withheld twin cannot balance a local relabel. A new hold also blocks
+  // moves into that family, so settle those holds before releasing any losses.
+  const stillLowers = (f: string) => lowers(families.get(f)!.filter(c => {
+    const destination = moved.get(c);
+    return (destination === undefined || held.has(destination)) && !unverified.has(dailyRowKey(c.row));
+  }));
+  let previousSize: number;
+  do {
+    previousSize = held.size;
+    for (const f of recheck) {
+      if (!held.has(f) && stillLowers(f)) held.set(f, "would-lower");
+    }
+  } while (held.size > previousSize);
+
   for (const [f, reason] of held) {
-    if (reason === "would-lower" && !lowers(families.get(f)!.filter(c => !moved.has(c)))) held.delete(f);
+    if (reason === "would-lower" && !stillLowers(f)) held.delete(f);
   }
 
   const owned = new Set(stored.map(dailyRowKey));
