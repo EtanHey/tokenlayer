@@ -8,6 +8,8 @@ type Account = Omit<DispatchAccount, 'used'> & {
   rank: number | undefined;
   observed: number;
   measured: boolean;
+  /** A refusal can set used to 100 for dispatch while the meter still reads lower. */
+  measuredPct?: number;
   rows: Reading[];
 };
 const iso = (at: number | null) => at === null ? null : new Date(at).toJSON();
@@ -69,7 +71,8 @@ export function predictClaude(accounts: Account[], routing: { mode?: string; app
     && new Set(accounts.map(a => a.rank)).size === accounts.length;
   const until = now + 168 * HOUR;
   const estimates = accounts.map(a => {
-    const current = a.measured && a.used !== null && a.reset !== null ? { at: a.observed, pct: a.used, reset: a.reset } : null;
+    const current = a.measured && a.used !== null && a.reset !== null
+      ? { at: a.observed, pct: a.measuredPct ?? a.used, reset: a.reset } : null;
     const hourly = current && measuredPace(a.rows, current, now, 1);
     const rate = hourly ?? (current && measuredPace(a.rows, current, now, CLAUDE_LOOKBACK));
     return { ...a, hourly, rate, rows: current ? [...a.rows, current].filter(r => r.at <= current.at) : [] };
