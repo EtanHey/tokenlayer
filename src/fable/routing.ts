@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { hubTarget } from "../hubupdate/target";
 import type { ClickHouse } from "../lib/clickhouse";
@@ -10,7 +9,7 @@ import { routingActivity, weeklyHistory } from "./history";
 import { execute, Hub, type ExecutorHub } from "./io";
 import { flushReadbacks, offReadback, restoreOff } from "./off";
 import { reloadWithHubupdateLock } from "./reload";
-import { event, eventPath, save } from "./storage";
+import { event, retryEvent, save } from "./storage";
 
 /** The lock every hub upgrade holds from start to end; the upgrade's state file lies beside it. */
 export const hubupdateLock = (env: Record<string, string | undefined>) =>
@@ -40,16 +39,8 @@ export async function applyRouting(
   const persist = (state: State) => save(state, options.path);
   const owed = new Set(s.pendingReadbacks);
   const flush = (state: State) => flushReadbacks(state, persist, entry => {
-    const path = options.events ?? eventPath();
-    // A previous process may have appended the line and stopped before clearing it.
-    if (owed.has(entry)) {
-      try {
-        if (readFileSync(path, "utf8").split("\n").includes(JSON.stringify(entry))) return;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
-    }
-    event(entry, path);
+    if (owed.has(entry)) retryEvent(entry, options.events);
+    else event(entry, options.events);
   });
   const emit = (entry: unknown) => event(options.who ? { ...entry as object, who: options.who } : entry, options.events);
   const before = JSON.stringify(s);
