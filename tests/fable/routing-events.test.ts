@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyRouting } from "../../src/fable/routing";
@@ -29,12 +29,16 @@ test("owed partition history never blocks routing while the log stays dead", asy
   } finally { rmSync(dir, { recursive: true }); }
 });
 
-for (const stop of ["failed append", "before append", "after append"]) {
+for (const stop of ["failed append", "before append", "after append", "missing final LF"]) {
   test(`owed OFF history survives ${stop} exactly once`, async () => {
     const dir = mkdtempSync(join(tmpdir(), "routing-events-"));
     const path = join(dir, "state"), events = join(dir, "events");
     const hub = fakeHub();
     const load = () => JSON.parse(readFileSync(path, "utf8"));
+    const shipped: string[] = [];
+    const ch = { async insert(_: string, rows: readonly unknown[]) {
+      shipped.push(...rows.map(row => (row as { payload: string }).payload));
+    } };
     let writes = 0, snapshot = "";
     try {
       await applyRouting(state(), "off", hub, {
@@ -42,16 +46,26 @@ for (const stop of ["failed append", "before append", "after append"]) {
         get events() {
           if (++writes <= hub.obs.length) return events;
           snapshot = readFileSync(path, "utf8");
-          return stop === "after append" ? events : dir;
+          return stop === "after append" || stop === "missing final LF" ? events : dir;
         },
       });
       const restart = stop === "failed append" ? load() : JSON.parse(snapshot);
       expect(restart.applied).toBe("OFF");
       const owed = restart.pendingReadbacks[0];
+      if (stop === "missing final LF") {
+        const log = readFileSync(events);
+        expect(log.toString().endsWith(JSON.stringify(owed) + "\n")).toBe(true);
+        truncateSync(events, log.length - 1);
+        writeFileSync(path, snapshot);
+      }
       if (stop === "failed append") await applyRouting(restart, "run", hub, { path, events: dir });
-      await applyRouting(stop === "failed append" ? load() : restart, "run", hub, { path, events });
-      await applyRouting(load(), "run", hub, { path, events });
-      const lines = readFileSync(events, "utf8").trim().split("\n").map(line => JSON.parse(line));
+      await applyRouting(stop === "failed append" ? load() : restart, "run", hub, { path, events, ch });
+      await applyRouting(load(), "run", hub, { path, events, ch });
+      const log = readFileSync(events, "utf8");
+      expect(shipped).toHaveLength(3);
+      expect(shipped[2]).toBe(JSON.stringify(owed));
+      expect(log).toBe(shipped.join("\n") + "\n");
+      const lines = log.trim().split("\n").map(line => JSON.parse(line));
       expect(lines).toHaveLength(3);
       expect(lines[2]).toEqual(owed);
       expect(load().pendingReadbacks).toBeUndefined();
