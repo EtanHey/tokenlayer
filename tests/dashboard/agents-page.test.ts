@@ -56,6 +56,65 @@ test("the running hour and six-hour bar count only the Mac still reporting", asy
   expect([a.both.now, a.both.hour]).toEqual([1, 1]);
 });
 
+// SATURDAY is 17:00 in Israel.
+const noon = SATURDAY - 5 * H;
+test("heartbeat coverage: a write at 12:29 cannot change either Both bar after M4 stopped at 12:10", async () => {
+  const now = noon + 30 * MIN, words = heardFrom(now);
+  words.m4 = { ...words.m4, last: noon + 10 * MIN };
+  const d = agentsDashboard({ now: () => now, words, writes: [write("m1", "here", now - 2 * MIN)] });
+  const counts = (a: AgentsAnswer) => [a.both.hour, a.hours.both.at(-1), a.six.both.at(-1)];
+  expect(counts(await settled(d))).toEqual([1, 1, 1]);
+  d.state.writes!.push(write("m4", "after", now - MIN));
+  expect(counts(await settled(d, again))).toEqual([1, 1, 1]);
+});
+
+test("heartbeat coverage: the noon six-hour bar excludes a missing Mac's later hours", async () => {
+  const now = noon + 2 * H + 30 * MIN, words = heardFrom(now);
+  words.m4 = { ...words.m4, last: noon + 10 * MIN };
+  const a = await answer({ now: () => now, words, writes: [write("m1", "here", now - MIN), write("m4", "after", now - MIN)] });
+  expect(a.hours.both.slice(-3)).toEqual([0, 0, 1]);
+  expect([a.six.m4.at(-1), a.six.both.at(-1)]).toEqual([0, 1]);
+});
+
+test("heartbeat coverage: count through the last millisecond and union with a Mac known only by writes", async () => {
+  const now = noon + 30 * MIN, last = noon + 10 * MIN, words = { m1: null, m4: { first: now - DAY, last } };
+  const a = await answer({ now: () => now, words, writes: [
+    write("m4", "shared", last - MIN), write("m4", "edge", last), write("m4", "edge", last + 1),
+    write("m4", "after", last + 1), write("m1", "shared", now - MIN), write("m1", "here", now - 1),
+  ] });
+  expect([a.m4.now, a.m4.heard, a.both.hour]).toEqual([2, last, 2]);
+  expect([a.hours, a.six].map(b => [b.m1.at(-1), b.m4.at(-1), b.both.at(-1)])).toEqual([[2, 2, 3], [2, 2, 3]]);
+});
+
+test("heartbeat coverage: M4 alone has a known zero before its only write, then recovers on the same handler", async () => {
+  let now = noon + 30 * MIN;
+  const words = { m1: null, m4: { first: now - DAY, last: noon + 10 * MIN } };
+  const d = agentsDashboard({ now: () => now, words, writes: [write("m4", "after", now - MIN)] });
+  const counts = (a: AgentsAnswer) => [a.m1.now, a.m4.now, a.hours.m4.at(-1), a.hours.both.at(-1), a.six.m4.at(-1), a.six.both.at(-1)];
+  const late = await settled(d);
+  now += MIN;
+  words.m4.last = now;
+  const live = await settled(d, again);
+  expect([counts(late), counts(live)]).toEqual([[null, 0, 0, 0, 0, 0], [null, 1, 1, 1, 1, 1]]);
+});
+
+test("heartbeat coverage: yesterday's two cutoffs stop applying as soon as both Macs return", async () => {
+  let now = noon + DAY + 30 * MIN;
+  const words = heardFrom(now);
+  words.m4 = { ...words.m4, last: noon + 10 * MIN };
+  words.m1 = { ...words.m1, last: noon + H + 10 * MIN };
+  const d = agentsDashboard({ now: () => now, words, writes: [
+    write("m4", "earlier", noon - MIN), write("m4", "shared", noon + MIN), write("m4", "after", noon + 15 * MIN),
+    write("m1", "shared", noon + H), write("m1", "after2", noon + H + 15 * MIN),
+  ] });
+  const counts = (a: AgentsAnswer) => [hourAt(a, noon - H, "both"), hourAt(a, noon, "both"), hourAt(a, noon + H, "both"), a.six.both[a.six.t.indexOf(noon)]];
+  const late = await settled(d);
+  now += MIN;
+  d.state.words = heardFrom(now);
+  const live = await settled(d, again);
+  expect([counts(late), counts(live)]).toEqual([[1, 1, 1, 1], [1, 2, 2, 3]]);
+});
+
 // ---------- the server's part ----------
 test("a conversation seen on both Macs counts once for both, and only counts leave the server", async () => {
   const now = SATURDAY + 37 * MIN, d = agentsDashboard({ now: () => now, words: heardFrom(now), writes: [

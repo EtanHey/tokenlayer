@@ -99,6 +99,16 @@ export function agentsDashboard(o: Options = {}) {
       return [Object.fromEntries([["now", now], ...(["m1", "m4"] as const).flatMap((m) => [[m + "_heard", w[m]?.last ?? 0], [m + "_first", w[m]?.first ?? 0],
         [m + "_any", w[m]?.any ?? w[m]?.last ?? 0], [m + "_settled", !w[m] ? 0 : Math.min(w[m]!.last, now - 5 * MIN)]])])] as T[];
     }
+    if (sql.includes("AS running,") && sql.includes("AS six")) {
+      const [run, at, hour, next, six, from, to] = times as [number, number, number, number, number, number, number];
+      const through = new Map([...sql.matchAll(/machine = '(m1|m4)' AND ts <= fromUnixTimestamp64Milli\((\d+)\)/g)].map(m => [m[1]!, Number(m[2])]));
+      const all = rows(now).filter(w => w.t >= from && w.t < to && w.t <= through.get(w.mac)!);
+      const counts = (start: number, end: number) => new Map(count(all.filter(w => w.t >= start && w.t < end), () => [""]).map(r => [r.key[0], r.n]));
+      const running = counts(run, at + 1), hours = counts(hour, next), sixes = counts(six, to);
+      return count(all, () => [""]).map(({ key: [machine] }) => ({
+        machine, running: running.get(machine) ?? 0, hour: hours.get(machine) ?? 0, six: sixes.get(machine) ?? 0,
+      })) as T[];
+    }
     if (sql.includes("AS running,")) {
       const [run, from, to] = times as [number, number, number], all = rows(now).filter((w) => w.t >= from && w.t <= to), running = count(all.filter((w) => w.t >= run), () => [""]);
       return count(all, () => [""]).map((r) => ({ machine: r.key[0], hour: r.n, running: running.find((x) => x.key[0] === r.key[0])?.n ?? 0 })) as T[];
