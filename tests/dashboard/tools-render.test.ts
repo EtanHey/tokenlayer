@@ -7575,7 +7575,26 @@ for (const width of [1440, 390]) routeTest(`with both accounts empty the first t
   await routeView((m) => m.cards[1]?.note.startsWith("Empty now") === true);
   const m = JSON.parse(await shared.evaluate(`JSON.stringify((() => { const all = [...document.querySelectorAll("#route-view *")].filter((e) => !e.children.length && /^Nobody until/.test(e.textContent) && e.checkVisibility()), r = all[0].getBoundingClientRect(), s = getComputedStyle(all[0]);
     return { said: all.map((e) => e.textContent), size: parseFloat(s.fontSize), ink: s.color === getComputedStyle(document.querySelector("h1")).color, above: r.bottom <= Math.min(...["#span", "#days", ".pool"].map((q) => document.querySelector(q).getBoundingClientRect().top)), oneLine: r.height < 70, idle: document.querySelectorAll(".idle").length }; })())`));
-  expect(m).toEqual({ said: ["Nobody until Sun 04:37"], size: 28, ink: true, above: true, oneLine: true, idle: 2 });
+  expect(m).toEqual({ said: ["Nobody until Sun 04:37"], size: width === 390 ? expect.any(Number) : 28, ink: true, above: true, oneLine: true, idle: 2 });
+  // The widest time it can ever say, in the page's font and in a wider one, at this width and on the narrowest phone.
+  const longest = JSON.parse(await shared.evaluate(`JSON.stringify((() => { const now = Date.now(), pen = document.createElement("canvas").getContext("2d"), wide = (s) => pen.measureText(s).width; pen.font = "600 28px Verdana, sans-serif";
+    let best = ""; for (let day = 0; day < 40; day++) for (let h = 0; h <= 240; h += 3) { const at = now + day * 864e5, words = "Nobody until " + TLRoute.clock(at + h * 36e5, at); if (wide(words) > wide(best)) best = words; } return best; })())`));
+  expect(longest).toMatch(/^Nobody until \w{3} \d\d, \d\d:\d\d$/);
+  for (const font of ["", "Verdana, 'DejaVu Sans', sans-serif"]) for (const wide of [width, 360]) {
+    // Whatever the page writes there becomes the longest words; then its own fitting runs.
+    await shared.evaluate(`{ const e = document.getElementById("shut"), own = Object.getOwnPropertyDescriptor(Node.prototype, "textContent"); e.style.fontFamily = ${JSON.stringify(font)};
+      Object.defineProperty(e, "textContent", { configurable: true, get() { return ""; }, set() { own.set.call(this, ${JSON.stringify(longest)}); } }); } true`);
+    for (const w of [wide + 1, wide]) { // the window turns: the page draws anew
+      await shared.send("Emulation.setDeviceMetricsOverride", { width: w, height: 900, deviceScaleFactor: 1, mobile: w < 600 });
+      await twoFrames();
+      await twoFrames();
+    }
+    const got = JSON.parse(await shared.evaluate(`JSON.stringify((() => { const e = document.getElementById("shut"), size = (x) => parseFloat(getComputedStyle(x).fontSize), g = document.createRange(), r = e.getBoundingClientRect(); g.selectNodeContents(e);
+      return { text: e.innerText, inside: g.getBoundingClientRect().right <= r.right - parseFloat(getComputedStyle(e).paddingRight) + 0.5, oneLine: r.height < 70 && g.getClientRects().length === 1, larger: size(e) > size(document.querySelector(".pool h2")) }; })())`));
+    expect({ font, wide, ...got }).toEqual({ font, wide, text: longest, inside: true, oneLine: true, larger: true });
+  }
+  await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+  await shared.evaluate(`delete document.getElementById("shut").textContent; window.minute(); true`); // its own words again
   await press('#span [data-value="7d"]');
   expect((await routeRead()).shut).toBe("Nobody until Sun 04:37"); // a fact of now, whatever days are shown
   // Read too long ago, it is no longer said as now.

@@ -326,6 +326,15 @@
   shut.className = "card";
   shut.hidden = true;
   $("route").prepend(shut);
+  /** One line in any font: words wider than the strip get smaller, never a second line. */
+  function fit() {
+    shut.style.fontSize = "";
+    if (shut.hidden) return;
+    const words = document.createRange(), s = getComputedStyle(shut), room = shut.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight);
+    words.selectNodeContents(shut);
+    const wide = words.getBoundingClientRect().width;
+    if (wide > room) shut.style.fontSize = Math.floor(parseFloat(s.fontSize) * room / wide * 10) / 10 + "px";
+  }
   const csrf = () => document.querySelector('meta[name="csrf-token"]').content;
   const post = (path, body, signal) => fetch(path, { method: "POST", credentials: "same-origin", cache: "no-store", signal, headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf() }, body: JSON.stringify(body) });
   const asked = new URLSearchParams(location.search).get("span");
@@ -915,6 +924,7 @@
     const until = shutUntil(answer, now);
     shut.hidden = until === null;
     put(shut, until === null ? "" : `Nobody until ${soonish(answer, until, now)}`);
+    fit();
     if (answer.accounts) cards().forEach(fill);
     order();
     people();
