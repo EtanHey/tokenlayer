@@ -73,19 +73,23 @@ function closedDays(store: Store) {
   };
 }
 
-const firstSQL = [`SELECT credential AS id, toUnixTimestamp64Milli(min(ts)) AS at FROM tokenlayer.proxy_usage
- WHERE provider = 'claude' AND mapContains(ratelimit, 'anthropic-ratelimit-unified-7d-utilization')
+// Either meter opens Earlier, but an account joins the weekly pool only at its first weekly reading.
+const weekly = "mapContains(ratelimit, 'anthropic-ratelimit-unified-7d-utilization')";
+const firstSQL = [`SELECT credential AS id, toUnixTimestamp64Milli(min(ts)) AS at,
+ if(countIf(${weekly}) = 0, NULL, toUnixTimestamp64Milli(minIf(ts, ${weekly}))) AS weekly_at
+ FROM tokenlayer.proxy_usage
+ WHERE provider = 'claude' AND (${weekly} OR mapContains(ratelimit, 'anthropic-ratelimit-unified-7d_oi-utilization'))
  GROUP BY id SETTINGS max_execution_time=10, max_threads=2`,
 `SELECT vendor AS id, toUnixTimestamp64Milli(min(observed_at)) AS at FROM tokenlayer.vendor_usage
  WHERE pct BETWEEN 0 AND 100 GROUP BY id SETTINGS max_execution_time=10, max_threads=2`];
 /** Since when each account and series has readings. The vendors' go after 30 days, so it is asked anew once a day. */
 function firstReadings(store: Store) {
-  let kept: { day: number; first: Promise<Map<string, number>> } | undefined;
+  let kept: { day: number; first: Promise<Map<string, { at: number; weekly: number | null }>> } | undefined;
   return (now: number, signal: AbortSignal, again = false) => {
     const day = Math.floor(now / DAY);
     if (!again && kept?.day === day) return kept.first;
-    const first = Promise.all(firstSQL.map(sql => store.queryJSON<{ id: string; at: unknown }>(sql, { signal })))
-      .then(rows => new Map(rows.flat().map(r => [r.id, Number(r.at)])));
+    const first = Promise.all(firstSQL.map(sql => store.queryJSON<{ id: string; at: unknown; weekly_at?: unknown }>(sql, { signal })))
+      .then(rows => new Map(rows.flat().map(r => [r.id, { at: Number(r.at), weekly: r.weekly_at == null ? null : Number(r.weekly_at) }])));
     const mine = kept = { day, first };
     first.catch(() => { if (kept === mine) kept = undefined; });
     return first;

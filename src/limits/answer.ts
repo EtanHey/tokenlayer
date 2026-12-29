@@ -342,7 +342,7 @@ export function limitsAnswer(store: Store, source: Source, warm = false, average
     const own = counted, accounts = own ?? [], shown = { ...series }, keys = [shown.codex, shown.cursor, "antigravity-gemini-weekly", "antigravity-other-weekly"];
     const meters = recent;
     const first = await past.first(now, signal, again), from = before - SPAN;
-    const known = [...accounts.map(a => a.account), ...keys].flatMap(id => first.get(id) ?? []);
+    const known = [...accounts.map(a => a.account), ...keys].flatMap(id => first.get(id)?.at ?? []);
     const oldest = known.length ? Math.min(...known) : null, days = reach(before, oldest);
     const rows = days ? await past.days(...days, now, signal, again && "again") : { claude: [], vendors: [], sessions: [] };
     const savedBy = savedResets(source);
@@ -351,7 +351,8 @@ export function limitsAnswer(store: Store, source: Source, warm = false, average
     const meter = (key: string) => vendorSamples(rows.vendors, key, windowOf(meters, key));
     return { before, from, oldest, cards: [
       { provider: "claude", limits: ["weekly", "fable"].map(id => !own ? { id, past: null, past_resets: [] } : ({ id, ...stretch(accounts.map(({ account, name }) => ({ account,
-        first: first.get(account) ?? Infinity, saved: savedBy(name, id), rows: claudeSamples(rows.claude, account, id) })), from, before) })) },
+        first: (id === "weekly" ? first.get(account)?.weekly : first.get(account)?.at) ?? Infinity,
+        saved: savedBy(name, id), rows: claudeSamples(rows.claude, account, id) })), from, before) })) },
       { provider: "codex", limits: [one("weekly", "codex", codexSamples(meter(shown.codex), rows.sessions, shown))] },
       { provider: "grok", limits: [one("weekly", "grok", meter(shown.cursor))] },
       { provider: "antigravity", limits: ["gemini", "other"].map(id => one(id, "antigravity", meter(`antigravity-${id}-weekly`))) }] };
