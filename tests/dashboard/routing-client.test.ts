@@ -336,11 +336,20 @@ test("consecutive off readbacks in the Nov–Dec incident start shading at the l
   expect(band).toEqual([[Date.parse(offGapEvents[2].at), offGapNow]]);
 });
 
-test("the chart axis: Israel-time clocks every 6 h, the day under midnight, and Now at the right end", () => {
-  const start = Math.floor(now / H) * H - 47 * H;
-  const { ticks, now: end } = RT.axisTicks(start, now, 6);
-  expect(ticks.length).toBeGreaterThanOrEqual(7);
-  expect(ticks.length).toBeLessThanOrEqual(8);
+// At 21:30 UTC the 48 hourly slots start at midnight in winter and 01:00 in summer.
+// Spring fits a ninth tick at the far edge. Autumn's repeated hour leaves only seven.
+for (const [season, month, elapsedHours] of [
+  ["ordinary", 0, [0, 6, 12, 18, 24, 30, 36, 42]],
+  ["spring", 2, [0, 6, 12, 18, 24, 29, 35, 41, 47]],
+  ["autumn", 9, [5, 11, 17, 23, 30, 36, 42]],
+] as const) test(`the chart axis: Israel-time clocks every 6 h, the day under midnight, and Now at the right end (${season})`, () => {
+  const year = new Date(now).getUTCFullYear();
+  const days = Array.from({ length: 31 }, (_, i) => Date.UTC(year, month, i + 1, 21, 30));
+  const view = season === "ordinary" ? days[14] : days.find(t => istHour(t) !== istHour(t - 24 * H));
+  if (view === undefined) throw Error(`Missing Jerusalem ${season} clock change in ${year}`);
+  const start = Math.floor(view / H) * H - 47 * H;
+  const { ticks, now: end } = RT.axisTicks(start, view, 6);
+  expect(ticks.map((tick: { t: number }) => tick.t)).toEqual(elapsedHours.map(h => start + h * H));
   for (const t of ticks) {
     expect(t.label).toMatch(/^\d\d:00$/);
     expect(istHour(t.t) % 6).toBe(0);
@@ -350,10 +359,10 @@ test("the chart axis: Israel-time clocks every 6 h, the day under midnight, and 
     expect(t.frac).toBeGreaterThanOrEqual(0);
     expect(t.frac).toBeLessThanOrEqual(1);
   }
-  for (let i = 1; i < ticks.length; i++) expect(ticks[i].t - ticks[i - 1].t).toBe(6 * H);
+  for (let i = 1; i < ticks.length; i++) expect(istHour(ticks[i].t)).toBe((istHour(ticks[i - 1].t) + 6) % 24);
   expect(end.label).toBe("Now");
   expect(end.clock).toMatch(/^\d\d:\d\d$/);
-  expect(RT.axisTicks(start, now, 12).ticks.every((t: any) => istHour(t.t) % 12 === 0)).toBe(true); // the phone's sparser axis
+  expect(RT.axisTicks(start, view, 12).ticks.every((t: { t: number }) => istHour(t.t) % 12 === 0)).toBe(true); // the phone's sparser axis
 });
 
 test("an account the page has no reading for is named like Usage limits names it, never by its auth file", () => {
