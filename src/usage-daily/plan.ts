@@ -91,7 +91,7 @@ export function planRollupWrites(input: RollupPlanInput): RollupPlan {
   // without other use in the repos they joined, and vice versa. Never change the rows being published.
   const changes = new Map<string, Change>();
   const add = (row: UsageDailyRow, sign: number) => {
-    const key = dailyRowKey(isT3(row) && isGits(row) ? { ...row, project: "Gits" } : row);
+    const key = dailyRowKey(isGits(row) && migrates(row) ? { ...row, project: "Gits" } : row);
     const change = changes.get(key) ?? { row, family: familyOf(row), delta: DAILY_COUNTERS.map(() => 0) };
     DAILY_COUNTERS.forEach((c, i) => { change.delta[i]! += sign * row[c]; });
     changes.set(key, change);
