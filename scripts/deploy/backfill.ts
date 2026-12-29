@@ -1,24 +1,64 @@
 import { spawnSync } from 'node:child_process';
-import { statSync } from 'node:fs';
+import { readFileSync, statSync, type Stats } from 'node:fs';
 import { join } from 'node:path';
 import { ClickHouse, fixed } from '../../src/lib/clickhouse';
 import { expandHome, loadEnvFiles } from '../../src/lib/env';
 import { installErrorHandlers, writeErr, writeOut } from '../../src/lib/egress';
+import { sha256Hex } from '../../src/lib/hash';
 import { verifySessionSchema } from '../../src/lib/session-schema';
 import { lockShipState } from '../../src/lib/state-lock';
-import { listJsonl, shipOnce, type ShipRoot } from '../../src/ship/ship';
+import { listJsonl, logicalSessionPath, shipOnce, type ShipRoot } from '../../src/ship/ship';
+import { loadState, type ShipState } from '../../src/ship/state';
 
 export const lockBackfill = (statePath: string) => lockShipState('tokenlayer-backfill', statePath, 'Let that backfill end first.');
 
 export const FREE_FLOOR = 35 * 1024 ** 3;
 const spaceRefusal = 'backfill refused: hub free space after projected import must be >= 35 GiB';
 const unreachable = 'The store could not be reached.';
-// Match shipOnce's initial --since file selection; plain files still win over compressed twins.
-function inventory(roots: ShipRoot[], sinceMs: number) {
+
+// Use the journal-aware reader, but leave legacy migration to the writer after preflight.
+function readProgress(path: string): ShipState {
+  const legacy = 'Unsupported backfill state version.';
+  try { return loadState(path, legacy); }
+  catch (error) {
+    if (!(error instanceof Error) || error.message !== legacy) throw error;
+    const snapshot = JSON.parse(readFileSync(path, 'utf8'));
+    if (snapshot.version !== 1 && snapshot.version !== 2) throw error;
+    return { version: 3, files: {}, legacyReplay: Object.keys(snapshot.files) };
+  }
+}
+
+function archiveResumeCheck(statePath: string) {
+  const { files, legacyReplay } = readProgress(statePath);
+  const legacy = new Set(legacyReplay);
+  const journal = readProgress(statePath + '.generations').files;
+  return (archive: string, st: Stats) => {
+    const path = logicalSessionPath(archive);
+    const cp = files[path], recorded = journal[path];
+    if (!cp) return !!recorded || legacy.has(path);
+    if (recorded && (recorded.generation !== cp.generation || recorded.offset > cp.offset)) return true;
+    // Match shipOnce's complete-archive shortcut. A replaced file needs prefix verification.
+    return !cp.compressed?.complete || cp.compressed.size !== st.size ||
+      cp.inode !== st.ino || cp.birthtimeMs !== st.birthtimeMs ||
+      cp.mtimeMs !== st.mtimeMs || cp.ctimeMs !== st.ctimeMs ||
+      cp.identity !== sha256Hex(`${st.ino}:${st.birthtimeMs}`).slice(0, 16);
+  };
+}
+
+function inventory(roots: ShipRoot[], sinceMs: number, missingZstdStatePath?: string) {
   let compressedFiles = 0;
+  let needsResume: ReturnType<typeof archiveResumeCheck> | undefined;
   const bytes = roots.flatMap(root => listJsonl(root.dir, root.kind === 'codex')).reduce((sum, path) => {
-    const { size, mtimeMs } = statSync(path);
-    if (mtimeMs < sinceMs) return sum;
+    const st = statSync(path);
+    if (st.mtimeMs < sinceMs) {
+      // Resumes bypass --since in shipOnce, but do not change the initial space projection.
+      if (missingZstdStatePath && path.endsWith('.zst')) {
+        needsResume ??= archiveResumeCheck(missingZstdStatePath);
+        if (needsResume(path, st)) compressedFiles++;
+      }
+      return sum;
+    }
+    const { size } = st;
     if (!path.endsWith('.zst')) return sum + size;
     compressedFiles++;
     // -lv sums frame content sizes, including concatenated frames, without decompressing.
@@ -80,8 +120,9 @@ if (import.meta.main) {
     { kind: 'claude', dir: expandHome(env.TOKENLAYER_CLAUDE_DIR ?? '~/.claude/projects') },
     { kind: 'codex', dir: expandHome(env.TOKENLAYER_CODEX_DIR ?? '~/.codex/sessions') },
   ];
-  const { bytes, compressedFiles } = inventory(roots, sinceMs);
-  if (compressedFiles && !Bun.which('zstd')) {
+  const missingZstd = !Bun.which('zstd');
+  const { bytes, compressedFiles } = inventory(roots, sinceMs, missingZstd ? statePath : undefined);
+  if (compressedFiles && missingZstd) {
     writeErr(`Backfill requires zstd on PATH to read ${compressedFiles} compressed file${compressedFiles === 1 ? '' : 's'}.`);
     process.exit(1);
   }
