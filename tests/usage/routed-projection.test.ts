@@ -60,7 +60,7 @@ for (const [scenario, top, next, active, incomplete] of [
  ['one HTTP failure', null, ['claude-opus-6'], [true,false], true],
  ['invalid catalogs', ['claude-sonnet-5',42], [], [true,false], true],
 ] as const) test('bundled credentials and effective catalogs: '+scenario,async()=>{
- const forbiddenInCommand=/8317\/v8|hub\.env|fixture-key/;
+ const forbiddenInCommand=/:8317\/v8|hub\.env|fixture-key/;
  expect('127.0.0.1:8317/v8').toMatch(forbiddenInCommand);
  expect('127.0.0.1:38317/v8').not.toMatch(forbiddenInCommand);
  const {mkdtempSync,writeFileSync,rmSync} = await import('node:fs');
