@@ -78,11 +78,12 @@ export class Spool {
     }
   }
 
-  /** Always try the oldest batch. Stop on failure or yield between confirmed batches. */
+  /** Always try the oldest batch. Space recovery can bypass a yield, never a shutdown. */
   async flush(
     send: (rows: unknown[], token: string) => Promise<void>,
     shouldYield?: () => boolean,
     onRemainingRows?: (count: number) => void,
+    shouldStop?: () => boolean,
   ): Promise<number> {
     const all = this.batches();
     let sent = 0;
@@ -91,7 +92,7 @@ export class Spool {
       for (const b of all) {
         await send(b.rows, b.token);
         sent++;
-        if (!this.needsEmptyRewrite && shouldYield?.()) break;
+        if (shouldStop?.() || (!this.needsEmptyRewrite && shouldYield?.())) break;
       }
     } finally {
       if (sent) {

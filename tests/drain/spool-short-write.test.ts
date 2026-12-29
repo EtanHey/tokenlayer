@@ -94,6 +94,43 @@ test("when only an empty rewrite fits, the next flush drains past its cutoff onc
   expect(spool.pending()).toBe(1);
 });
 
+test("shutdown during the first recovery insert leaves the other batches on disk without polling", async () => {
+  const spool = new Spool(dir);
+  const batches = [1, 2, 3].map(id => {
+    const rows = [{ id }];
+    return { rows, token: spool.append(rows) };
+  });
+  const full = Object.assign(Error("no space"), { code: "ENOSPC" });
+  const write = spyOn(fs, "writeFileSync").mockImplementationOnce((_, data) => {
+    if (data === "") throw Error("expected a nonempty suffix");
+    throw full;
+  });
+  try {
+    await expect(spool.flush(async () => {}, () => true)).rejects.toBe(full);
+  } finally { write.mockRestore(); }
+  expect(new Spool(dir).batches()).toEqual(batches);
+
+  const clickhouse = new ClickHouse({ database: "tokenlayer", url: "", user: "", password: "" });
+  const options = {
+    spool, clickhouse, hubUrl: "https://queue.invalid", hub: "test", mgmtKey: "test", stopping: false,
+    nowMs: () => 0, onInsertError: (error: unknown) => { throw error; },
+  };
+  const sent: string[] = [];
+  clickhouse.insert = async (_, _rows, token) => {
+    sent.push(token!);
+    options.stopping = true;
+  };
+  const queue = fetchTo(options.hubUrl, () => Object.assign(async () => Response.json([]), { preconnect: fetch.preconnect }));
+  try {
+    const result = await drainOnce(options);
+    expect(sent.length).toBe(1);
+    expect(sent[0]).toBe(batches[0].token);
+    expect(result).toEqual({ inserted: 1, spooled: 2, drained: 0, rejected: 0 });
+    expect(new Spool(dir).batches()).toEqual(batches.slice(1));
+    expect(queue.calls).toHaveLength(0);
+  } finally { queue.restore(); }
+});
+
 test("a torn line is recorded once, however many passes the rewrite has no room for", async () => {
   const spool = new Spool(dir), half = "some words ".repeat(TOO_BIG / 22);
   spool.append([{ id: "waiting 1", half }]); spool.append([{ id: "waiting 2", half }]);
