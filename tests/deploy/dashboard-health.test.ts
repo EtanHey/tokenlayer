@@ -13,7 +13,7 @@ async function check(delay: number, rows = 1, status = 200) {
       requests++;
       if (new URL(req.url).pathname !== '/api/burn' || req.headers.get('Tailscale-User-Login') !== login)
         return new Response(null, { status: 403 });
-      return Response.json({ rows: Array(rows).fill({}) }, { status });
+      return Response.json({ rows: Array(rows).fill({}) }, { status: requests === 1 ? status : 200 });
     } });
   }
   let server = listen(0);
@@ -28,7 +28,7 @@ plutil() { case "$2" in *PORT) echo ${port};; *) echo "$FAKE_LOGIN";; esac; }
 set -x
 ${script.replace('/opt/homebrew/bin/bun', quote(process.execPath))}`],
       { env: { HOME: '/nonexistent', FAKE_LOGIN: login }, stderr: 'pipe', timeout: 7500 });
-    const [code, out, err] = await Promise.all([child.exited, child.stdout.text(), child.stderr.text()]);
+    const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
     expect(out + err).not.toContain(login);
     return { code, out, err, requests, elapsed: performance.now() - start };
   } finally {
@@ -47,7 +47,13 @@ test('burn stops at the shortened deadline when nobody listens', async () => {
   const result = await check(-1);
   expect(result.code).toBe(1);
   expect(result.elapsed).toBeLessThan(4000);
-  expect(result.err).toMatch(/burn failed after 2s: connection refused/);
+  expect(result.err.replace('+ set +x\n', '')).toMatch(/^burn failed after [23]s: connection refused\n$/);
+}, 9000);
+
+test('burn retries a startup 503', async () => {
+  const result = await check(0, 1, 503);
+  expect(result.code).toBe(0);
+  expect(result.requests).toBe(2);
 }, 9000);
 
 test('burn accepts rows immediately and rejects empty data and forbidden requests immediately', async () => {
