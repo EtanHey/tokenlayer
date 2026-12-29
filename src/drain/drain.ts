@@ -1,3 +1,4 @@
+import { closeSync, openSync } from "node:fs";
 import { fixed, type ClickHouse } from "../lib/clickhouse";
 import { redactDeep } from "../lib/redact";
 import { sha256Hex } from "../lib/hash";
@@ -15,6 +16,7 @@ export type DrainOptions = {
   spool: Spool;
   pageSize?: number;
   maxPages?: number;
+  stopping?: boolean;
   nowMs?: () => number;
   insertTimeoutMs?: number;
   onInsertError?: (err: unknown) => void;
@@ -27,7 +29,8 @@ const SECRET_FIELDS = ["source", "api_key", "access_token_sha256", "response_hea
 
 async function fetchPage(opts: DrainOptions, count: number): Promise<unknown[]> {
   const url = `${opts.hubUrl.replace(/\/$/, "")}${USAGE_QUEUE_PATH}?count=${count}`;
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${opts.mgmtKey}` } });
+  // A timeout can lose this popped page, but waiting indefinitely loses later pages to expiry.
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${opts.mgmtKey}` }, signal: AbortSignal.timeout(20_000) });
   if (!res.ok) {
     await res.body?.cancel();
     throw new Error(`usage queue GET failed: HTTP ${res.status}`);
@@ -87,7 +90,7 @@ export async function drainOnce(opts: DrainOptions): Promise<DrainResult> {
         await opts.clickhouse.insert("proxy_usage", rows, token, signal);
         signal.throwIfAborted();
         result.inserted += rows.length;
-      }, () => now() >= deadline, onRemainingRows);
+      }, () => opts.stopping || now() >= deadline, onRemainingRows);
     } catch (err) {
       opts.onInsertError?.(err);
       return signal?.aborted;
@@ -96,7 +99,9 @@ export async function drainOnce(opts: DrainOptions): Promise<DrainResult> {
 
   const timedOut = await flush();
 
-  for (let page = 0; page < maxPages; page++) {
+  for (let page = 0; page < maxPages && !opts.stopping; page++) {
+    // Match appendLine's open before the destructive GET. Space can still run out later.
+    closeSync(openSync(spool.file, "a+", 0o600));
     const items = await fetchPage(opts, pageSize);
     result.drained += items.length;
     const rows: unknown[] = [];
@@ -117,7 +122,7 @@ export async function drainOnce(opts: DrainOptions): Promise<DrainResult> {
   // main holds drain.lock across the pass. Only the final flush knows the post-poll count.
   // On failure, reread after onInsertError, which may itself change the spool.
   let remaining: number | undefined;
-  if (!timedOut) await flush(count => { remaining = count; });
+  if (!timedOut && !opts.stopping) await flush(count => { remaining = count; });
   result.spooled = remaining ?? spool.batches().reduce((n, b) => n + b.rows.length, 0);
   return result;
 }
