@@ -5465,6 +5465,28 @@ spendTest("no words touch and nothing moves sideways, from 360 to 1920 px, in ev
   expect([...new Set(wrong)]).toEqual([]);
 }, { ms: 120_000 });
 
+spendTest("the days stand right under their bars on a phone and above the card on a desktop, also after a turn of the window", async (s) => {
+  const where = async () => JSON.parse(await shared.evaluate(`JSON.stringify((() => { const box = (e) => e.getBoundingClientRect(), days = [...document.querySelectorAll("#days .d")].map(box), plot = box(document.getElementById("plot")), card = box(document.querySelector(".pool")), mid = (r) => (r.left + r.right) / 2, step = box(document.getElementById("days")).width / 7;
+    return { gap: Math.min(...days.map((d) => d.top)) - plot.bottom, above: Math.max(...days.map((d) => d.bottom)) <= card.top, inside: days.every((d) => d.bottom < card.bottom && d.left >= card.left && d.right <= card.right), off: Math.max(...days.map((d, i) => Math.abs(mid(d) - plot.left - (i + 0.5) * step))), n: days.length }; })())`));
+  await shared.goto(s.url);
+  await spendSees((m) => m.rows.length > 0);
+  await twoFrames();
+  const small = await where();
+  expect(small).toMatchObject({ n: 7, inside: true, above: false });
+  expect(small.gap).toBeGreaterThanOrEqual(-10); // the drawing keeps a few empty pixels under its bars
+  expect(small.gap).toBeLessThan(12);
+  expect(small.off).toBeLessThan(1);
+  for (const span of ["30d", "90d", "all"]) {
+    await press(`#span [data-value="${span}"]`);
+    await spendSees((m) => m.updated === "Updated 17:37" && m.blank === 0);
+    expect([span, JSON.parse(await shared.evaluate(`JSON.stringify((() => { const p = document.getElementById("plot").getBoundingClientRect(); return [...document.querySelectorAll("#days .d")].filter((d) => { const r = d.getBoundingClientRect(); return r.left < p.left - 0.5 || r.right > p.right + 0.5; }).map((d) => d.textContent); })())`))]).toEqual([span, []]);
+  }
+  await press('#span [data-value="week"]');
+  await shared.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await twoFrames();
+  expect(await where()).toMatchObject({ n: 7, above: true });
+}, { width: 390 });
+
 spendTest("on a phone a silent Mac is named under the price, at the left like it", async (s) => {
   await shared.goto(s.url);
   expect((await spendSees((x) => x.rows.length > 0)).doubt).toContain("No word from the M1");
@@ -6920,11 +6942,11 @@ function serveRoute(scene: RouteScene = "usual") {
     letGo() { state.hold = false; for (const g of state.held.splice(0)) g.resolve(); }, stop() { this.letGo(); state.post?.resolve(); server.stop(true); for (const d of every) d.close(); } };
 }
 type RouteCard = { name: string; left: string; note: string; fable: string; on: boolean; words: string[]; soft: string[]; key: string; val: string | null; said: string; now: string | null; panel: string | null; bars: number };
-type RouteView = { cards: RouteCard[]; updated: string; stale: boolean; busy: boolean; at: string | null; span: string; search: string; days: string[]; wide: number; focus: string; kept: string;
+type RouteView = { shut: string | null; cards: RouteCard[]; updated: string; stale: boolean; busy: boolean; at: string | null; span: string; search: string; days: string[]; wide: number; focus: string; kept: string;
   order: { name: string; state: string; since: string; press: string | null; busy: boolean; notice: string | null; error: string | null }; ask: string | null; rows: string[]; row: string | null; log: string };
 const ROUTE_VIEW = `JSON.stringify((() => {
   const $ = (id) => document.getElementById(id), flat = (e) => e.innerText.replace(/\\s+/g, " ").trim(), shown = (id) => $(id).hidden ? null : flat($(id));
-  return { cards: [...document.querySelectorAll(".pool[data-p]")].map((c) => ({ name: c.querySelector("h2").textContent, left: flat(c.querySelector(".left")), note: flat(c.querySelector(".note")), fable: flat(c.querySelector(".fable")), on: !c.classList.contains("waits"),
+  return { shut: $("shut") && shown("shut"), cards: [...document.querySelectorAll(".pool[data-p]")].map((c) => ({ name: c.querySelector("h2").textContent, left: flat(c.querySelector(".left")), note: flat(c.querySelector(".note")), fable: flat(c.querySelector(".fable")), on: !c.classList.contains("waits"),
       words: [...c.querySelectorAll(".plot .data text:not(.soft)")].map((t) => t.textContent), soft: [...c.querySelectorAll(".plot .data .soft")].map((t) => t.textContent), key: flat(c.querySelector(".key")), val: c.querySelector(".val")?.innerText ?? null,
       said: c.querySelector(".plot").getAttribute("aria-valuetext"), now: c.querySelector(".plot").getAttribute("aria-valuenow"), panel: getComputedStyle(c.querySelector(".pop")).visibility === "visible" ? flat(c.querySelector(".pop")) : null, bars: c.querySelectorAll(".plot .part").length })),
     updated: flat($("updated")), stale: $("updated").classList.contains("stale"), busy: $("refresh-now").getAttribute("aria-busy") === "true", at: shown("at"), span: document.querySelector("#span [aria-pressed=true]").textContent, search: location.search,
@@ -7380,7 +7402,7 @@ const ROUTE_STATES: Partial<Record<RouteScene, object>> = {
   off: { order: { name: "Soonest reset goes first", state: "Off", since: "since 14:37, every model may use either account", press: "Turn on" } },
   split: { order: { name: "Fable split", state: "On", since: "since Thu 18:01, Fable goes to north.example" }, cards: [{ note: "Serving Fable now",soft: ["No plan while both serve"] }, { note: "Serving Opus, Sonnet now", on: true }] },
   paused: { cards: [{ note: "Paused until 20:37", on: false, words: ["Takes over 20:37", "Hands over Sun 19:00"] }, { note: "Serving now the other is paused" }] },
-  empty: { cards: [{ left: "0% left", note: "Empty now back Sun 04:37" }, { left: "0% left", note: "Empty now back Tue 04:37", words: ["Takes over Wed 23:00", "Hands over Sun 3, 17:00", "Nobody until Sun 04:37"], soft: ["Back Tue 04:37"] }] },
+  empty: { cards: [{ left: "0% left", note: "Empty now back Sun 04:37" }, { left: "0% left", note: "Empty now back Tue 04:37", words: ["Takes over Wed 23:00", "Hands over Sun 3, 17:00"], soft: ["Back Tue 04:37"] }], shut: "Nobody until Sun 04:37" },
   unread: { cards: [{ left: "24% left", soft: ["No plan: one account has no reading"] }, { left: "No reading", now: null, fable: "" }] },
   one: { cards: [{ note: "Serving now", words: [], soft: ["No plan: the order is not confirmed"] }], order: { state: "Not confirmed", notice: "The hub says: readback unavailable or inventory changed" } },
   three: { order: { state: "Not confirmed" }, cards: [{ name: "north.example", note: "Serving now", words: [], soft: ["No plan: the order is not confirmed"] }, { name: "south.example", note: "Waiting", words: [] }, { name: "west.example", note: "Waiting", words: [] }] },
@@ -7506,7 +7528,7 @@ routeTest("a hidden page asks nothing; looked at again it asks at once", async (
 // Any two words on the page that touch, and any that leave their card or the window.
 const ROUTE_TOUCH = `() => {
   const seen = (e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 1 && r.height > 1 && s.visibility !== "hidden" && s.display !== "none" && e.checkVisibility() ? r : null; };
-  const all = [...document.querySelectorAll(".top h1, .top .updated, .top .btn, #span, #days .d:not(.under), #at, .pool h2, .left b, .left span, .note b, .note span, .fable > span, .key li, .plot text, .plot .val, #order-h, #state, #since, #power, #who-h, #kind, #win, .names li, #list .name, #list .n, #list .copy, #log .change time, #log .change .what > span, #log .change em, .did li > *")]
+  const all = [...document.querySelectorAll(".top h1, .top .updated, .top .btn, #shut, #span, #days .d:not(.under), #at, .pool h2, .left b, .left span, .note b, .note span, .fable > span, .key li, .plot text, .plot .val, #order-h, #state, #since, #power, #who-h, #kind, #win, .names li, #list .name, #list .n, #list .copy, #log .change time, #log .change .what > span, #log .change em, .did li > *")]
     .filter((e) => e.textContent.trim() || e.matches("button")).map((e) => [e, seen(e)]).filter(([, r]) => r);
   const name = (e) => (e.id || e.className.baseVal || e.className || e.tagName) + ":" + e.textContent.trim().slice(0, 24), out = [], hand = (e) => e.matches(".val"), under = (e) => e.matches(".plot text, .key li");
   for (const e of document.querySelectorAll(".plot .val")) { const r = e.getBoundingClientRect(), c = e.closest(".pool").getBoundingClientRect(); if (r.top < c.top || r.bottom > c.bottom || r.left < c.left || r.right > c.right) out.push("the readout leaves its card"); }
@@ -7535,7 +7557,7 @@ routeTest("every state in words; no words touch and nothing moves sideways, from
     await shared.evaluate("localStorage.clear(); true").catch(() => {}); // about:blank has no store
     await shared.goto(s.url);
     const said = await routeView((m) => !m.busy && m.updated !== "Reading…");
-    expect({ scene, ...said }).toMatchObject({ scene, ...ROUTE_STATES[scene] });
+    expect({ scene, ...said }).toMatchObject({ scene, shut: null, ...ROUTE_STATES[scene] });
     expect(JSON.stringify(said.cards)).not.toMatch(/NaN|undefined|null%/);
     await shared.evaluate(`document.getElementById("log-open").disabled || (document.getElementById("log-open").click(), document.querySelector("#log .change[data-e]")?.click()); true`);
     for (const width of [360, 375, 390, 412, 430, 560, 600, 768, 900, 1024, 1100, 1280, 1440, 1920]) {
@@ -7547,6 +7569,19 @@ routeTest("every state in words; no words touch and nothing moves sideways, from
   }
   expect(wrong).toEqual([]);
 }, { ms: 180_000 });
+
+for (const width of [1440, 390]) routeTest(`with both accounts empty the first thing on the page says until when, large and once, at ${width} px`, async (s) => {
+  await shared.goto(s.url);
+  await routeView((m) => m.cards[1]?.note.startsWith("Empty now") === true);
+  const m = JSON.parse(await shared.evaluate(`JSON.stringify((() => { const all = [...document.querySelectorAll("#route-view *")].filter((e) => !e.children.length && /^Nobody until/.test(e.textContent) && e.checkVisibility()), r = all[0].getBoundingClientRect(), s = getComputedStyle(all[0]);
+    return { said: all.map((e) => e.textContent), size: parseFloat(s.fontSize), ink: s.color === getComputedStyle(document.querySelector("h1")).color, above: r.bottom <= Math.min(...["#span", "#days", ".pool"].map((q) => document.querySelector(q).getBoundingClientRect().top)), oneLine: r.height < 70, idle: document.querySelectorAll(".idle").length }; })())`));
+  expect(m).toEqual({ said: ["Nobody until Sun 04:37"], size: 28, ink: true, above: true, oneLine: true, idle: 2 });
+  await press('#span [data-value="7d"]');
+  expect((await routeRead()).shut).toBe("Nobody until Sun 04:37"); // a fact of now, whatever days are shown
+  // Read too long ago, it is no longer said as now.
+  await shared.evaluate("window.clock += 3 * 3600e3; window.minute(); true");
+  expect((await routeRead()).shut).toBeNull();
+}, { scene: "empty", width });
 
 routeTest("with a finger every control is large enough, a tap opens the hand, and a scroll closes it", async (s) => {
   await shared.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
