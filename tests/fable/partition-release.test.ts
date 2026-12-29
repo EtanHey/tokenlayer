@@ -43,6 +43,30 @@ for (const used of [0.99, 1, 1.01]) {
   });
 }
 
+test('a quota block on the final coverage read defers the reload until it clears', async () => {
+  const { s, hub, api, first, reloads } = setup();
+  first('a');
+  hub.obs[0].cooldowns = [{ scope: 'credential', remaining_seconds: 60 }];
+  const peer = hub.obs[1];
+  peer.quota!.signals![weekly + 'Status'] = 'allowed_warning';
+  peer.quota!.signals![weekly + 'Utilization'] = '0.99';
+  let reads = 0;
+  await executeDrain(s, { ...api, observations: async () => {
+    if (++reads === 3) peer.quota_blocked = true;
+    return hub.observations();
+  } }, () => {});
+  expect(reads).toBe(3);
+  expect(peer.priority).toBe(100);
+  expect(reloads()).toBe(0);
+  expect(s.reload).toEqual({ from: 'a', to: 'b', retryAt: 0, failures: 0 });
+  expect(s.lastReloadAttemptAt).toBeUndefined();
+
+  peer.quota_blocked = false;
+  await releaseBindings(s, api, () => {});
+  expect(reloads()).toBe(1);
+  expect(s.reload).toBeUndefined();
+});
+
 test('both weekly warnings at full usage defer one reload until reset', async () => {
   const { s, hub, api, first, reloads } = setup();
   first('a');
