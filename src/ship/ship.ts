@@ -260,7 +260,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           st = (opts.stat ?? statSync)(physical);
         } catch (err) {
           const code = (err as NodeJS.ErrnoException)?.code;
-          if (code === "ENOENT" || code === "ENOTDIR") continue;
+          if (code === "ENOENT" || code === "ENOTDIR") { clearFailure(); continue; }
           // Keep both the path and the original stat detail out of errors and retry logs.
           const label = typeof code === "string" && /^E[A-Z0-9]+$/.test(code) ? code : "unknown";
           const error = new Error(`file stat failed: ${label}`);

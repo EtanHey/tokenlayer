@@ -353,6 +353,17 @@ test("initial stat EIO fails backfill after saving the healthy sibling", async (
   expect(f.state().files[f.path].offset).toBe(statSync(f.path).size);
 });
 
+for (const code of ["ENOENT", "ENOTDIR"]) test(`retry clears saved failure when stat reports ${code}`, async () => {
+  const f = fixture();
+  await expect(shipOnce({ ...f.opts, stat: () => statError("EIO") })).rejects.toThrow("ship failed for some files");
+  expect(f.state().failures?.[f.path]?.failures).toBe(1);
+  f.advance(30_000);
+  expect(await shipOnce({ ...f.opts, stat: () => statError(code) })).toMatchObject({ files: 0, lines: 0 });
+  expect(f.state().failures).toEqual({});
+  expect(f.logs).toHaveLength(1);
+  expect(f.attempts()).toBe(0);
+});
+
 for (const daemon of [false, true]) for (const code of ["ENOENT", "ENOTDIR"]) {
   test(`initial stat ${code} skips the file in ${daemon ? "daemon" : "backfill"} mode`, async () => {
     const f = fixture();
