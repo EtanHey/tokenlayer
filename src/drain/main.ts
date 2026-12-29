@@ -8,6 +8,7 @@ installErrorHandlers();
 //   CLICKHOUSE_URL, CLICKHOUSE_USER, CLICKHOUSE_PASSWORD, CLICKHOUSE_DB,
 //   TOKENLAYER_DRAIN_INTERVAL_MS (default 15000), TOKENLAYER_STATE_DIR (default ~/.local/state/tokenlayer/drain)
 import { mkdirSync } from "node:fs";
+import { limitDaemonLog } from "../lib/daemon-log";
 import { flockLock } from "../lib/flock";
 import { join } from "node:path";
 import { ClickHouse, fixed } from "../lib/clickhouse";
@@ -15,6 +16,8 @@ import { expandHome, loadEnvFiles } from "../lib/env";
 import { drainOnce } from "./drain";
 import { Spool } from "./spool";
 
+const once = process.argv.includes("--once");
+if (!once) limitDaemonLog("drain");
 const env = loadEnvFiles(
   (process.env.TOKENLAYER_ENV_FILES ?? "~/.config/tokenlayer/hub.env:~/.config/tokenlayer/clickhouse.env").split(":"),
 );
@@ -48,7 +51,6 @@ const opts = {
   spool: new Spool(dir),
   onInsertError: (err: unknown) => writeErr(`tokenlayer-drain: insert failed, spooled: ${(err as Error).message}`),
 };
-const once = process.argv.includes("--once");
 
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => (opts.stopping = true));
 
