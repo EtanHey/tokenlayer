@@ -1,4 +1,5 @@
 import { status } from "./status";
+import { limitDaemonLog } from "../lib/daemon-log";
 import { reconcile } from "./recovery";
 import { resetPressed, type ResetState } from "./reset";
 import { shipBestEffort } from "./events";
@@ -18,6 +19,7 @@ import { publishServing } from "./serving";
 import { statePath, save, locked } from "./io";
 const args = process.argv.slice(2),
   command = args.shift();
+if (command === "run") limitDaemonLog("fable");
 const resetAction = ["resets", "baseline"].includes(command ?? "")
   ? args.shift()
   : undefined;

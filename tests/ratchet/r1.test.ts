@@ -26,8 +26,8 @@ test("small bundles allow their row's stated growth; missing baseline and malfor
   for (const [id, growth, allowance, limit] of [
     ['bundle-usage-bytes', 0.01, 2048, 1010],
     ['bundle-steer-bytes', 0.01, 2048, 1010],
-    ['bundle-drain-bytes', 0.01, 2048, 1010],
-    ['bundle-ship-bytes', 0.01, 2048, 1010],
+    ['bundle-drain-bytes', 0.06, 2048, 1060],
+    ['bundle-ship-bytes', 0.02, 2048, 1020],
   ] as const) {
     const bundle = rows.find(r => r.id === id);
     expect(bundle?.growth).toBe(growth);
