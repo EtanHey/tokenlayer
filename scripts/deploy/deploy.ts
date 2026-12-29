@@ -114,7 +114,16 @@ export function startServer(binary: string, root = home) {
   const env = parseEnv(readFileSync(join(root, '.config/tokenlayer', 'clickhouse.env'), 'utf8'));
   const password = env.CLICKHOUSE_PASSWORD;
   if (!password) throw Error('missing ClickHouse password');
-  const proc = Bun.spawn([binary, 'server', `--config-file=${join(root, '.config/tokenlayer', 'clickhouse.xml')}`], { env: { ...process.env, CLICKHOUSE_WATCHDOG_ENABLE: '0', CLICKHOUSE_PASSWORD_SHA256: createHash('sha256').update(password).digest('hex') }, stdin: 'ignore', stdout: 'inherit', stderr: 'inherit' });
+  const proc = Bun.spawn([binary, 'server', `--config-file=${join(root, '.config/tokenlayer', 'clickhouse.xml')}`], {
+    env: {
+      ...process.env,
+      // macOS can hold pages after a partial unmap. Let jemalloc reuse the mapping instead.
+      MALLOC_CONF: 'retain:true',
+      CLICKHOUSE_WATCHDOG_ENABLE: '0',
+      CLICKHOUSE_PASSWORD_SHA256: createHash('sha256').update(password).digest('hex'),
+    },
+    stdin: 'ignore', stdout: 'inherit', stderr: 'inherit',
+  });
   return proc;
 }
 if (import.meta.main) {
