@@ -1,7 +1,8 @@
 import { accountEmail } from "../lib/account-email";
 import { SIGNIN } from "../lib/egress";
 import { labelHash } from "../lib/hash";
-import { isFable, type State } from "../fable/core";
+import { isFable } from "../fable/core";
+import { recoveryMeter } from "../usage/claude-meter";
 import { USAGE_CHECK_MS } from "../fable/recovery";
 import { weekFull } from "../steer/quota";
 import { assess } from "../steer/rank";
@@ -28,7 +29,7 @@ export function valid(f: unknown): f is Account {
 const date = (v: unknown) => typeof v === "string" ? Date.parse(v) : NaN;
 
 /** The labels of the accounts whose week is full in the Fable controller's last usage reads (its state file). */
-export function storedFull(state: unknown, now: number) {
+function storedFull(state: unknown, now: number) {
   // The controller may save a new reading after this check started.
   const meters = Object.entries(recoveryEnvelope(state, now + 60_000));
   return new Set(meters.filter(([, { weekly }]) => weekly && weekly.reset !== null && weekFull({ signals: {
@@ -42,20 +43,45 @@ export function storedFull(state: unknown, now: number) {
  * before the next one, so one late pass still counts and two missed reads do not.
  */
 const ANSWERED_MS = 2 * USAGE_CHECK_MS;
-/**
- * The labels of the accounts whose last finished usage read by the Fable controller the provider answered, a short while ago.
- * A state file from before the controller noted this names none.
- */
-export function storedAnswers(state: unknown, now: number) {
-  const { baseline, recovery } = (state ?? {}) as Partial<State>;
-  const labels = new Set<string>();
-  for (const [id, r] of Object.entries(recovery ?? {})) {
-    const index = baseline?.[id]?.auth_index, at = r?.answeredAt;
-    if (typeof index !== "string" || !index || r?.index !== index || typeof at !== "number") continue;
-    // The controller may save a new reading after this check started.
-    if (at <= now + 60_000 && now - at <= ANSWERED_MS) labels.add(labelHash(index));
+const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** A provider answer and a full week are independent evidence, even within one entry. */
+export function storedReadings(state: unknown, now: number, warn: (reason: string) => void) {
+  const full = new Set<string>(), answered = new Set<string>();
+  if (state === undefined) return { full, answered };
+  if (!record(state) || !record(state.baseline) || (state.recovery !== undefined && !record(state.recovery))) {
+    warn("unexpected file structure");
+    return { full, answered };
   }
-  return labels;
+  let invalid = false;
+  for (const [id, r] of Object.entries(state.recovery ?? {})) {
+    // Adoption and migration can replace the baseline without pruning old recovery entries.
+    if (!Object.hasOwn(state.baseline, id)) continue;
+    const b = state.baseline[id];
+    if (!record(b) || typeof b.auth_index !== "string" || !b.auth_index.trim() ||
+        !record(r) || typeof r.index !== "string" || !r.index.trim()) {
+      invalid = true;
+      continue;
+    }
+    if (r.index !== b.auth_index) continue;
+    const at = r.answeredAt;
+    if (at !== undefined) {
+      if (typeof at !== "number" || !Number.isSafeInteger(at)) invalid = true;
+      else if (at <= now + 60_000 && now - at <= ANSWERED_MS) answered.add(labelHash(b.auth_index));
+    }
+    const meters = r.meters;
+    if (meters !== undefined && (!record(meters) ||
+        (meters.weekly !== undefined && !recoveryMeter(meters.weekly, now + 60_000)))) {
+      invalid = true;
+      continue;
+    }
+    try {
+      const one = { baseline: { [id]: b }, recovery: { [id]: r } };
+      for (const label of storedFull(one, now)) full.add(label);
+    } catch { invalid = true; }
+  }
+  if (invalid) warn("skipped invalid data in one or more entries");
+  return { full, answered };
 }
 
 /** The provider wants a new sign-in. Older hubs have no requires_sign_in; they only report the refusal. */
@@ -117,7 +143,7 @@ function refusalDetails(f: Account, now: number) {
 
 /** Labels, dates, numbers, plain Claude model IDs and the account's own plain email. The email reaches the inbox, so the owner knows which account
  * to sign in; the log's redactor still removes it there. The hub's own text never reaches either.
- * `full` comes from `storedFull`, `answered` from `storedAnswers`, `models` holds what the hub serves on each account, by its id.
+ * `full` and `answered` come from `storedReadings`, `models` holds what the hub serves on each account, by its id.
  * Without them more accounts count as stale. */
 export function troubles(files: unknown[], now: number, full: Set<string>, answered = new Set<string>(),
   models = new Map<string, string[]>()): { found: Trouble[]; malformed: number } {
