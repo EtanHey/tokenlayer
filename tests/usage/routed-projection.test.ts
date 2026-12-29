@@ -60,6 +60,9 @@ for (const [scenario, top, next, active, incomplete] of [
  ['one HTTP failure', null, ['claude-opus-6'], [true,false], true],
  ['invalid catalogs', ['claude-sonnet-5',42], [], [true,false], true],
 ] as const) test('bundled credentials and effective catalogs: '+scenario,async()=>{
+ const forbiddenInCommand=/8317\/v8|hub\.env|fixture-key/;
+ expect('127.0.0.1:8317/v8').toMatch(forbiddenInCommand);
+ expect('127.0.0.1:38317/v8').not.toMatch(forbiddenInCommand);
  const {mkdtempSync,writeFileSync,rmSync} = await import('node:fs');
  const {tmpdir} = await import('node:os');
  const root=mkdtempSync(tmpdir()+'/usage-routed-');
@@ -85,7 +88,7 @@ for (const [scenario, top, next, active, incomplete] of [
   const command=usageRemote.replace('. ~/.config/tokenlayer/hub.env;', ':;')
    .replace('127.0.0.1:8317',server.url.host)
    .replace('/opt/homebrew/bin/bun -e',`'${process.execPath}' --preload '${preload}' -e`);
-  expect(command).not.toMatch(/8317\/v8|hub\.env|fixture-key/);
+  expect(command).not.toMatch(forbiddenInCommand);
   const proc=Bun.spawn(['/bin/sh','-c',command],{stdout:'pipe',stderr:'pipe',
    env:{HOME:root,PATH:process.env.PATH,CLIPROXY_MGMT_KEY:'fixture-key'}});
   const stdout=await new Response(proc.stdout).text(), stderr=await new Response(proc.stderr).text();
