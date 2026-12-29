@@ -1,4 +1,4 @@
-import { closeSync, openSync } from "node:fs";
+import * as fs from "node:fs";
 import { fixed, type ClickHouse } from "../lib/clickhouse";
 import { redactDeep } from "../lib/redact";
 import { sha256Hex } from "../lib/hash";
@@ -79,6 +79,17 @@ export async function drainOnce(opts: DrainOptions): Promise<DrainResult> {
   const { spool, pageSize = 1000, maxPages = 100, nowMs: now = () => performance.now() } = opts;
   const result: DrainResult = { drained: 0, inserted: 0, spooled: 0, rejected: 0 };
 
+  // main holds drain.lock for the pass. A crash before rename leaves a redundant
+  // copy only if the original is readable. Fail before polling if either step fails.
+  const reclaim = () => {
+    const temp = spool.file + ".tmp";
+    if (!fs.lstatSync(temp, { throwIfNoEntry: false })) return;
+    if (!spool.locked) throw Error("drain.lock required");
+    fs.readFileSync(spool.file);
+    fs.rmSync(temp);
+  };
+  reclaim();
+
   const flush = async (onRemainingRows?: (count: number) => void) => {
     // A store taking just over 15 s must still be able to clear the oldest batch.
     // Two normal flushes allow 2 × (15 + 45) = 120 s of the hub's 300 s for inserts.
@@ -93,6 +104,7 @@ export async function drainOnce(opts: DrainOptions): Promise<DrainResult> {
       }, () => now() >= deadline, onRemainingRows, () => !!opts.stopping);
     } catch (err) {
       opts.onInsertError?.(err);
+      reclaim(); // A failed rewrite can itself leave a copy behind.
       return signal?.aborted;
     }
   };
@@ -101,7 +113,7 @@ export async function drainOnce(opts: DrainOptions): Promise<DrainResult> {
 
   for (let page = 0; page < maxPages && !opts.stopping; page++) {
     // Match appendLine's open before the destructive GET. Space can still run out later.
-    closeSync(openSync(spool.file, "a+", 0o600));
+    fs.closeSync(fs.openSync(spool.file, "a+", 0o600));
     const items = await fetchPage(opts, pageSize);
     result.drained += items.length;
     const rows: unknown[] = [];

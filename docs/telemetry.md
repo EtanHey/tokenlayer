@@ -55,6 +55,8 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
   process skips the 15 s cutoff on subsequent flushes so it can send the whole backlog and
   write an empty file. Each insert still gets 45 s. Recovery can delay polling beyond 300 s
   and unread hub rows can expire. A restart restores the normal cutoff.
+  If shutdown arrives while a full disk still prevents the rewrite, already confirmed batches
+  stay on disk and the drain sends them again after restart.
 - The polling drain and `--once` hold an exclusive lock on `drain.lock` beside the spool for the entire run.
   A second drain exits before reading the spool or popping a page. The kernel releases the lock on process death.
 - Every popped page is fsynced to `~/.local/state/tokenlayer/drain/spool.ndjson` before any insert. A batch leaves the

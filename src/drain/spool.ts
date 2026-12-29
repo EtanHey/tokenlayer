@@ -1,7 +1,8 @@
 import { redactDeep } from "../lib/redact";
-import { closeSync, existsSync, fstatSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
+import * as fs from "node:fs";
 import { join } from "node:path";
-import { replaceFileSync } from "../lib/atomic-write";
+import { replaceWithNewTempSync } from "../lib/atomic-write";
+import { ownsLock } from "../lib/flock";
 import { sha256Hex } from "../lib/hash";
 
 export type SpoolBatch = { token: string; rows: unknown[] };
@@ -18,31 +19,31 @@ export class Spool {
   private needsEmptyRewrite = false;
 
   constructor(readonly dir: string) {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     this.file = join(dir, "spool.ndjson");
     this.rejectsFile = join(dir, "rejects.ndjson");
   }
 
-  batches(): SpoolBatch[] {
-    if (!existsSync(this.file)) return [];
+  get locked(): boolean {
+    return ownsLock(join(this.dir, "drain.lock"));
+  }
+
+  batches(deferred?: string[]): SpoolBatch[] {
+    if (!fs.existsSync(this.file)) return [];
     const out: SpoolBatch[] = [];
-    const torn: string[] = [];
-    for (const line of readFileSync(this.file, "utf8").split("\n")) {
+    const torn = deferred ?? [];
+    for (const line of fs.readFileSync(this.file, "utf8").split("\n")) {
       if (!line) continue;
       try {
         const b = JSON.parse(line) as SpoolBatch;
-        if (typeof b.token === "string" && Array.isArray(b.rows)) out.push(b);
-        else torn.push(line);
-      } catch {
-        torn.push(line);
-      }
+        if (typeof b.token === "string" && Array.isArray(b.rows)) {
+          out.push(b);
+          continue;
+        }
+      } catch { /* keep the original fragment below */ }
+      torn.push(line);
     }
-    if (torn.length) {
-      // Rewrite first: while that does not fit, recording them would add them to the rejects again on every pass.
-      // A kill or a failed reject after it costs the text of the torn lines, never a batch.
-      this.rewrite(out);
-      for (const line of torn) this.reject({ reason: "torn spool line", line });
-    }
+    if (torn.length) this.rewrite(out, torn, !!deferred && this.locked);
     return out;
   }
 
@@ -59,22 +60,22 @@ export class Spool {
 
   /** Durably add one whole line. When it does not fit, throw and leave the lines before it as they were. */
   private appendLine(file: string, line: string): void {
-    const fd = openSync(file, "a+", 0o600);
+    const fd = fs.openSync(file, "a+", 0o600);
     try {
-      const { size } = fstatSync(fd);
+      const { size } = fs.fstatSync(fd);
       const last = Buffer.alloc(1);
       // A killed run can leave a piece without its newline. End it here, or it swallows this line too.
-      const torn = size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10;
+      const torn = size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10;
       try {
-        writeFileSync(fd, `${torn ? "\n" : ""}${line}\n`);
+        fs.writeFileSync(fd, `${torn ? "\n" : ""}${line}\n`);
       } catch (error) {
         // Take the piece out again: on a full disk the next page needs its room.
-        try { ftruncateSync(fd, size); } catch { /* the next append ends the piece */ }
+        try { fs.ftruncateSync(fd, size); } catch { /* the next append ends the piece */ }
         throw error;
       }
-      fsyncSync(fd); // Outside the inner try: the line is whole, so a failure here must not remove it.
+      fs.fsyncSync(fd); // Outside the inner try: the line is whole, so a failure here must not remove it.
     } finally {
-      closeSync(fd);
+      fs.closeSync(fd);
     }
   }
 
@@ -85,28 +86,21 @@ export class Spool {
     onRemainingRows?: (count: number) => void,
     shouldStop?: () => boolean,
   ): Promise<number> {
-    const all = this.batches();
+    // Only the drain supplies a shutdown check independent of the deadline.
+    // Without it, keep requiring a clean spool before the first send.
+    const torn: string[] = [];
+    let remaining = this.batches(shouldStop && torn);
     let sent = 0;
-    let remaining = all;
     try {
-      for (const b of all) {
+      for (const b of remaining) {
         await send(b.rows, b.token);
         sent++;
         if (shouldStop?.() || (!this.needsEmptyRewrite && shouldYield?.())) break;
       }
     } finally {
       if (sent) {
-        this.needsEmptyRewrite = false;
-        try {
-          remaining = all.slice(sent);
-          this.rewrite(remaining);
-        } catch (error) {
-          // Only bypass the next cutoff if the suffix could not fit beside the original.
-          // A transient rename failure must still let the drain poll between slow inserts.
-          const code = (error as NodeJS.ErrnoException | null)?.code;
-          this.needsEmptyRewrite = sent < all.length && (code === "ENOSPC" || code === "EDQUOT" || code === "EFBIG");
-          throw error;
-        }
+        remaining = remaining.slice(sent);
+        this.rewrite(remaining, torn);
       }
     }
     // Only a successful flush can report the durable suffix. Errors leave counting to the caller.
@@ -128,7 +122,20 @@ export class Spool {
     this.appendLine(this.rejectsFile, line);
   }
 
-  private rewrite(batches: SpoolBatch[]): void {
-    replaceFileSync(this.file, batches.map((b) => `${JSON.stringify(b)}\n`).join(""), 0o600);
+  private rewrite(batches: SpoolBatch[], torn: string[], defer?: boolean): void {
+    try {
+      replaceWithNewTempSync(this.file, batches.map((b) => `${JSON.stringify(b)}\n`).join(""), 0o600);
+    } catch (error) {
+      // A nonempty copy may never fit beside the original. A transient rename failure
+      // still needs the normal cutoff so slow inserts don't starve the queue.
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      this.needsEmptyRewrite = !!batches.length && ["ENOSPC", "EDQUOT", "EFBIG"].includes(code ?? "");
+      if (defer && this.needsEmptyRewrite) return;
+      throw error;
+    }
+    this.needsEmptyRewrite = false;
+    // Only record fragments after rename. Otherwise every failed rewrite would duplicate them.
+    for (const line of torn) this.reject({ reason: "torn spool line", line });
+    torn.length = 0;
   }
 }

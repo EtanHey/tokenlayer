@@ -28,5 +28,13 @@ export const flockLock: Lock = path => {
   let fd: number; try { fd = openSync(path, constants.O_RDWR | constants.O_CREAT, 0o600); } catch { return undefined; }
   if (flock(fd, LOCK_EX | LOCK_NB) !== 0) { closeSync(fd); return undefined; }
   try { ftruncateSync(fd, 0); writeSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }) + "\n", 0); } catch { /* holder note only */ }
-  return () => { flock(fd, LOCK_UN); closeSync(fd); };
+  held.add(path);
+  return () => { held.delete(path); flock(fd, LOCK_UN); closeSync(fd); };
 };
+
+const held = new Set<string>();
+
+/** Check for a live acquisition by this process. The PID note can outlive its owner. */
+export function ownsLock(path: string): boolean {
+  return held.has(path);
+}
