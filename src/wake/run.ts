@@ -204,10 +204,12 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
   const recent = (at: string) => d.now() - Date.parse(at) < RELAUNCH_MS;
   const failed: Interval[] = [];
   let returns: ReturnType<typeof planReturns> | undefined;
+  const staleLegacy = new Map<string, OpenCuts[string]>();
   const look = (r: Relaunch, only?: string, pending: Interval[] = []) => {
     const current = d.cuts(Date.parse(r.previous), Date.parse(r.at), only);
     const open: OpenCuts = { ...memory.open };
     const reports: CutVerdict[] = [];
+    const report = (thread: Cut) => reports.push({ thread, relaunch: r.at, kind: "left", wake: false, reason: "unseen restart more than six hours earlier" });
     const reportOnly = (t: Cut & { earlierRestart?: boolean }, interval: Interval) => {
       // Measure at the detecting boot, even if the first successful poll is much later.
       if (!t.earlierRestart || Date.parse(interval.at) - t.cutAt <= UNSEEN_RESTART_MS) return false;
@@ -217,7 +219,7 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
         if (Date.parse(known.relaunch) !== t.cutAt) return false;
         delete open[t.id];
       }
-      reports.push({ thread: t, relaunch: r.at, kind: "left", wake: false, reason: "unseen restart more than six hours earlier" });
+      report(t);
       return true;
     };
     for (const interval of pending) try {
@@ -236,13 +238,17 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     }
     const eligible = current.filter(t => !reportOnly(t, r));
     // A wider scan can only refresh known turns. It must never nominate another one for a message.
-    const older = new Map(Object.entries(open).filter(([id, c]) => (!only || id === only) && c.relaunch !== r.at && recent(c.relaunch)));
+    const older = new Map([...staleLegacy, ...Object.entries(open)].filter(([id, c]) =>
+      (!only || id === only) && c.relaunch !== r.at && recent(c.relaunch)));
     const candidates = new Map<string, Cut>();
     if (older.size) {
       const from = Math.min(...Array.from(older.values(), c => c.cutAt));
       const refresh = (since: number, id?: string) => {
-        for (const t of d.cuts(since, since, id))
-          if (older.get(t.id)?.run === t.run) candidates.set(t.id, t);
+        for (const t of d.cuts(since, since, id)) {
+          if (older.get(t.id)?.run !== t.run) continue;
+          if (staleLegacy.get(t.id)?.run === t.run) report(t);
+          else candidates.set(t.id, t);
+        }
       };
       try { refresh(from, only); }
       catch (error) {
@@ -280,8 +286,21 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     if (status.t3) {
       // A failed scan (or an upgrade without an open list) leaves the old interval to replay.
       const pending = [...(before?.pending ?? [])];
-      if (before?.relaunch && (before.relaunch.unreadable || !memory.open) && before.relaunch.at !== relaunch?.at)
-        pending.push({ previous: before.relaunch.previous, at: before.relaunch.at });
+      const prior = before?.relaunch;
+      if (prior && prior.at !== relaunch?.at) {
+        if (prior.unreadable || !memory.open) pending.push({ previous: prior.previous, at: prior.at });
+        else {
+          // A cut-time placeholder inside the last interval was first seen at its end.
+          // Drop stale ones before a failed scan can overwrite that interval. Refresh only to report.
+          const from = Date.parse(prior.previous), detected = Date.parse(prior.at);
+          for (const [id, c] of Object.entries(memory.open)) {
+            if (c.cutAt <= from || detected - c.cutAt <= UNSEEN_RESTART_MS || Date.parse(c.relaunch) !== c.cutAt) continue;
+            staleLegacy.set(id, c);
+            delete memory.open[id];
+          }
+          if (staleLegacy.size) save("memory", memory);
+        }
+      }
       const retry = pending.filter(i => recent(i.at));
       try {
         reconcile();
