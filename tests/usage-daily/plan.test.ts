@@ -44,6 +44,14 @@ describe("ordinary relabelling of legacy T3 rows the rollup wrote", () => {
     row(0, { project, harness, input_tokens: n, ...patch });
   const old = usage("A", 300, "t3"), a = usage("A", 300), b = usage("B", 300);
   const backfill = { ...old, source: "backfill" as const };
+  const twin = { ...b, source: "backfill" as const };
+  const local = agy(0, { project: "A", input_tokens: 300 });
+  const inbound = agy(0, { project: "C", output_tokens: 50 });
+  const moved = usage("D", 300, "t3");
+  const legacy = usage("C", 400, "claude"), refreshed = usage("C", 399, "claude");
+  const arrival = usage("C", 300, "t3"), split = agy(0, { project: "C", input_tokens: 100 });
+  const linked = [old, twin, legacy, { ...split, project: "D", source: "backfill" as const }];
+  const genericTwin = { ...backfill, project: "B" };
   const extraOutput = { ...old, output_tokens: 1 };
   const controls = [{ ...old, machine: "m2" }, { ...old, model: "other" }];
   const kept = "300 tokens kept, some may be counted twice";
@@ -58,6 +66,11 @@ describe("ordinary relabelling of legacy T3 rows the rollup wrote", () => {
     ["no computed peer", [old, usage("D", 50, "claude")], [], [old], [], "", 1],
     ["unverified twin", [old, { ...b, project: "D", source: "backfill" }], [b],
       [old, { ...b, project: "D", source: "backfill" }], [], ""],
+    ["withheld twin and an independent local relabel", [old, twin], [a, local], [twin, local], [], "", 1],
+    ["withheld twin and a verified move", [old, twin], [a, moved], [twin, moved], [], "", 1],
+    ["withheld twin blocks an inbound move", [old, twin, inbound], [a, { ...inbound, project: "A" }], [old, twin, inbound]],
+    ["withheld twins at both ends of a move", linked, [a, arrival, split], linked],
+    ["legacy-only refresh beside a withheld twin", [legacy, genericTwin], [refreshed, arrival], [refreshed, genericTwin], [], "", 1],
     ["history gone", [old], [], [old], [], ""],
     ["same project", [old], [a], [a]],
     ["same project grows", [old], [usage("A", 350)], [usage("A", 350)]],
@@ -87,6 +100,64 @@ describe("ordinary relabelling of legacy T3 rows the rollup wrote", () => {
       expect(plan.held.length).toBe(held ?? (expected.some(r => stored.includes(r)) ? stored.length : 0));
       if (warning !== undefined) expect(plan.held[0]?.warning ?? "").toBe(warning);
       expect(run(after, next, undefined, arrivals).after).toEqual(after);
+    });
+  }
+
+  test("daily moves: a withheld twin cannot erase a balanced local relabel on retry", () => {
+    const stored = [old, twin];
+    let state = stored;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { after, plan } = run(state, [a]);
+      expect(after.reduce((sum, r) => sum + r.input_tokens, 0)).toBe(600);
+      expect(after).toEqual(stored);
+      expect(plan.rows).toEqual([]);
+      expect(plan.held.map(h => [h.project, h.reason, h.warning]).sort()).toEqual([
+        ["A", "would-lower", kept], ["B", "unverified-source", undefined],
+      ]);
+      state = after;
+    }
+  });
+
+  test("daily moves: a withheld twin keeps a legacy sender skipped by the first pass", () => {
+    const sender = usage("C", 50, "claude");
+    const stored = [old, twin, sender];
+    const computed = [a, { ...sender, project: "A" }];
+    let state = stored;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { after, plan } = run(state, computed);
+      expect(after.reduce((sum, r) => sum + r.input_tokens, 0)).toBe(650);
+      expect(after).toEqual(stored);
+      expect(plan.rows).toEqual([]);
+      expect(plan.held.find(h => h.project === "C")?.reason).toBe("would-lower");
+      expect(plan.held.find(h => h.project === "A")?.warning).toBe(kept);
+      state = after;
+    }
+  });
+
+  test("daily moves: a withheld twin blocks D to C to A but leaves E to F alone", () => {
+    // C looks balanced because D replaces all five counters. Visit D's move first.
+    const upstream = agy(50, { project: "D" });
+    const middle = row(50, { project: "C", harness: "claude" });
+    const independent = row(7, { project: "E", client: "t3-stamped" });
+    const destination = { ...independent, project: "F" };
+    const retained = [upstream, middle, old, twin];
+    const computed = [{ ...upstream, project: "C" }, { ...middle, project: "A" }, a, destination];
+    let state = [...retained, independent];
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { after, plan } = run(state, computed);
+      expect(plan.rows).toEqual([destination]);
+      expect(after).toEqual([...retained, destination]);
+      expect(plan.held.map(h => h.project).sort()).toEqual(["A", "B", "C", "D"]);
+      state = after;
+    }
+  });
+
+  for (const counter of DAILY_COUNTERS) {
+    test(`daily moves: a withheld twin cannot cover a local drop in ${counter}`, () => {
+      const generic = row(10, { project: "A" });
+      const native = row(1, { project: "A", harness: "codex" });
+      const stored = [generic, { ...native, project: "B", source: "backfill" as const }];
+      expect(run(stored, [{ ...generic, [counter]: 9 }, native]).after).toEqual(stored);
     });
   }
 
