@@ -226,12 +226,104 @@ test("acknowledged chunks survive a later per-file failure without duplicate row
   expect(f.state()).toMatchObject({ failures: {} });
 });
 
+function statError(code: string): never {
+  throw Object.assign(new Error("private detail"), { code });
+}
+
+test("stat failures alone cannot admit an old untracked file", async () => {
+  const f = fixture();
+  f.opts.sinceMs = statSync(f.path).mtimeMs + 1;
+  for (const delay of [30_000, 60_000]) {
+    await expect(shipOnce({ ...f.opts, stat: () => statError("EIO") })).rejects.toThrow("ship failed for some files");
+    expect(f.state().failures?.[f.path]?.nextRetryAt).toBe(f.now() + delay);
+    f.advance(delay);
+  }
+  expect(await shipOnce(f.opts)).toMatchObject({ files: 0, lines: 0, bytes: 0 });
+  expect(f.attempts()).toBe(0);
+  expect(f.state().files[f.path]).toBeUndefined();
+  expect(f.state().failures).toEqual({});
+});
+
+test("a stat failure keeps an admitted read retry eligible after the cutoff moves", async () => {
+  const f = fixture();
+  writeFileSync(f.path, "x".repeat(2048) + "\n");
+  await expect(shipOnce({ ...f.opts, maxRecordBytes: 1024 })).rejects.toThrow("ship failed for some files");
+  expect(f.state().failures?.[f.path]?.source).toBe("file");
+  f.advance(30_000);
+  await expect(shipOnce({ ...f.opts, stat: () => statError("EIO") })).rejects.toThrow("ship failed for some files");
+  f.advance(60_000);
+  writeFileSync(f.path, f.line("recovered"));
+  expect(await shipOnce({ ...f.opts, sinceMs: statSync(f.path).mtimeMs + 1 })).toMatchObject({ lines: 1 });
+  expect(f.state().failures).toEqual({});
+});
+
+test("a stat failure preserves admission after a store failure", async () => {
+  const f = fixture();
+  f.fail();
+  await expect(shipOnce(f.opts)).rejects.toThrow("ship failed for some files");
+  expect(f.state().failures?.[f.path]?.source).toBe("store");
+  f.recover();
+  f.advance(30_000);
+  await expect(shipOnce({ ...f.opts, stat: () => statError("EIO") })).rejects.toThrow("ship failed for some files");
+  f.advance(60_000);
+  expect(await shipOnce({ ...f.opts, sinceMs: statSync(f.path).mtimeMs + 1 })).toMatchObject({ lines: 1 });
+  expect(f.state().failures).toEqual({});
+});
+
 test("failure retry stays eligible after the daemon pickup cutoff moves", async () => {
   const f = fixture(); f.fail();
   await expect(shipOnce(f.opts)).rejects.toThrow();
   f.advance(30_000); f.recover();
   expect(await shipOnce({ ...f.opts, sinceMs: f.now() + 1 })).toMatchObject({ lines: 1, resets: 0 });
   expect(f.state()).toMatchObject({ failures: {} });
+});
+
+test("initial stat EIO in the daemon backs off privately and retries only the failed file", async () => {
+  const f = fixture(), sibling = fixture();
+  f.opts.roots.push(...sibling.opts.roots);
+  f.opts.cache = {};
+  let probes = 0;
+  f.opts.stat = path => {
+    if (path === f.path && ++probes === 1) {
+      throw Object.assign(new Error("private detail " + path), { code: "EIO" });
+    }
+    return statSync(path);
+  };
+
+  const error = await shipOnce(f.opts).catch((err: unknown) => err);
+  const saved = f.state(), deadline = f.now() + 30_000;
+  expect(probes).toBe(1);
+  expect(f.rows.map(row => row.path)).toEqual([sibling.path]);
+  expect(saved.files[sibling.path].offset).toBe(statSync(sibling.path).size);
+  expect(saved.files[f.path]).toBeUndefined();
+  expect(error).toBeInstanceOf(AggregateError);
+  expect((error as AggregateError).message).toBe("ship failed for some files");
+  expect((error as AggregateError).errors.map(e => e.message)).toEqual(["file stat failed: EIO"]);
+  expect(saved.failures?.[f.path]).toEqual({ failures: 1, nextRetryAt: deadline, source: "file", lastErrorClass: "Error", statOnly: true });
+  expect(f.logs).toEqual([`file failure; next retry at ${new Date(deadline).toISOString()}: ${f.path}; file stat failed: EIO`]);
+
+  f.advance(29_999);
+  expect(await shipOnce(f.opts)).toMatchObject({ files: 0, lines: 0, deferred: 1 });
+  expect(probes).toBe(1);
+  expect(f.attempts()).toBe(1);
+  expect(f.state().failures).toEqual(saved.failures);
+
+  f.advance(1);
+  expect(await shipOnce(f.opts)).toMatchObject({ files: 1, lines: 1, resets: 0 });
+  expect(f.state().failures).toEqual({});
+  expect(f.state().files[f.path].offset).toBe(statSync(f.path).size);
+  expect(f.rows.map(row => row.path)).toEqual([sibling.path, f.path]);
+  expect(f.logs).toHaveLength(1);
+});
+
+test("stat retry log redacts the filename and omits private error detail", async () => {
+  const f = fixture();
+  const dir = f.opts.roots[0].dir;
+  renameSync(f.path, join(dir, "session someone@example.com copy.jsonl"));
+  await expect(shipOnce({ ...f.opts, stat: () => statError("EIO") })).rejects.toThrow("ship failed for some files");
+  expect(f.logs).toHaveLength(1);
+  expect(f.logs[0]).toContain(join(dir, "session [redacted] copy.jsonl") + "; file stat failed: EIO");
+  expect(f.logs[0]).not.toContain("private detail");
 });
 
 test("failure log redacts source paths and leaves legacy state unchanged on load", async () => {
@@ -271,7 +363,18 @@ test("initial stat EIO fails backfill after saving the healthy sibling", async (
   expect(f.state().files[f.path].offset).toBe(statSync(f.path).size);
 });
 
-for (const [code, daemon] of [["ENOENT", false], ["ENOTDIR", false], ["EIO", true]] as const) {
+for (const code of ["ENOENT", "ENOTDIR"]) test(`retry clears saved failure when stat reports ${code}`, async () => {
+  const f = fixture();
+  await expect(shipOnce({ ...f.opts, stat: () => statError("EIO") })).rejects.toThrow("ship failed for some files");
+  expect(f.state().failures?.[f.path]?.failures).toBe(1);
+  f.advance(30_000);
+  expect(await shipOnce({ ...f.opts, stat: () => statError(code) })).toMatchObject({ files: 0, lines: 0 });
+  expect(f.state().failures).toEqual({});
+  expect(f.logs).toHaveLength(1);
+  expect(f.attempts()).toBe(0);
+});
+
+for (const daemon of [false, true]) for (const code of ["ENOENT", "ENOTDIR"]) {
   test(`initial stat ${code} skips the file in ${daemon ? "daemon" : "backfill"} mode`, async () => {
     const f = fixture();
     let attempted = false;

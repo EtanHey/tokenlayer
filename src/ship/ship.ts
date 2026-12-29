@@ -219,6 +219,14 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
     dirty = false;
   };
 
+  const deferFailure = (path: string, source: "file" | "store", lastErrorClass: string, detail: string, statOnly = false) => {
+    const count = (state.failures?.[path]?.failures ?? 0) + 1;
+    const nextRetryAt = now() + Math.min(30_000 * 2 ** Math.min(count - 1, 6), 30 * 60_000);
+    (state.failures ??= {})[path] = { failures: count, nextRetryAt, source, lastErrorClass, ...(statOnly && { statOnly }) };
+    dirty = true;
+    opts.log?.(`file failure; next retry at ${new Date(nextRetryAt).toISOString()}: ${redactText(path)}; ${detail}`);
+  };
+
   try {
     for (const root of opts.roots) {
       for (const physical of listJsonl(root.dir, root.kind === "codex", readFolder, countFolder, opts.files)) {
@@ -253,24 +261,25 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           }
           continue;
         }
+        let st: Stats;
+        try {
+          st = (opts.stat ?? statSync)(physical);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code;
+          if (code === "ENOENT" || code === "ENOTDIR") { clearFailure(); continue; }
+          // Only the retry log names the redacted path. Never copy the raw stat message.
+          const label = typeof code === "string" && /^E[A-Z0-9]+$/.test(code) ? code : "unknown";
+          const error = new Error(`file stat failed: ${label}`);
+          failures.push(error);
+          // A failed stat cannot establish eligibility or revoke a prior admission.
+          if (opts.fileFailureBackoff) deferFailure(path, "file", error.name, error.message, !failure || failure.statOnly);
+          continue;
+        }
         // Restore only unacknowledged mutations if processing this file fails.
         let inserting = false;
         let goodCheckpoint = state.files[path] ? structuredClone(state.files[path]) : undefined;
         const acknowledged = goodCheckpoint?.generation;
         try {
-          let st: Stats;
-          try {
-            st = (opts.stat ?? statSync)(physical);
-          } catch (err) {
-            // The daemon rescans. A backfill may only skip paths that vanished after discovery.
-            if (opts.fileFailureBackoff) continue;
-            const code = (err as NodeJS.ErrnoException)?.code;
-            if (code === "ENOENT" || code === "ENOTDIR") continue;
-            // The original stat message can contain the private path.
-            const label = typeof code === "string" && /^E[A-Z0-9]+$/.test(code) ? code : "unknown";
-            failures.push(new Error(`file stat failed: ${label}`));
-            continue;
-          }
           // The reboot test seam can supply a synthetic checkpoint identity.
           const original = opts.stat && !compressed ? statSync(physical) : st;
           let cp: Progress | undefined = state.files[path];
@@ -288,7 +297,11 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           const cursorMeta = cursor ? cursorIdentity(root.dir, physical, cursorPaths) : null;
           if (cursor && !cursorMeta) continue;
           const kiroHarness = kiro && (kiroRegistry(physical, st).has(session) || cp?.parser.harness === "t3") ? "t3" : "kiro";
-          if (!cp && !opts.files?.includes(physical) && !state.legacyReplay?.includes(path) && !(opts.fileFailureBackoff && state.failures?.[path]) && opts.sinceMs !== undefined && st.mtimeMs < opts.sinceMs) continue;
+          const admittedRetry = opts.fileFailureBackoff && failure && !failure.statOnly;
+          if (!cp && !opts.files?.includes(physical) && !state.legacyReplay?.includes(path) && !admittedRetry && opts.sinceMs !== undefined && st.mtimeMs < opts.sinceMs) {
+            if (failure?.statOnly) clearFailure();
+            continue;
+          }
           if (compressed && cp?.compressed?.complete && cp.compressed.size === st.size && cp.birthtimeMs !== undefined && matchesIdentity(cp, st) && cp.mtimeMs === st.mtimeMs && cp.ctimeMs === st.ctimeMs && !replay) { clearFailure(); continue; }
           const packedHash = compressed ? await (opts.zstd?.fingerprint ?? compressedHash)(physical) : undefined;
           const decoded = compressed ? await inspectZstd(physical, cp?.offset ?? 0, opts.zstd?.spawn, maxRecordBytes) : undefined;
@@ -595,14 +608,8 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           // Never append after an uncertain short write. The next pass repairs the tail.
           if (journalFailed) throw new AggregateError(failures, `generation reservation failed: ${message}`);
           if (!opts.fileFailureBackoff) continue;
-          const count = (state.failures?.[path]?.failures ?? 0) + 1;
-          const nextRetryAt = now() + Math.min(30_000 * 2 ** Math.min(count - 1, 6), 30 * 60_000);
-          (state.failures ??= {})[path] = {
-            failures: count, nextRetryAt, source: inserting ? "store" : "file",
-            lastErrorClass: err instanceof Error ? sanitizeOutput(err.name) : "NonError",
-          };
-          dirty = true;
-          opts.log?.(`file failure; next retry at ${new Date(nextRetryAt).toISOString()}: ${redactText(path)}; ${message}`);
+          const lastErrorClass = err instanceof Error ? sanitizeOutput(err.name) : "NonError";
+          deferFailure(path, inserting ? "store" : "file", lastErrorClass, message);
         }
       }
     }
