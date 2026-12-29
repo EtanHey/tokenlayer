@@ -48,6 +48,10 @@ describe("ordinary relabelling of legacy T3 rows the rollup wrote", () => {
   const local = agy(0, { project: "A", input_tokens: 300 });
   const inbound = agy(0, { project: "C", output_tokens: 50 });
   const moved = usage("D", 300, "t3");
+  const legacy = usage("C", 400, "claude"), refreshed = usage("C", 399, "claude");
+  const arrival = usage("C", 300, "t3"), split = agy(0, { project: "C", input_tokens: 100 });
+  const linked = [old, twin, legacy, { ...split, project: "D", source: "backfill" as const }];
+  const genericTwin = { ...backfill, project: "B" };
   const extraOutput = { ...old, output_tokens: 1 };
   const controls = [{ ...old, machine: "m2" }, { ...old, model: "other" }];
   const kept = "300 tokens kept, some may be counted twice";
@@ -65,6 +69,8 @@ describe("ordinary relabelling of legacy T3 rows the rollup wrote", () => {
     ["withheld twin and an independent local relabel", [old, twin], [a, local], [twin, local], [], "", 1],
     ["withheld twin and a verified move", [old, twin], [a, moved], [twin, moved], [], "", 1],
     ["withheld twin blocks an inbound move", [old, twin, inbound], [a, { ...inbound, project: "A" }], [old, twin, inbound]],
+    ["withheld twins at both ends of a move", linked, [a, arrival, split], linked],
+    ["legacy-only refresh beside a withheld twin", [legacy, genericTwin], [refreshed, arrival], [refreshed, genericTwin], [], "", 1],
     ["history gone", [old], [], [old], [], ""],
     ["same project", [old], [a], [a]],
     ["same project grows", [old], [usage("A", 350)], [usage("A", 350)]],
