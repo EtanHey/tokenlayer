@@ -10,7 +10,7 @@ const file = (path: string) => readFileSync(join(import.meta.dir, "../..", path)
 describe("session_events FINAL readers merge per partition", () => {
   test("ch_live_query_p95_ms", () => expect(LIVE_QUERY_SQL).toEndWith("do_not_merge_across_partitions_select_final=1"));
   test.each(["cache_read_write_ratio_24h", "w1h_share_24h"])("%s", (id) => {
-    expect(liveRatioSQL(id)).toEndWith("FROM tokenlayer.session_events FINAL WHERE ts>now()-INTERVAL 1 DAY SETTINGS do_not_merge_across_partitions_select_final=1");
+    expect(liveRatioSQL(id)).toEndWith("FROM tokenlayer.session_events FINAL WHERE ts>now()-INTERVAL 1 DAY AND ts<=now()+INTERVAL 5 MINUTE SETTINGS do_not_merge_across_partitions_select_final=1");
   });
   test("v_session_events_context reads session_events FINAL per partition, in every FINAL subquery", () => {
     const finals = file("schema/006_session_context.sql").split("FROM tokenlayer.session_events FINAL").slice(1);
