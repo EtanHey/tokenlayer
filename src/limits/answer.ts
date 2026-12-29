@@ -169,15 +169,41 @@ type Sources = { codex: string; cursor: string };
 const byAt = (a: { at: unknown }, b: { at: unknown }) => Number(a.at) - Number(b.at);
 /** The window a series' last reading is for. */
 const windowOf = (rows: VendorRow[], key: string) => rows.filter(r => r.vendor === key).sort(byAt).at(-1)?.window;
-const meterKey = (rows: VendorRow[], key: string) => `${key} ${windowOf(rows, key)}`;
 const vendorSamples = (rows: VendorRow[], key: string, window = windowOf(rows, key)): Sample[] =>
   rows.filter(r => r.vendor === key && r.window === window).sort(byAt)
     .map(r => ({ at: Number(r.at), left: 100 - Number(r.pct), reset: toMs(r.reset) }));
-const codexSamples = (samples: Sample[], sessions: Level[], series: Sources) => codex(samples, series.codex === "codex"
-  ? sessions.map(r => ({ at: Number(r.at), left: 100 - Number(r.pct), reset: null })) : []);
-function vendors(rows: VendorRow[], sessions: Level[], now: number, series: Sources, usualOf: UsualOf) {
+
+// The session query reads only weekly levels. Older transfers can lack a window.
+const weeklyWindow = (window: string | null | undefined) => window == null || ["7d", "weekly", "168h", "10080m"].includes(window);
+/** The snapshot can already distinguish M1 before its first separate reading reaches the store. */
+function vendorMeters({ codex: id, cursor }: Sources, { codex: requested }: Sources) {
+  const separate = (rows: VendorRow[]) => requested === "codex-m1" || rows.some(r => r.vendor === "codex-m1");
+  const meterKey = (rows: VendorRow[], key: string) => {
+    const window = windowOf(rows, key);
+    return `${key} ${window}${key === "codex" && weeklyWindow(window) && separate(rows) ? " m4" : ""}`;
+  };
+  function codexSamples(vendors: VendorRow[], sessions: Level[], current = vendors) {
+    const selected = windowOf(current, id);
+    const window = selected === undefined ? windowOf(vendors, id) : selected;
+    const own = vendorSamples(vendors, id, window);
+    if (id !== "codex" || !weeklyWindow(window)) return codex(own, []);
+    // Pick the last compatible level per minute. A later M1 line must not hide M4's.
+    const split = separate(current) || (current !== vendors && separate(vendors));
+    const minutes = new Map<number, Sample>();
+    for (const r of sessions) {
+      if (split && r.machine !== "m4") continue;
+      const at = Number(r.at), minute = Math.floor(at / 60_000);
+      if ((minutes.get(minute)?.at ?? -Infinity) <= at)
+        minutes.set(minute, { at, left: 100 - Number(r.pct), reset: null });
+    }
+    return codex(own, [...minutes.values()]);
+  }
+  return { codex: id, cursor, meterKey, codexSamples };
+}
+function vendors(rows: VendorRow[], sessions: Level[], now: number, series: ReturnType<typeof vendorMeters>, usualOf: UsualOf) {
+  const { meterKey } = series;
   const samples = (key: string) => vendorSamples(rows, key);
-  const joined = codexSamples(samples(series.codex), sessions, series);
+  const joined = series.codexSamples(rows, sessions);
   const single = (provider: string, name: string, readings: Sample[], key: string) => ({ provider, name, accounts: 1,
     limits: [limit("weekly", name, [{ account: provider, rows: readings }], now, undefined, undefined, undefined, usualOf(provider + "/weekly", meterKey(rows, key)))] });
   const limits = (["gemini", "other"] as const).map(id => {
@@ -233,6 +259,7 @@ export function limitsAnswer(store: Store, source: Source, warm = false, average
   let kept: Level[] = [];
   // What the cards stand on now: the earlier stretches count the same accounts and the same meters.
   let counted: ReturnType<typeof claude>["counted"] | undefined, recent: VendorRow[] = [], plan: Plan | undefined;
+  const selected = () => vendorMeters(series, requested);
   async function build(startup: boolean): Promise<Answer> {
     const at = Date.now(), signal = AbortSignal.timeout(10_000);
     const deadline = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
@@ -266,7 +293,7 @@ export function limitsAnswer(store: Store, source: Source, warm = false, average
       return { who: own ? { [provider]: { handle: own.handle } } : {}, extra: own?.extra ?? [] };
     };
     const failed = [!accounts || !rows, !vendor, !vendor, !vendor];
-    const cards = [card, ...vendors(vendor ?? [], vendor ? kept : [], at, series, usualOf)].map((current,i) => {
+    const cards = [card, ...vendors(vendor ?? [], vendor ? kept : [], at, selected(), usualOf)].map((current,i) => {
       const prior = last?.cards[i];
       if (failed[i] && prior) return { ...prior, stale_since: prior.stale_since ?? at };
       const late = failed[i] || current.provider === "grok" && source.snapshot && !snapshot?.vendors;
@@ -303,7 +330,7 @@ export function limitsAnswer(store: Store, source: Source, warm = false, average
    * Once a UTC day, and when a card stands on other accounts or another meter, but for that at most every five minutes: a hub
    * that names others at every read would keep the store at work. After a failure again in five minutes. */
   function learn() {
-    const now = Date.now(), end = closedUntil(now), accounts = (counted ?? []).map(a => a.account), of = accountsKey(accounts), shown = { ...series };
+    const now = Date.now(), end = closedUntil(now), accounts = (counted ?? []).map(a => a.account), of = accountsKey(accounts), shown = selected();
     const wanted: { limit: string; of: string; read: (rows: Rows) => Usual | null }[] = [];
     if (accounts.length) {
       const own = (rows: Rows, meter: string): Series[] => accounts.map(account => ({ account, rows: claudeSamples(rows.claude, account, meter) }));
@@ -313,12 +340,13 @@ export function limitsAnswer(store: Store, source: Source, warm = false, average
     // A vendor's meter is one we only look at, as in the earlier weeks. Which one is settled here, for its name and its
     // readings alike: a refresh during the reads can put another meter into `recent`.
     const meters = recent;
-    const samples = (rows: Rows, key: string) => vendorSamples(rows.vendors, key, windowOf(meters, key));
-    const meter = (limit: string, key: string, read: (own: Sample[], rows: Rows) => Sample[] = own => own, short?: string) => wanted.push({ limit, of: meterKey(meters, key),
-      read: rows => usual([{ account: limit, rows: read(samples(rows, key), rows), refills: false }], end, short ? samples(rows, short) : []) });
-    meter("codex/weekly", shown.codex, (own, rows) => codexSamples(own, rows.sessions, shown));
+    const samples = (rows: Rows, key: string) => key === shown.codex ? shown.codexSamples(rows.vendors, rows.sessions, meters)
+      : vendorSamples(rows.vendors, key, windowOf(meters, key));
+    const meter = (limit: string, key: string, short?: string) => wanted.push({ limit, of: shown.meterKey(meters, key),
+      read: rows => usual([{ account: limit, rows: samples(rows, key), refills: false }], end, short ? samples(rows, short) : []) });
+    meter("codex/weekly", shown.codex);
     meter("grok/weekly", shown.cursor);
-    for (const id of ["gemini", "other"]) meter("antigravity/" + id, `antigravity-${id}-weekly`, undefined, `antigravity-${id}-5h`);
+    for (const id of ["gemini", "other"]) meter("antigravity/" + id, `antigravity-${id}-weekly`, `antigravity-${id}-5h`);
     if (learning || now < retryAt || end === learnedTo && (now < changeAt || wanted.every(w => learned.get(w.limit)?.of === w.of))) return;
     learning = true;
     changeAt = now + 5 * 60_000;
@@ -344,7 +372,7 @@ export function limitsAnswer(store: Store, source: Source, warm = false, average
     if (!last) await read();
     // The hub has not answered since the start: whose Claude's readings are is not known, so its line alone is missing.
     // Taken once: the hub can come back while the store is read, and those rows were then counted for nobody.
-    const own = counted, accounts = own ?? [], shown = { ...series }, keys = [shown.codex, shown.cursor, "antigravity-gemini-weekly", "antigravity-other-weekly"];
+    const own = counted, accounts = own ?? [], shown = selected(), keys = [shown.codex, shown.cursor, "antigravity-gemini-weekly", "antigravity-other-weekly"];
     const meters = recent;
     const first = await past.first(now, signal, again), from = before - SPAN;
     const known = [...accounts.map(a => a.account), ...keys].flatMap(id => first.get(id) ?? []);
@@ -357,7 +385,7 @@ export function limitsAnswer(store: Store, source: Source, warm = false, average
     return { before, from, oldest, cards: [
       { provider: "claude", limits: ["weekly", "fable"].map(id => !own ? { id, past: null, past_resets: [] } : ({ id, ...stretch(accounts.map(({ account, name }) => ({ account,
         first: first.get(account) ?? Infinity, saved: savedBy(name, id), rows: claudeSamples(rows.claude, account, id) })), from, before) })) },
-      { provider: "codex", limits: [one("weekly", "codex", codexSamples(meter(shown.codex), rows.sessions, shown))] },
+      { provider: "codex", limits: [one("weekly", "codex", shown.codexSamples(rows.vendors, rows.sessions, meters))] },
       { provider: "grok", limits: [one("weekly", "grok", meter(shown.cursor))] },
       { provider: "antigravity", limits: ["gemini", "other"].map(id => one(id, "antigravity", meter(`antigravity-${id}-weekly`))) }] };
   }
