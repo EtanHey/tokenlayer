@@ -7,7 +7,7 @@ import { parseEnv } from 'node:util';
 import { codexTotalSql as totalSql } from '../lib/codex-total';
 
 export type UseWindow = { sessions: number; requests: number; input_tokens: number | null; output_tokens: number | null; credits: number | null };
-export type Use = { observed_at: string | null; source: string; last_error?: string; '24h'?: UseWindow; '7d'?: UseWindow };
+export type Use = { observed_at: string | null; source: string; last_error?: string; failed_at?: string; '24h'?: UseWindow; '7d'?: UseWindow };
 const VENDORS = ['antigravity', 'kiro', 'codex'], source = 'clickhouse:session_events';
 
 // Recent replay/revision dedup plus capped history for active Codex paths (both window cuts).
@@ -58,12 +58,14 @@ export async function publishedUse(path: string, now = Date.now()): Promise<Reco
   try {
     const { vendors } = await Bun.file(path).json();
     const codex: Use = vendors.codex.use, antigravity: Use = vendors.antigravity.use;
-    const at = codex.observed_at ?? '';
+    const failed = codex.observed_at === null;
+    const at = codex.observed_at ?? codex.failed_at ?? '';
     const age = now - Date.parse(at);
-    // Allow ten seconds of timer jitter so the fifth tick doesn't slip to the sixth.
-    if (age >= 0 && age < 290_000 && new Date(at).toISOString() === at &&
-      [codex, antigravity].every(u => u.observed_at === at && u.source === source &&
-        Object.keys(u).length === 4 && consistentWindows(u))) {
+    // Allow ten seconds of timer jitter for either interval.
+    if (age >= 0 && age < (failed ? 3_600_000 : 300_000) - 10_000 && new Date(at).toISOString() === at &&
+      [codex, antigravity].every(u => u.source === source && Object.keys(u).length === 4 &&
+        (failed ? u.observed_at === null && u.failed_at === at && u.last_error === 'store unavailable'
+          : u.observed_at === at && consistentWindows(u)))) {
       return { codex, antigravity };
     }
   } catch { /* Missing or unreadable snapshot. */ }
@@ -76,12 +78,14 @@ const files = () => Object.assign({}, ...['ship', 'clickhouse'].map(f => {
 // Never throws: without the store's address (ship.env), or on any failure, each vendor says so.
 export async function readUse(now = Date.now(), env: Record<string, string> = files()) {
   try {
-    if (!env.CLICKHOUSE_URL) throw 0;
+    if (!env.CLICKHOUSE_URL) return useBlocks([], null);
     const res = await fetch(`${env.CLICKHOUSE_URL}/?wait_end_of_query=1&default_format=JSON`, { method: 'POST', body: useSql(now),
       headers: { 'X-ClickHouse-User': env.CLICKHOUSE_USER ?? '', 'X-ClickHouse-Key': env.CLICKHOUSE_PASSWORD ?? '' }, signal: AbortSignal.timeout(25000) });
     if (!res.ok || res.headers.has('x-clickhouse-exception-code')) throw 0;
     return useBlocks((await res.json()).data, new Date(now).toISOString());
   } catch {
-    return useBlocks([], null);
+    const blocks = useBlocks([], null);
+    blocks.codex!.failed_at = blocks.antigravity!.failed_at = new Date(now).toISOString();
+    return blocks;
   }
 }
