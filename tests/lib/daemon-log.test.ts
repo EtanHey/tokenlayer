@@ -74,7 +74,7 @@ test("a failed exclusive copy leaves both logs whole and warns once across retri
       ${child}
     `], fd, "pipe");
     expect(result.status).toBe(0);
-    expect(result.stderr).toBe("ship: could not rotate log, kept the live file intact\n");
+    expect(result.stderr).toBe("Log rotation failed, file intact\n");
     expect(read(log)).toBe("old\nnew\n");
     expect(read(log + ".1")).toBe("older\n");
   } finally { closeSync(fd); }
