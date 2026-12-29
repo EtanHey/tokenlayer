@@ -77,6 +77,8 @@ const CASES: { client: string; agent: keyof typeof KNOWN; harness: string; model
   { client: "t3-code", agent: "claude", harness: "t3", model: "claude-opus-5-5" },
   { client: "t3-code", agent: "codex", harness: "codex", model: "" },
   { client: "t3-code", agent: "codex", harness: "t3", model: "gpt-6.1-sol" },
+  { client: "t3-code", agent: "codex", harness: "t3", model: "GPT-6.1-SOL" }, // the names are read without regard to case, on both sides
+  { client: "t3-code", agent: "claude", harness: "t3", model: "Claude-Opus-5-5" },
   { client: "t3-code", agent: "antigravity", harness: "antigravity", model: "" },
   { client: "t3-code", agent: "other", harness: "t3", model: "" },
 ];

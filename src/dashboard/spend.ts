@@ -151,8 +151,8 @@ const TOKENS = "(input_tokens + output_tokens + cache_read_tokens + cache_creati
 const agentRule = (agent: AgentKey, legacyT3: string) => `client IN (${Object.entries(CLIENT_GROUPS)
   .filter(([, [owner]]) => owner === agent).map(([client]) => `'${client}'`).join(", ")}) OR (client = 't3-code' AND (${legacyT3}))`;
 const AGENT_RULE = {
-  claude: agentRule("claude", "harness = 'claude' OR (harness = 't3' AND match(model, '^claude-'))"),
-  codex: agentRule("codex", "harness = 'codex' OR (harness = 't3' AND match(model, '^(gpt-|codex-|o[0-9])'))"),
+  claude: agentRule("claude", "harness = 'claude' OR (harness = 't3' AND match(model, '(?i)^claude-'))"),
+  codex: agentRule("codex", "harness = 'codex' OR (harness = 't3' AND match(model, '(?i)^(gpt-|codex-|o[0-9])'))"),
   antigravity: agentRule("antigravity", "harness = 'antigravity'"),
 } satisfies Record<Exclude<AgentKey, "other">, string>;
 // One scan for all three, as "claude|codex|antigravity" ('' where an agent has no tokens yet).
@@ -214,6 +214,21 @@ function groupMoney<K extends string>(groups: Map<K, Money>, key: K): Money {
   groups.set(key, entry);
   return entry;
 }
+const tokensOf = (r: SpendQueryRow) => ({ input: num(r.input), output: num(r.output), cacheRead: num(r.cache_read), cacheWrite: num(r.cache_write) });
+/** The agent and the place a row counts for. */
+function whose(r: SpendQueryRow): readonly [AgentKey, LocationKey] {
+  const app = appOf(r.client);
+  return app === "t3-code" ? [t3Agent(r.harness, familyOf(r.model)), t3Location(r.harness)] : CLIENT_GROUPS[app];
+}
+/** The first bar with tokens of each agent. */
+function countedFrom(rows: SpendQueryRow[]) {
+  const first = new Map<AgentKey, string>();
+  for (const r of rows) {
+    const [agent] = whose(r), start = String(r.period).slice(0, 10), t = tokensOf(r);
+    if (t.input + t.output + t.cacheRead + t.cacheWrite > 0 && start < (first.get(agent) ?? "~")) first.set(agent, start);
+  }
+  return first;
+}
 /** Dollars rounded to the cent, so sums of rows never show float dust. */
 const cents = (n: number) => Math.round(n * 100) / 100;
 
@@ -239,8 +254,12 @@ export function spendAll(rows: SpendQueryRow[], meta: SpendMeta, span: SpendAllS
   // `before_records` (nothing could be recorded, which is not zero use), and this week's days to come are `future`.
   const counted = firstDay && firstDay > from ? firstDay : from;
   // An agent whose own records start after the history's: bars from before that day lack it, which is not zero use.
-  const agentFirst = String(meta.agent_first ?? "").split("|");
-  const coverage = COVERED_AGENTS.map((key, i) => ({ key, name: AGENTS.find(a => a.key === key)!.name, first_day: agentFirst[i] ?? "" }))
+  // The day comes from another question than the counts: a bar that ends before it and holds the agent's tokens is right.
+  const agentFirst = String(meta.agent_first ?? "").split("|"), held = countedFrom(rows);
+  const coverage = COVERED_AGENTS.map((key, i) => {
+    const first = agentFirst[i] ?? "", own = held.get(key), early = own !== undefined && bucketEnd(own, bucket) < first;
+    return { key, name: AGENTS.find(a => a.key === key)!.name, first_day: early ? own : first };
+  })
     .filter(c => isDay(c.first_day) && firstDay !== null && c.first_day > firstDay && c.first_day > from)
     .map(c => ({ key: c.key, name: c.name, first_day: c.first_day }));
   const periods = new Map(bucketStarts(from, stripTo, bucket).map(start => {
@@ -252,14 +271,11 @@ export function spendAll(rows: SpendQueryRow[], meta: SpendMeta, span: SpendAllS
       ...splits() }];
   }));
   for (const r of rows) {
-    const t = { input: num(r.input), output: num(r.output), cacheRead: num(r.cache_read), cacheWrite: num(r.cache_write) };
-    const tokens = t.input + t.output + t.cacheRead + t.cacheWrite;
+    const t = tokensOf(r), tokens = t.input + t.output + t.cacheRead + t.cacheWrite;
     if (tokens <= 0) continue;
     const price = priceFor(r.model);
     const cost = price ? costOf(t, price) : 0, missing = price ? 0 : tokens;
-    const app = appOf(r.client), family = familyOf(r.model);
-    const t3a = app === "t3-code" ? t3Agent(r.harness, family) : null;
-    const [agent, location] = t3a ? [t3a, t3Location(r.harness)] as const : CLIENT_GROUPS[app as Exclude<AppKey, "t3-code">];
+    const app = appOf(r.client), family = familyOf(r.model), [agent, location] = whose(r);
     if (app === "t3-code" && agent === "other" && r.harness !== "kiro") unattributed_t3_tokens += tokens;
     // Rows written before the rollup folded worktree folders still say `cmuxlayer.wt`; they count as their repo here.
     const name = SPECIAL_PROJECT[r.project] ?? foldWorktree(r.project);
