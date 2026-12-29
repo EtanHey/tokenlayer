@@ -409,7 +409,7 @@
   },
   {
     "path": "tests/steer/loop.test.ts",
-    "sha256": "137aff251fc83f1e8231b696961c5ea1edaecae25d8a8dcbaaf3fac516158cc1",
+    "sha256": "2053473c345064ba9953a363c40953d15ffee15b333372c3094f56341e17644d",
     "classification": "audited numeric/date candidate",
     "reason": "The deliberately huge Retry-After duration in seconds proves clamping; it is not an event timestamp. HTTP-date fixtures derive from Date.now()."
   },

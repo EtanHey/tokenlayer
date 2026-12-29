@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { runLoop } from "../../src/steer/loop";
 import { HubClient } from "../../src/steer/client";
 import { tick } from "../../src/steer/steer";
@@ -75,16 +75,26 @@ test("jitter is applied, recovery resets growth, and Retry-After is capped", asy
 
 test("Retry-After accepts HTTP dates, clamps seconds, and ignores garbage", async () => {
   const { HubError } = await import("../../src/steer/client");
-  let header = new Date(Date.now() + 60000).toUTCString();
+  // HTTP dates drop the .999 at issuance. Setup can cost another 1,101 ms before the client reads it.
+  const issued = Math.floor(Date.now() / 1000) * 1000 + 999;
+  let header = new Date(issued + 60_000).toUTCString();
   const server = Bun.serve({ port: 0, fetch: () => new Response("", { status: 503, headers: { "Retry-After": header } }) });
+  const clock = spyOn(Date, "now");
   try {
-    for (const value of [header, "999999999", "garbage"]) {
+    for (const [value, setupMs, expectedMs] of [
+      [header, 0, 59_001],
+      [header, 1_101, 57_900],
+      ["999999999", 0, 300_000],
+      ["garbage", 0, 0],
+    ] as const) {
       header = value;
+      clock.mockReturnValue(issued + setupMs);
       const error = await new HubClient(server.url.toString(), "synthetic-key").list().catch(e => e);
       expect(error).toBeInstanceOf(HubError);
-      if (value === "999999999") expect(error.retryAfterMs).toBe(300000);
-      else if (value === "garbage") expect(error.retryAfterMs).toBe(0);
-      else { expect(error.retryAfterMs).toBeGreaterThan(58000); expect(error.retryAfterMs).toBeLessThanOrEqual(60000); }
+      expect(error.retryAfterMs).toBe(expectedMs);
     }
-  } finally { server.stop(true); }
+  } finally {
+    clock.mockRestore();
+    server.stop(true);
+  }
 });
