@@ -6,12 +6,15 @@ import type { Observation, RecoveryCheck } from "./core";
 
 // The usage writer runs these functions on the hub from their own text (src/usage/recovery-transfer.ts), so they may
 // call only each other, sha256Hex, the shared meter and header readers.
-/** The hub can still name the original deadline or have advanced to the inferred week. */
-export function matchesWeeklyReset(saved: number | null, header: number, now: number) {
-  if (sameWeek(saved, header)) return true;
-  if (saved === null || saved > now) return false;
+/** A reset-only header can name any deadline from the measured week through the next reset.
+ * Keep the measurement's clock, except while the newer header still holds that same week open. */
+export function pairedWeeklyReset(saved: number | null, header: number, now: number) {
+  if (saved === null) return null;
+  if (sameWeek(saved, header)) return saved <= now && header > now ? header : saved;
   const week = 7 * 86400000;
-  return sameWeek(saved + (Math.floor((now - saved) / week) + 1) * week, header);
+  const steps = Math.round((header - saved) / week);
+  const deadline = saved + steps * week;
+  return steps > 0 && deadline - week <= now && sameWeek(deadline, header) ? saved : null;
 }
 
 /** One reading, exactly: when it was taken and every header in it. */
@@ -59,7 +62,7 @@ export function currentReadings(r: RecoveryCheck | undefined, c: Observation, no
   const withheld: Partial<Record<Window, "blocked" | "unknown">> = {};
   const meter = (window: Window) => {
     const scoped = window === "fable", saved = own?.meters?.[window];
-    const m = saved?.source === "hub" && !held && (saved.supersededAt || gone.some(q => time(q) === saved.observedAt))
+    let m = saved?.source === "hub" && !held && (saved.supersededAt || gone.some(q => time(q) === saved.observedAt))
       ? undefined : saved;
     // Only what holds this window: a hold on Fable alone says nothing of the week.
     const waiting = waits.filter(x => x.scope !== "model" || scoped && isFable(x.model_key));
@@ -93,12 +96,16 @@ export function currentReadings(r: RecoveryCheck | undefined, c: Observation, no
     // Withhold history even if an idle reading below returns before the saved meter check.
     const olderRefusal = scoped && fableStatus(q, now).status === "rejected";
     if (blocked || rejected || olderRefusal) withheld[window] = "blocked";
-    if (!scoped && other && other.observedAt <= time(q)) {
+    if (!scoped && m && other && other.observedAt <= time(q)) {
       // Read the reported deadline even if it has passed. Only the past keeps the older point.
       const { reset7dMs, util7d } = quotaFacts(account, 0, false);
-      if (util7d === null && reset7dMs && !matchesWeeklyReset(other.reset, reset7dMs, now)) {
-        measured.weekly = { utilization: other.utilization, observedAt: other.observedAt, reset: other.reset };
-        return;
+      if (util7d === null && reset7dMs) {
+        const reset = pairedWeeklyReset(other.reset, reset7dMs, now);
+        if (reset === null || reset !== other.reset) {
+          measured.weekly = { utilization: other.utilization, observedAt: other.observedAt, reset: other.reset };
+          if (reset === null) return;
+          m = { ...m, reset };
+        }
       }
     }
     // An unused window is free only when a request could start it now.

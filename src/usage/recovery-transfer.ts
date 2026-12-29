@@ -1,4 +1,4 @@
-import { currentReadings, matchesWeeklyReset, quotaKey } from '../fable/current-readings';
+import { currentReadings, pairedWeeklyReset, quotaKey } from '../fable/current-readings';
 import { labelHash } from '../lib/hash';
 import { headerReaders } from '../steer/quota';
 import { sameWeek } from '../steer/weekly-order';
@@ -14,7 +14,9 @@ export function recoveryEnvelope(state: any, now = Date.now(), files: any[] = []
     const current = currentReadings(r, files.find(c => c.id === id) ?? b, now);
     for (const key of ['weekly','fable'] as const) {
       const m = recoveryMeter(current[key], now);
-      if (m) meters[key] = {utilization:m.utilization, reset:m.reset, observedAt:m.observedAt, source:m.source};
+      // Pair the original sample with the header at read time, even if the transfer crossed the reset.
+      if (m) meters[key] = {utilization:m.utilization, reset:current.shown.measured[key]?.reset ?? m.reset,
+        observedAt:m.observedAt, source:m.source};
     }
     const hash = labelHash(b.auth_index);
     if (hash && Object.keys(meters).length) result[hash] = meters;
@@ -44,7 +46,7 @@ ${quotaKey.toString()}
 ${currentReadings.toString()}
 ${recoveryMeter.toString()}
 ${sameWeek.toString()}
-${matchesWeeklyReset.toString()}
+${pairedWeeklyReset.toString()}
 ${recoveryEnvelope.toString()}
 ${compareRoutes.toString()}
 ${claude.toString()}
