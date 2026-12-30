@@ -99,7 +99,22 @@ export function prelude(mac: Mac, o: Options) {
     // One top-level field of a loaded job (pid, runs, state, program, "last exit code"); empty when not loaded.
     'lf() { launchctl print "$D/$1" 2>/dev/null | sed -n "s/^\t$2 = //p" | head -1 || true; }',
     // Wait up to $1 seconds for a condition.
-    'within() { local n=$1; shift; for ((i = 0; i < n; i += 5)); do "$@" && return 0; sleep 5; done; "$@"; }',
+    `within() {
+  local n=$1; shift
+  # Timed probes get the remaining budget, including time spent in previous requests.
+  if [[ $1 == -every ]]; then
+    local interval=$2 end=$((SECONDS + n)) left
+    shift 2
+    while (( (left = end - SECONDS) > 0 )); do
+      "$@" "$left" && return 0
+      left=$((end - SECONDS))
+      (( left > 0 )) || break
+      sleep "$((left < interval ? left : interval))"
+    done
+    return 1
+  fi
+  for ((i = 0; i < n; i += 5)); do "$@" && return 0; sleep 5; done; "$@"
+}`,
     // Share one sleep budget across the read-only probe, apply entry and final reload check.
     // Use the run-check windows, collector join, Git timeout, restart or query limits.
     `idle_waited=0
@@ -497,9 +512,38 @@ save_view 009 v_provider_usage_compare`,
       health: {
         mac: 'm1',
         // The allowed login is a site value in the plist; it is sent as the header, never printed.
-        script: '( set +x; p=$(plutil -extract EnvironmentVariables.TOKENLAYER_DASHBOARD_PORT raw "$LA/com.tokenlayer.dashboard.plist" 2>/dev/null || echo 8448); ' +
-          'login=$(plutil -extract EnvironmentVariables.TOKENLAYER_DASHBOARD_LOGINS raw "$LA/com.tokenlayer.dashboard.plist" | cut -d, -f1 | tr -d " "); ' +
-          'n=$(curl -fsS -m 15 -H "Tailscale-User-Login: $login" "http://127.0.0.1:$p/api/burn" | /opt/homebrew/bin/bun -e "const r = JSON.parse(await Bun.stdin.text()); console.log(Array.isArray(r) ? r.length : (r.rows ?? []).length)"); echo "burn rows $n"; (( n > 0 )) )',
+        script: `( set +x
+started=$SECONDS
+burn_fail() { echo "burn failed after $((SECONDS - started))s: $1" >&2; exit 1; }
+p=$(plutil -extract EnvironmentVariables.TOKENLAYER_DASHBOARD_PORT raw "$LA/com.tokenlayer.dashboard.plist" 2>/dev/null || echo 8448)
+login=$(plutil -extract EnvironmentVariables.TOKENLAYER_DASHBOARD_LOGINS raw "$LA/com.tokenlayer.dashboard.plist" 2>/dev/null | cut -d, -f1 | tr -d " ") || burn_fail "missing login"
+[[ -n $login ]] || burn_fail "missing login"
+reason="no response"
+burn_ok() {
+  local reply code n
+  # Retry only connection failures, timeouts, dropped replies and startup 5xx.
+  reply=$(curl -s -m "$(($1 < 15 ? $1 : 15))" -w '%{http_code}' -H "Tailscale-User-Login: $login" "http://127.0.0.1:$p/api/burn") || {
+    case $? in
+      7) reason="connection refused" ;;
+      28) reason="timeout" ;;
+      18|52|55|56) reason="connection dropped" ;;
+      *) burn_fail "curl error $?" ;;
+    esac
+    return 1
+  }
+  code=\${reply: -3}
+  # A 4xx or empty result already proves the server is listening. Fail the contract now.
+  case $code in
+    200) ;;
+    5??) reason="HTTP $code"; return 1 ;;
+    *) burn_fail "HTTP $code" ;;
+  esac
+  n=$(/opt/homebrew/bin/bun -e 'const r = JSON.parse(await Bun.stdin.text()); const rows = Array.isArray(r) ? r : r.rows; if (!Array.isArray(rows)) process.exit(1); console.log(rows.length)' <<<"\${reply%???}" 2>/dev/null) || burn_fail "invalid response"
+  (( n > 0 )) || burn_fail "zero rows"
+  echo "burn rows $n"
+}
+within 60 -every 2 burn_ok || burn_fail "$reason"
+)`,
         checks: '/api/burn answers 200 with rows',
       },
     }),
