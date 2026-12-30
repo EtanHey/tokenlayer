@@ -16,6 +16,8 @@ export type HeldGroup = {
 };
 
 export type RollupPlanInput = {
+  /** Former credit for marked prefixes, grouped by the exact daily key. */
+  copied?: readonly UsageDailyRow[];
   /** Rows the rollup recomputed from session_events, all on days it owns. */
   computed: readonly UsageDailyRow[];
   /** For each computed row, the part of its counters whose events used to be filed under `Gits`. Rows without any are left out. */
@@ -157,11 +159,17 @@ export function planRollupWrites(input: RollupPlanInput): RollupPlan {
   }
 
   // Check local balances without withheld twins, assuming recorded moves can land.
+  const copies = new Map(input.copied?.map(r => [dailyRowKey(r), r]));
+  const explained = (c: Change) => {
+    const copy = copies.get(dailyRowKey(c.row));
+    return copy && DAILY_COUNTERS.every((k, i) => c.delta[i]! + copy[k] >= 0);
+  };
   for (const f of ambiguousRelabels) held.set(f, "would-lower");
   for (const [f, reason] of held) {
     if (reason !== "would-lower") continue;
     const remaining = families.get(f)!.filter(c => !moved.has(c) && !unverified.has(dailyRowKey(c.row)));
-    if (!lowers(remaining)) held.delete(f);
+    // Never use spare copy credit to cover another label, project or counter.
+    if (!lowers(remaining) || (!ambiguousRelabels.has(f) && remaining.filter(loses).every(explained))) held.delete(f);
   }
 
   // A newly held destination must keep every sender, even one skipped above

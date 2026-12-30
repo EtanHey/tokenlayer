@@ -71,6 +71,7 @@ export type RollupResult = {
 };
 
 export type RollupQueryRow = {
+  copied: number;
   day: string;
   machine: string;
   harness: string;
@@ -151,7 +152,7 @@ export function buildRollupSQL(
   return `WITH ${activeCte}${creditedCTEs(eMachineClause + pathFilter + withoutClause,dayFilter + ownedClause)}
 SELECT grouping(day) AS is_total,
        toString(day) AS day,
-       machine, harness, client, project, model,
+       machine, harness, client, project, model, copied,
        uniqExact(context_session) AS sessions,
        count() AS messages,
        sum(input_tokens) AS input_tokens,
@@ -160,10 +161,10 @@ SELECT grouping(day) AS is_total,
        sum(cache_creation_tokens) AS cache_creation_tokens,
        sum(reasoning_tokens) AS reasoning_tokens,
        ${DAILY_COUNTERS.map((k) => `sum(gits_${k}) AS gits_${k}`).join(", ")},
-       uniqExact(tuple(machine, path)) AS source_paths
+       uniqExactIf(tuple(machine, path), NOT copied) AS source_paths
 FROM credited
-GROUP BY GROUPING SETS ((day, machine, harness, client, project, model), ())
-ORDER BY is_total, day, machine, harness, client, project, model
+GROUP BY GROUPING SETS ((day, machine, harness, client, project, model, copied), ())
+ORDER BY is_total, copied, day, machine, harness, client, project, model
 ${readLimits(opts.readonly)}`;
 }
 
@@ -289,7 +290,7 @@ export function creditedCTEs(rowFilter: string, dayFilter: string): string {
 ), credited AS (
     SELECT toDate(c.context_ts, 'Asia/Jerusalem') AS day,
            c.machine AS machine, c.harness AS harness, c.client AS client, c.path AS path,
-           c.context_session AS context_session,
+           c.context_session AS context_session, c.copied AS copied,
            ${repoSQL("c.context_cwd", "if(c.recorded_cwds = 0, c.path, '')")} AS repo,
            ${foldWorktreeSQL("repo")} AS project,
            ${formerGitsSQL("c.context_cwd")} AS from_gits,
@@ -301,8 +302,7 @@ export function creditedCTEs(rowFilter: string, dayFilter: string): string {
     FROM ctx AS c
     LEFT JOIN msg_credit AS mc USING (machine, path, byte_offset, content_hash)
     LEFT JOIN token_credit AS tc USING (machine, path, byte_offset, content_hash)
-    WHERE NOT c.copied
-      AND multiIf(c.ev_message_id != '', mc.credit, c.ev_type = 'event_msg' AND c.ev_role = 'token_count', tc.credit, 1) = 1
+    WHERE multiIf(c.ev_message_id != '', mc.credit, c.ev_type = 'event_msg' AND c.ev_role = 'token_count', tc.credit, 1) = 1
       AND (c.input_tokens + c.output_tokens + c.cache_read_tokens + c.cache_creation_tokens + c.reasoning_tokens > 0 OR c.ev_type = 'kiro:usage_summary')${dayFilter}
 )`;
 }
@@ -313,7 +313,7 @@ const NOT_KEPT: RollupRead = { mode: "full", pathsRead: null, check: "none", fau
 /** Every row by its key, written the same way whether its numbers came from the server as text or from the shares. */
 function comparable(c: Computed): Map<string, string> {
   return new Map(c.rows.map((r) => [
-    dailyRowKey(r),
+    dailyRowKey(r) + "\0" + r.copied,
     [r.sessions, r.messages, r.source_paths, ...DAILY_COUNTERS.flatMap((k) => [r[k], r[`gits_${k}`]])].map(Number).join(" "),
   ]));
 }
@@ -510,8 +510,11 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
     source: "rollup",
     source_paths: Number(r.source_paths),
   });
-  const computed = ownedRows.map((r) => toRow(r, "")).sort(compareDailyRows);
-  const fromGits = ownedRows.map((r) => toRow(r, "gits_")).filter((r) => DAILY_COUNTERS.some((k) => r[k] > 0));
+  // Copies are evidence for the write plan only, never usage or a project move.
+  const originals = ownedRows.filter(r => !r.copied);
+  const copied = ownedRows.filter(r => r.copied).map(r => toRow(r, ""));
+  const computed = originals.map((r) => toRow(r, "")).sort(compareDailyRows);
+  const fromGits = originals.map((r) => toRow(r, "gits_")).filter((r) => DAILY_COUNTERS.some((k) => r[k] > 0));
 
   // Query existing rows across the refreshed range to diff and cleanly tombstone vanished keys (e.g. late harness changes).
   const minLiveFloors = [...floor.byMachine.values()]
@@ -532,6 +535,7 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
 
   const plan = planRollupWrites({
     computed,
+    copied,
     fromGits,
     existing: existing.values(),
     owned: isOwnedByRollup,
