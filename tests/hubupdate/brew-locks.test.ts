@@ -34,6 +34,13 @@ for (const script of ["exit 2", "echo warning >&2\nexit 1"]) {
   });
 }
 
+test("a quiet dry run still recommends upgrading without starting a journal", async () => {
+  const { w, target, dir } = await setup(false);
+  expect(await run(w.deps(), target)).toMatchObject({ decision: "would_upgrade_now", reason: "in_flight_zero_window" });
+  expect(state(dir).journal).toBeUndefined();
+  expect(w.mutations()).toEqual([]);
+});
+
 test("dry run notices a holder that arrived during the idle wait", async () => {
   const { w, target } = await setup(false);
   const base = w.dispatch.bind(w);

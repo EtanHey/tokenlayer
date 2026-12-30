@@ -18,7 +18,7 @@ export const runner: Runner = ([command, ...args], timeout = 15000, extra = {}, 
   try { child = spawn(command, args, { env, stdio: ["ignore", "pipe", "pipe"] }); } catch (error) { reject(error); return; }
   let out = "", size = 0, settled = false, failure: string | undefined, kill: ReturnType<typeof setTimeout> | undefined;
   let spawnCallbackFailure: { error: unknown } | undefined;
-  const scan = command === "lsof" && args.includes("+d");
+  const scan = command === "lsof" && (args.includes("+d") || args.includes("+w"));
   let deadline: ReturnType<typeof setTimeout> | undefined;
   const settle = (error?: unknown) => {
     if (settled) return;
@@ -46,7 +46,7 @@ export const runner: Runner = ([command, ...args], timeout = 15000, extra = {}, 
   });
   child.stdout!.setEncoding("utf8");
   child.stdout!.on("data", (chunk: string) => { size += chunk.length; if (size > MAX_OUTPUT) stop("ENOBUFS"); else out += chunk; });
-  // A directory scan can exit 1 both for no matches and for an unreadable path.
+  // A lock scan can exit 1 both for no matches and for an unreadable path.
   // Wait for both pipes in that case and retain only whether lsof warned.
   if (scan) child.stderr!.on("data", () => { failure ??= "LSOF_WARNING"; });
   else child.stderr!.resume();
