@@ -219,12 +219,13 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   and can reuse stale generations or create extra revisions. With the writer stopped, use the newer checkout
   to run `bun src/ship/main.ts --fold-generations <statePath>` for each daemon and backfill state.
   Require success and an empty or absent log before starting old code. This command takes the lock offline.
-- Between full checks, readers can see the old text of a same-length middle edit alongside new lines under the old
-  generation. A check reads the whole file, so it is due every ten minutes up to 8 MiB, and for a larger file every ten
-  minutes per 8 MiB, at most a day (or at the next start of the shipper). The next full check replays the corrected file under a new
-  generation, so readers of the archive can see both versions. If the file is replaced, cut short or deleted before that
-  check, the edited text never reaches the archive; the old text stays. That was already so within the ten minutes, and for
-  a large file the time in which it can happen is now longer.
+- Between full checks the shipper trusts a growing file when it is still the same file, is not shorter, and the last 64 KiB
+  it read are unchanged. A rewrite further up that keeps all three goes unnoticed until the next check, whatever its length.
+  Until then readers see the old text beside new lines under the old generation, and new lines keep the old attribution
+  (`harness`) even if the first line changed. A check reads the whole file, so it is due every ten minutes up to 8 MiB,
+  and for a larger file every ten minutes per 8 MiB, at most a day (or at the next start of the shipper). It replays the
+  corrected file under a new generation, so readers of the archive can see both versions. A rewrite that is undone, or whose
+  file is replaced, cut short or deleted before that check, never reaches the archive. Appending is not affected.
 - A journal ahead of a surviving checkpoint on the same generation (a failed insert, or a stop between the
   journal write and the checkpoint) resumes from the acknowledged checkpoint once both prefixes verify; only the
   unacknowledged suffix re-ships. Before R8 this replayed the whole file from offset 0, so every network blip on
