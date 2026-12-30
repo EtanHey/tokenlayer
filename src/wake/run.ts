@@ -52,6 +52,7 @@ export const LOOK_BACK_MS = 8 * 24 * 3600_000;
 /** A relaunch, and what this job did about it, is over after this long. */
 const RELAUNCH_MS = 48 * 3600_000;
 const UNSEEN_RESTART_MS = 6 * 3600_000;
+const UNSEEN_REASON = "unseen restart more than six hours earlier";
 /** The line about a return waits for both Macs, but goes out within 5 minutes of it: a look before that, as looks are 45 s apart. */
 const LATE_MS = 4 * 60_000;
 /** A Mac that slept through the return still gets a few looks before it tells. */
@@ -209,7 +210,7 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     const current = d.cuts(Date.parse(r.previous), Date.parse(r.at), only);
     const open: OpenCuts = { ...memory.open };
     const reports: CutVerdict[] = [];
-    const report = (thread: Cut) => reports.push({ thread, relaunch: r.at, kind: "left", wake: false, reason: "unseen restart more than six hours earlier" });
+    const report = (thread: Cut) => reports.push({ thread, relaunch: r.at, kind: "left", wake: false, reason: UNSEEN_REASON });
     const reportOnly = (t: Cut & { earlierRestart?: boolean }, interval: Interval) => {
       // Measure at the detecting boot, even if the first successful poll is much later.
       if (!t.earlierRestart || Date.parse(interval.at) - t.cutAt <= UNSEEN_RESTART_MS) return false;
@@ -323,6 +324,16 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
           cuts.push(...scan.reports);
           const at = relaunch.at;
           relaunch = tally(relaunch, cuts.filter(v => v.relaunch === at));
+          // Replayed report-only cuts disappear with pending. Until told (the M1
+          // never sees the post), keep their count without adding repeated scans.
+          if (prior?.at === at && memory.posted[d.machine] !== at) {
+            const owed = prior.why[UNSEEN_REASON] ?? 0, missing = owed - (relaunch.why[UNSEEN_REASON] ?? 0);
+            if (missing > 0) {
+              relaunch.cut += missing;
+              relaunch.left += missing;
+              relaunch.why[UNSEEN_REASON] = owed;
+            }
+          }
           // Keep temporary exclusions for retry, but count only due or unseen cuts.
           const left = new Set(cuts.filter(v => v.kind === "left").map(v => v.thread.id));
           relaunch.olderOpen = Object.entries(open).filter(([id, c]) => c.relaunch !== at && !left.has(id)).length;
@@ -389,7 +400,10 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
         if (!d.dryRun) d.post(inbox, `\n${text}\n`);
         posted.push(text);
         back!.told = next.since; back!.next = null;
-        back!.promised = { m4: M4?.byHand.parkedKeys ?? [], m1: M1?.byHand.parkedKeys ?? [] };
+        back!.promised = {
+          m4: M4 ? M4.byHand.parkedKeys ?? [] : back!.promised?.m4 ?? [],
+          m1: M1 ? M1.byHand.parkedKeys ?? [] : back!.promised?.m1 ?? [],
+        };
       } catch (error) { trouble(error, "the inbox could not be written"); }
     } else if (!next && back?.promised && back.told && since !== undefined && d.now() - ms(back.told) >= SAME_MS) {
       // Use fresh observations of this return only. A distinct return gets its own ordinary line instead.
