@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Serving } from "../../src/fable/serving";
-import { BATCH, EXCLUDE, judge, type Woken } from "../../src/wake/filter";
+import { BATCH, EXCLUDE, judge, planReturns, RECENT_REFUSAL, type Woken } from "../../src/wake/filter";
+import { judgeCut } from "../../src/wake/relaunch";
 import { stoppedThreads } from "../../src/wake/threads";
 import { all, shown, t3State, type Fixture } from "./t3-state";
 
@@ -150,6 +151,37 @@ test("only the run that the message started can be \"refused again\": a later on
   expect(run({ ...second, began: now - hour })).toEqual([true, true]);
   // The message itself, refused within minutes: no third one, and nobody else is sent.
   expect(run({ ...second, began: now - 8 * minute })).toEqual([false, false]);
+});
+test("settling a refused retry keeps its warning for other returns and restart cuts", () => {
+  const since = iso(now - 5 * minute), retry = now - minute, other = "claude-sonnet-4-6";
+  const serving = back({ at: iso(now), models: { [opus]: { serves: true, since }, [other]: { serves: true, since } },
+    outages: [{ model: opus, from: iso(refused - minute), since }, { model: other, from: iso(refused - minute), since }] });
+  const woken = { first: { at: iso(retry - minute), since, run: 1 } };
+  t3State(path, [stopped("first", { settled: true, runs: [
+    { status: "failed", at: refused, ...shown[429]() }, { status: "failed", at: retry, ...shown[429]() },
+  ] }), stopped("peer")]);
+  const threads = stoppedThreads(path, now - 48 * hour);
+  const first = threads.find(t => t.id === "first")!, peer = threads.find(t => t.id === "peer")!;
+  // A refusal between outages has its own return. Only the 15-minute warning applies.
+  const separate = { ...peer, refusedAt: now - 4 * minute, startedAt: now - 4 * minute };
+  const cut = { ...peer, cutAt: now - hour, byT3: false, continuation: false, over: false, asked: false };
+  const check = (agent = first, state = serving) => {
+    const at = Date.parse(state.at);
+    const plan = planReturns([separate, agent], state, woken, EXCLUDE, at);
+    const [restart] = judgeCut([cut], iso(now - hour), state, {}, EXCLUDE, at, {}, plan.recent);
+    return [plan.select()[0]!, restart!].map(v => v.wake || v.reason);
+  };
+  expect(check({ ...first, settled: false })).toEqual([RECENT_REFUSAL, RECENT_REFUSAL]);
+  expect(check({ ...first, latest: false })).toEqual([true, true]);
+  expect(check({ ...first, model: other })).toEqual([true, true]);
+  expect(judge([first, peer], serving, {}, EXCLUDE, now)[1]!.wake).toBe(true);
+  expect(check(first, { ...serving, at: iso(retry + 15 * minute) })).toEqual([true, true]);
+  expect(check(first, back({ at: iso(now), models: { [opus]: { serves: true, since: iso(now) } },
+    outages: [...serving.outages, { model: opus, from: iso(separate.refusedAt), since: iso(now) }] }))).toEqual([true, true]);
+  const [left, same] = judge([first, peer], serving, woken, EXCLUDE, now);
+  expect(left).toEqual({ thread: first, wake: false, reason: "settled" });
+  expect(check()).toEqual([RECENT_REFUSAL, RECENT_REFUSAL]);
+  expect(same!.reason).toStartWith("another thread woken after this return was refused again");
 });
 test("near its own time a parked thread is left to T3; well before, or once T3 let it pass, it is woken", () => {
   const see = (wait: string, o: Partial<Fixture> = {}, status: 401 | 429 = 429) => {
