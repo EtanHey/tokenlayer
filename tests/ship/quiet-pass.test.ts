@@ -60,7 +60,7 @@ test("quiet passes avoid rollback copies for unchanged checkpoints", async () =>
   const copies = spyOn(globalThis, "structuredClone");
   try {
     await shipOnce(opts);
-    expect(copies.mock.calls.filter(([value]) => value?.generation)).toHaveLength(0);
+    expect(copies.mock.calls.filter(([value]) => value && typeof value === "object" && "generation" in value)).toHaveLength(0);
   } finally { copies.mockRestore(); }
 });
 

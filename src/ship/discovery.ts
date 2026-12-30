@@ -1,12 +1,15 @@
 import { existsSync, readdirSync, statSync, type Dirent, type Stats } from "node:fs";
 
-type Folder = { stamp: string; entries: Dirent[] };
+export type Entry = Dirent & { due?: number };
+type Folder = { stamp: string; entries: Entry[] };
 export const isSessionPath = (path: string, compressed: boolean) => path.endsWith(".jsonl") || compressed && path.endsWith(".jsonl.zst");
 type Registry<T> = { path?: string; loaded: number; data: T; stamps: Map<string, string> };
 
 /** Owned by one daemon loop. Never serialized with acknowledged progress. */
 export type DiscoveryCache = {
   folders?: Map<string, Folder>;
+  turn?: number;
+  lastPass?: number;
   cursor?: Registry<Map<string, string>>;
   kiro?: Registry<Set<string>>;
 };
