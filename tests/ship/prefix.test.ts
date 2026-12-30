@@ -59,6 +59,20 @@ test("20 growing passes read one full 5 MiB prefix, at most 64 KiB per pass and 
   expect(checkpoint().fingerprint).toBe(createHash("sha256").update(fs.readFileSync(path)).digest("hex"));
 });
 
+test("a growing file just under 24 MiB is read in full every 30 minutes, not every ten, and a middle edit is found then", async () => {
+  const { path, opts, append, advance } = fixture();
+  const size = 24 * 1024 * 1024 - 64 * 1024, reads: boolean[] = [], resets: number[] = [];
+  fs.writeFileSync(path, line.trimEnd().padEnd(1023) + "\n" + "{}".padEnd(1023).concat("\n").repeat(size / 1024 - 1));
+  await shipOnce(opts);
+  for (let i = 1; i <= 6; i++) {
+    if (i === 4) fs.writeFileSync(path, fs.readFileSync(path, "utf8").replace("{}", "[]"));
+    append();
+    advance(600_001);
+    reads.push(await bytesRead(async () => { resets.push((await shipOnce(opts)).resets); }) > windowBytes + line.length);
+  }
+  expect({ reads, resets }).toEqual({ reads: [false, false, true, false, false, true], resets: [0, 0, 0, 0, 0, 1] });
+});
+
 for (const mode of ["growing", "quiet", "restart"]) {
   test("a same-length middle edit gets a new generation on full verification while " + mode, async () => {
     const { path, data, opts, append, advance, rows, checkpoint } = fixture();

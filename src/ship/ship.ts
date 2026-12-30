@@ -27,7 +27,8 @@ type Progress = FileCheckpoint & { verifyPrefix?: boolean };
 type Prefix = Pick<FileCheckpoint, "identity" | "generation" | "offset" | "fingerprint"> & {
   verified: number; size: number; hash: ReturnType<typeof createHash>; tail: Buffer;
 };
-const VERIFY_INTERVAL_MS = 10 * 60_000;
+// A full check reads the whole file. Up to 8 MiB it is due every ten minutes, a larger file waits as many times longer, at most a day.
+const verifyAfterMs = (bytes: number) => Math.min(86_400_000, 10 * 60_000 * Math.max(1, bytes / (8 * 1024 * 1024)));
 const MAX_PREFIXES = 64;
 const TAIL_BYTES = 64 * 1024;
 
@@ -186,7 +187,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
   if (prefixes?.size) {
     const time = now();
     for (const [path, p] of prefixes) {
-      if (time < p.verified || time - p.verified >= VERIFY_INTERVAL_MS) prefixes.delete(path);
+      if (time < p.verified || time - p.verified >= verifyAfterMs(p.offset)) prefixes.delete(path);
     }
   }
   const readFolder = folderReader(opts.cache, now);
@@ -338,7 +339,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           const warm = stable && cached && st.size >= cached.size && st.size >= cp.offset
             && cached.identity === cp.identity && cached.generation === cp.generation
             && cached.offset === cp.offset && cached.fingerprint === cp.fingerprint
-            && admissionNow >= cached.verified && admissionNow - cached.verified < VERIFY_INTERVAL_MS;
+            && admissionNow >= cached.verified && admissionNow - cached.verified < verifyAfterMs(cached.offset);
           if (!cp) {
             if (st.size === 0) { clearFailure(); continue; }
           } else if (stable && (!cp.verifyPrefix || warm) && st.size === cp.offset
