@@ -792,13 +792,13 @@ else
   echo "${LANE} took $(date +%H:%M)" >> ~/.m1-heavy.log
 fi
 free=$(df -g / | awk 'NR==2{print $4}')
-(( free >= 27 )) || {
+(( free >= 26 )) || {
   if (( adopted )); then
     ${releaseMarker}
   else
     ${releaseSlot}
   fi
-  echo "df -g / reads $free, under 27"; exit 5
+  echo "df -g / reads $free, under 26"; exit 5
 }
 if (( ! adopted )) && [[ -n $next ]]; then : > ~/.m1-heavy.next || true; fi`, 'apply', 'lock');
     const adopted = /^adopted(?:\n|$)/.test(take.out);

@@ -354,9 +354,9 @@ ${script}`], {
     expect(result.remains).toBe(true);
   });
 
-  test('adopted slot still refuses 26 GiB and leaves release to heavy-run', async () => {
-    const result = await lockRun(owner, pid, 26);
-    expect(result.log).toContain('df -g / reads 26, under 27');
+  test('adopted slot still refuses 25 GiB and leaves release to heavy-run', async () => {
+    const result = await lockRun(owner, pid, 25);
+    expect(result.log).toContain('df -g / reads 25, under 26');
     expect(result).toMatchObject({ ok: false, steps: 0, operations: [], marker: undefined, remains: true });
   });
 
@@ -373,13 +373,13 @@ ${script}`], {
     expect(await lockRun(undefined, undefined, 40, { next })).toMatchObject({
       ok: false, takeCode: 3, steps: 0, operations: [], next,
     });
-    expect(await lockRun(undefined, undefined, 27, { next: 'tokenlayer-after-merge\n' }))
+    expect(await lockRun(undefined, undefined, 26, { next: 'tokenlayer-after-merge\n' }))
       .toMatchObject({ ok: true, next: '', remains: false });
   });
 
   test('standalone keeps its reservation when disk space is too low', async () => {
     const next = 'tokenlayer-after-merge\n';
-    expect(await lockRun(undefined, undefined, 26, { next })).toMatchObject({
+    expect(await lockRun(undefined, undefined, 25, { next })).toMatchObject({
       ok: false, takeCode: 5, steps: 0, operations: ['mkdir', 'rmdir'], remains: false, next,
     });
   });
@@ -447,15 +447,15 @@ ${script}`], {
 
   test('without heavy-run the installer takes and releases its own slot', async () => {
     expect(await lockRun(undefined)).toMatchObject({ ok: true, operations: ['mkdir', 'rmdir'], remains: false });
-    expect(await lockRun(undefined, undefined, 26)).toMatchObject({ ok: false, steps: 0, operations: ['mkdir', 'rmdir'], remains: false });
+    expect(await lockRun(undefined, undefined, 25)).toMatchObject({ ok: false, steps: 0, operations: ['mkdir', 'rmdir'], remains: false });
   });
 
-  test('the generated apply script gates free disk at 27 GiB, not 40', async () => {
+  test('the generated apply script gates free disk at 26 GiB, not 40', async () => {
     const { calls, exec } = mock();
     await run({ ...o, ...quiet, apply: true, exec });
     const script = calls.find(c => c.id === 'lock' && c.kind === 'apply')!.script;
-    expect(script).toContain('(( free >= 27 ))');
-    expect(script).toContain('under 27');
+    expect(script).toContain('(( free >= 26 ))');
+    expect(script).toContain('under 26');
     expect(script).not.toContain('free >= 40');
   });
 
