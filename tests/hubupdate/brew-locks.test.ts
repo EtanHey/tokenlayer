@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { runner, type Runner } from "../../src/hubupdate/probe";
 import { flockLock, run } from "../../src/hubupdate/run";
-import { flat, setup as setupWorld, state, type World } from "./world";
+import { flat, seed, setup as setupWorld, state, type World } from "./world";
 
 const dirs: string[] = [];
 const setup = (enabled = true) => setupWorld(enabled, w => dirs.push(w.dir));
@@ -12,6 +12,36 @@ afterEach(() => {
 });
 
 const scans = (w: World) => w.calls.filter(a => a.includes("+d"));
+
+for (const script of ["exit 2", "echo warning >&2\nexit 1"]) {
+  test(`recovery preserves the partial save after the child exits and lsof reports ${script}`, async () => {
+    const { w, target, dir } = await setup();
+    const startedAt = new Date(w.clock).toISOString();
+    seed(dir, { journal: { id: "partial", step: "saving", startedAt, from: w.linked, to: "8.0.70",
+      child: { pid: 700, cmd: "ditto", since: startedAt } } });
+    const saved = join(target.stateDir, "state.json");
+    const before = readFileSync(saved, "utf8");
+    const backup = join(target.stateDir, "backups", "partial");
+    mkdirSync(backup, { recursive: true });
+    writeFileSync(join(backup, "config"), "original");
+    writeFileSync(join(dir, "lsof"), "#!/bin/sh\n" + script, { mode: 0o700 });
+    const scan: Runner = (args, timeout, env, spawn, output) => args[0] === "lsof"
+      ? runner(args, timeout, { PATH: dir }, spawn, output) : w.run(args, timeout, env, spawn);
+    expect(await run(w.deps({ run: scan }), target)).toMatchObject({ decision: "command_still_running", reason: "brew_lock_unknown" });
+    expect(readFileSync(saved, "utf8")).toBe(before);
+    expect(readFileSync(join(backup, "config"), "utf8")).toBe("original");
+    expect(w.mutations()).toEqual([]);
+  });
+}
+
+test("dry run notices a holder that arrived during the idle wait", async () => {
+  const { w, target } = await setup(false);
+  const base = w.dispatch.bind(w);
+  w.dispatch = args => args.includes("+d") && w.polls > 0 ? "456\n" : base(args);
+  expect(await run(w.deps(), target)).toMatchObject({ decision: "brew_busy", reason: "brew_locks_held" });
+  expect(scans(w)).toHaveLength(2);
+  expect(w.mutations()).toEqual([]);
+});
 
 test("scan fails closed when a helper inherits stderr after lsof exits", async () => {
   const { w, target, dir } = await setup();
