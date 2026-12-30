@@ -49,6 +49,7 @@ export function compareQuiet(eager: typeof shipOnce) {
           if (failing) await expect(run()).rejects.toThrow("ship failed");
           else await run();
         }
+        compare();
       }
       function compare() {
         expect(b.rows).toEqual(a.rows);
@@ -59,7 +60,6 @@ export function compareQuiet(eager: typeof shipOnce) {
       await tick();
       await tick();
       await tick();
-      compare();
       const before = a.rows.length;
       switch (change) {
         case "cut": fs.truncateSync(file, Buffer.byteLength(first)); break;
@@ -86,23 +86,16 @@ export function compareQuiet(eager: typeof shipOnce) {
           if (change === "clock forward") now += 120_000;
           if (change === "restart") b.opts.cache = {};
           if (change.endsWith("failure")) {
-            // An explicit admission must bypass an existing idle deadline.
-            a.opts.files = b.opts.files = [file];
             failing = true;
             await tick();
-            compare();
             failing = false;
-            delete a.opts.files;
-            delete b.opts.files;
           }
       }
       await tick();
       if (change === "append twice") fs.appendFileSync(file, line(3));
-      if (["new file", "deep folder", "restart", "clock backward", "clock forward"].includes(change)) compare();
       for (let i = 1; i < 6; i++) await tick();
       // A newly eligible pre-cutoff file has no checkpoint, so all three lines enter together.
       expect(a.rows.length - before).toBe(change === "pre-cutoff" ? 3 : change === "append twice" ? 2 : 1);
-      compare();
     });
   }
 }

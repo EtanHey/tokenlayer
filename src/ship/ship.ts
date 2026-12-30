@@ -2,7 +2,7 @@ import { retainSessionRow } from "../lib/session-retention";
 import { redactText } from "../lib/redact";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, openSync, readSync, statSync, type Stats } from "node:fs";
-import { folderReader, isSessionPath, registryReader, type DiscoveryCache, type Entry } from "./discovery";
+import { folderReader, isSessionPath, registryReader, type DiscoveryCache } from "./discovery";
 import { join, resolve, sep } from "node:path";
 import { RAW_BYTES, type ClickHouse } from "../lib/clickhouse";
 import { redactArchiveLine } from "./archive-redact";
@@ -83,7 +83,7 @@ export const ownsSessionPath = (path: string, compressed: boolean, plainExists =
   isSessionPath(path, compressed) && (path === logicalSessionPath(path) || !plainExists(logicalSessionPath(path)));
 
 export function listJsonl(dir: string, compressed = false, read = folderReader(undefined, Date.now),
-  onError?: (code: string) => void, reportForFiles?: readonly string[], found?: Map<string, Entry>): string[] {
+  onError?: (code: string) => void, reportForFiles?: readonly string[]): string[] {
   const out: string[] = [];
   function visit(folder: string) {
     let entries;
@@ -102,10 +102,7 @@ export function listJsonl(dir: string, compressed = false, read = folderReader(u
     for (const e of entries) {
       const p = join(folder, e.name);
       if (e.isDirectory()) visit(p);
-      else if (ownsSessionPath(p, compressed)) {
-        found?.set(p, e);
-        out.push(p);
-      }
+      else if (ownsSessionPath(p, compressed)) out.push(p);
     }
   }
   visit(dir);
@@ -192,13 +189,6 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
       if (time < p.verified || time - p.verified >= VERIFY_INTERVAL_MS) prefixes.delete(path);
     }
   }
-  // Slots belong to a cached listing. Relisting a changed folder admits every name immediately.
-  const time = now();
-  const elapsed = time - (cache.lastPass ?? time);
-  if (elapsed < 0 || elapsed >= 60_000) cache.folders = undefined;
-  cache.lastPass = time;
-  const turn = cache.turn = (cache.turn ?? 0) + 1;
-  let slot = 0;
   const readFolder = folderReader(opts.cache, now);
   let zstd: string | null | undefined;
   const spawn = opts.zstd?.spawn ?? ((path: string) => spawnZstd(path, zstd!));
@@ -241,8 +231,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
 
   try {
     for (const root of opts.roots) {
-      const found = opts.cache && new Map<string, Entry>();
-      for (const physical of listJsonl(root.dir, root.kind === "codex", readFolder, countFolder, opts.files, found)) {
+      for (const physical of listJsonl(root.dir, root.kind === "codex", readFolder, countFolder, opts.files)) {
         if (opts.shouldStop?.() || result.lines >= (opts.maxLines ?? Infinity)) {
           if (failures.length) throw new AggregateError(failures, "ship failed for some files");
           return result;
@@ -250,10 +239,6 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
         if (opts.files && !opts.files.includes(physical)) continue;
         const path = logicalSessionPath(physical);
         const failure = state.failures?.[path];
-        const entry = found?.get(physical);
-        const due = entry?.due;
-        if (due && due > turn && !failure && !opts.files) continue;
-        if (entry) entry.due = undefined;
         const retryAt = failure?.nextRetryAt;
         const admissionNow = now();
         // A future clock jump or foreign writer must not defer a file beyond the cap.
@@ -293,12 +278,6 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           if (opts.fileFailureBackoff) deferFailure(path, "file", error.name, error.message, !failure || failure.statOnly);
           continue;
         }
-        // Only unchanged or pre-cutoff files qualify. Never postpone a failed read or replay.
-        const idle = () => {
-          if (entry && admissionNow - Math.max(st.mtimeMs, st.ctimeMs) > 86_400_000) {
-            entry.due = turn + (due ? 6 : 1 + slot++ % 6);
-          }
-        };
         // Restore only unacknowledged mutations if processing this file fails.
         let inserting = false;
         let goodCheckpoint = state.files[path];
@@ -324,10 +303,9 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           const admittedRetry = opts.fileFailureBackoff && failure && !failure.statOnly;
           if (!cp && !opts.files?.includes(physical) && !state.legacyReplay?.includes(path) && !admittedRetry && opts.sinceMs !== undefined && st.mtimeMs < opts.sinceMs) {
             if (failure?.statOnly) clearFailure();
-            idle();
             continue;
           }
-          if (compressed && cp?.compressed?.complete && cp.compressed.size === st.size && cp.birthtimeMs !== undefined && matchesIdentity(cp, st) && cp.mtimeMs === st.mtimeMs && cp.ctimeMs === st.ctimeMs && !replay) { clearFailure(); idle(); continue; }
+          if (compressed && cp?.compressed?.complete && cp.compressed.size === st.size && cp.birthtimeMs !== undefined && matchesIdentity(cp, st) && cp.mtimeMs === st.mtimeMs && cp.ctimeMs === st.ctimeMs && !replay) { clearFailure(); continue; }
           const packedHash = compressed ? await (opts.zstd?.fingerprint ?? compressedHash)(physical) : undefined;
           const decoded = compressed ? await inspectZstd(physical, cp?.offset ?? 0, spawn, maxRecordBytes) : undefined;
           const size = decoded?.size ?? st.size;
@@ -368,7 +346,6 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             if (st.size === 0) { clearFailure(); continue; }
           } else if (stable && (!cp.verifyPrefix || warm) && st.size === cp.offset
             && st.mtimeMs === cp.mtimeMs && st.ctimeMs === cp.ctimeMs) {
-            if (!cp.verifyPrefix) idle();
             continue;
           }
 

@@ -128,17 +128,14 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
 
 Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics: [Cursor source](cursor.md).
 
-- Each daemon pass checks every known folder. It lists a folder again when its
+- Each daemon pass stats every known folder and transcript, except a file that waits up to 30 minutes after a failure
+  and, without the `zstd` program, a compressed one. It lists a folder again when its
   identity or metadata changes. It samples metadata before listing and discards listings from
-  the last two seconds of folder changes. New files and new nested folders stay eligible on the next pass.
-- The daemon checks active transcripts every pass (normally ten seconds). When both modification
-  and metadata change times are more than a day old, unchanged and pre-cutoff files can wait
-  six passes between checks. An append to an idle file may take about a minute to be noticed.
-  **Data written and then removed between checks can be lost.** For idle files this window
-  widens from about ten seconds to about a minute. Once the daemon sees recent activity,
-  it checks the file every pass again. A slow pass or outage can extend these intervals.
-  Failed files retain their separate retry delay of up to 30 minutes. The schedule lives
-  only in cached folder listings. A restart, backfill or daily aggregation starts with a full walk.
+  the last two seconds of folder changes. New files and appends stay eligible on the next pass.
+  A restart, backfill or daily aggregation starts with a full walk.
+  Data written and then removed between checks can be lost. Checking idle files once every
+  six passes would widen this window from about ten seconds to about a minute, so even files
+  untouched for a day keep the normal polling interval.
 - Cursor and Kiro each refresh their T3 lookup on the first new or changed transcript in a pass,
   or after ten minutes on idle sources. A registry-only change can leave an existing row with an
   old or unknown workspace or a native Kiro label until refresh. Changed files use fresh data.

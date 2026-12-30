@@ -38,11 +38,12 @@ test("one zstd lookup per pass across packed files, including both decodes and r
   } finally { lookup.mockRestore(); }
 });
 
-test("an active append followed by truncation between polls must reach the store", async () => {
+test.each([5000, 2 * 86_400_000])("an append visible for one poll survives truncation (age %i ms)", async age => {
   const { root, opts, rows } = fixture();
   const file = join(root, "old.jsonl");
-  opts.now = () => Date.now() + 5000;
+  opts.now = () => Date.now() + age;
   fs.writeFileSync(file, "{}\n");
+  await shipOnce(opts);
   await shipOnce(opts);
   await shipOnce(opts);
   fs.appendFileSync(file, '{"n":1}\n');
@@ -69,7 +70,7 @@ test("quiet passes avoid rollback copies for unchanged checkpoints", async () =>
 
 const day = 86_400_000;
 
-test("each old file gets one check every six passes, active files and folders get every pass", async () => {
+test("each pass checks old and active files and every folder", async () => {
   const { root, opts } = fixture();
   let now = Date.now() + 2 * day;
   opts.now = () => now;
@@ -92,20 +93,13 @@ test("each old file gets one check every six passes, active files and folders ge
   await shipOnce(opts);
   const stats = spyOn(fs, "statSync");
   try {
-    for (let cycle = 0; cycle < 2; cycle++) {
-      const visits: string[] = [];
-      for (let pass = 0; pass < 6; pass++) {
-        stats.mockClear();
-        seen.length = 0;
-        now += 10_000;
-        await shipOnce(opts);
-        for (const dir of [root, sub]) expect(stats.mock.calls.some(([p]) => p === dir)).toBe(true);
-        for (const p of active) expect(seen).toContain(p);
-        const checks = seen.filter(p => old.includes(p));
-        expect(checks).toHaveLength(4);
-        visits.push(...checks);
-      }
-      expect(visits.sort()).toEqual([...old].sort());
+    for (let pass = 0; pass < 6; pass++) {
+      stats.mockClear();
+      seen.length = 0;
+      now += 10_000;
+      await shipOnce(opts);
+      for (const dir of [root, sub]) expect(stats.mock.calls.some(([p]) => p === dir)).toBe(true);
+      expect(seen.sort()).toEqual([...old, ...active].sort());
     }
   } finally { stats.mockRestore(); }
 });
