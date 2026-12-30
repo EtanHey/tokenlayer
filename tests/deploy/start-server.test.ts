@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer } from '../../scripts/deploy/deploy';
 
-test('startServer enables jemalloc mapping reuse for ClickHouse', async () => {
+test('startServer enables jemalloc mapping reuse and an arena for large blocks for ClickHouse', async () => {
   const root = mkdtempSync(join(tmpdir(), 'deploy-server-'));
   try {
     const config = join(root, '.config/tokenlayer');
@@ -14,7 +14,7 @@ test('startServer enables jemalloc mapping reuse for ClickHouse', async () => {
     writeFileSync(binary, '#!/bin/sh\nprintf %s "$MALLOC_CONF" > "$0.conf"\n', { mode: 0o700 });
 
     expect(await startServer(binary, root).exited).toBe(0);
-    expect(readFileSync(binary + '.conf', 'utf8')).toBe('retain:true');
+    expect(readFileSync(binary + '.conf', 'utf8')).toBe('retain:true,oversize_threshold:8388608');
   } finally {
     rmSync(root, { recursive: true });
   }

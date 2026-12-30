@@ -418,8 +418,9 @@ LIMIT 50
 - The shared M1 Pro has 32 GiB of RAM. ClickHouse caps tracked memory at the smaller of 8 GiB and 25% of RAM
   and allows up to 12 concurrent queries.
   Mark and uncompressed caches are limited to 256 and 64 MiB. RSS may exceed tracked memory.
-  At the next server start, `MALLOC_CONF=retain:true` lets jemalloc reuse mappings because macOS can hold
-  pages after a partial unmap. `SYSTEM RELOAD CONFIG` does not apply this setting.
+  At the next server start, `MALLOC_CONF` applies. `retain:true` lets jemalloc reuse mappings because macOS can hold
+  pages after a partial unmap; `oversize_threshold:8388608` keeps blocks of 8 MiB and more in an arena of their own,
+  where small ones cannot split them. `SYSTEM RELOAD CONFIG` does not apply either setting.
 - The shared reader gets 5 GiB across at most 8 queries, with two processing threads per query.
 - Each reader query is capped at 2 GiB (`max_memory_usage`). A caller may lower the cap, but may not raise it or set 0
   (ClickHouse refuses with code 452).

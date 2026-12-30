@@ -117,8 +117,9 @@ export function startServer(binary: string, root = home) {
   const proc = Bun.spawn([binary, 'server', `--config-file=${join(root, '.config/tokenlayer', 'clickhouse.xml')}`], {
     env: {
       ...process.env,
-      // macOS can hold pages after a partial unmap. Let jemalloc reuse the mapping instead.
-      MALLOC_CONF: 'retain:true',
+      // macOS can hold pages after a partial unmap. Let jemalloc reuse the mapping instead, and keep blocks of 8 MiB and
+      // more in an arena of their own, where small ones cannot split them.
+      MALLOC_CONF: 'retain:true,oversize_threshold:8388608',
       CLICKHOUSE_WATCHDOG_ENABLE: '0',
       CLICKHOUSE_PASSWORD_SHA256: createHash('sha256').update(password).digest('hex'),
     },
