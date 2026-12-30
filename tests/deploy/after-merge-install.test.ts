@@ -296,6 +296,7 @@ describe('apply', () => {
     try {
       const hooks = join(home, '.golems/current/scripts/hooks');
       mkdirSync(hooks, { recursive: true });
+      writeFileSync(join(home, 'df'), `#!/bin/sh\necho header\necho "disk 100 60 ${free}"\n`, { mode: 0o700 });
       writeFileSync(join(hooks, 'proc_identity.py'), 'def start_token(pid): return "fixture-" + str(pid)');
       if (fixture.next) writeFileSync(next, fixture.next);
       if (owner) {
@@ -313,12 +314,11 @@ describe('apply', () => {
           return { code: 0, out: '' };
         }
         const shell = spawnSync('/bin/bash', ['-c', `
-df() { echo header; echo "disk 100 60 ${free}"; }
 mkdir() { echo mkdir >> "$HOME/operations"; command mkdir "$@"; }
 rmdir() { echo rmdir >> "$HOME/operations"; command rmdir "$@"; }
 ${script}`], {
           encoding: 'utf8',
-          env: { HOME: home, PATH: '/bin:/usr/bin', GOLEMS_HEAVY_SUITE_HELD: held },
+          env: { HOME: home, PATH: `${home}:/bin:/usr/bin`, GOLEMS_HEAVY_SUITE_HELD: held },
         });
         if (kind === 'apply' && takeCode === undefined) {
           takeCode = shell.status;
@@ -373,8 +373,15 @@ ${script}`], {
     expect(await lockRun(undefined, undefined, 40, { next })).toMatchObject({
       ok: false, takeCode: 3, steps: 0, operations: [], next,
     });
-    expect(await lockRun(undefined, undefined, 40, { next: 'tokenlayer-after-merge' }))
-      .toMatchObject({ ok: true, next: '' });
+    expect(await lockRun(undefined, undefined, 27, { next: 'tokenlayer-after-merge\n' }))
+      .toMatchObject({ ok: true, next: '', remains: false });
+  });
+
+  test('standalone keeps its reservation when disk space is too low', async () => {
+    const next = 'tokenlayer-after-merge\n';
+    expect(await lockRun(undefined, undefined, 26, { next })).toMatchObject({
+      ok: false, takeCode: 5, steps: 0, operations: ['mkdir', 'rmdir'], remains: false, next,
+    });
   });
 
   test('a second adopted installer leaves the first marker alone', async () => {
