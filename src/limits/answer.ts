@@ -3,6 +3,7 @@ import { currentReadings, pairedWeeklyReset } from "../fable/current-readings";
 import type { ResetState } from "../fable/reset";
 import { claudeReading } from "../usage/claude-meter";
 import type { readVendorSnapshot } from "../dashboard/vendors";
+import { toMs as hubTime } from "../dashboard/overview";
 import { claudeLiveSQL, vendorLiveSQL, toMs, type ClaudeRow, type VendorRow } from "../forecast/history";
 import type { ClickHouse } from "../lib/clickhouse";
 import { authBlocked } from "../lib/credential-serving";
@@ -98,6 +99,12 @@ const accountsKey = (accounts: string[]) => [...accounts].sort().join();
 export type Plan = { at: number; empty_at: number | null; accounts: { account: string; weekly: Own; fable: Own }[] };
 type Own = ReturnType<typeof alone> & Omit<ReturnType<typeof forecast>["own"][number], "account">;
 
+/** A missing reset gives the forecast no time to wait for. */
+export function fiveHourUntil(five: ReturnType<Source["quota"]>, now: number) {
+  const end = hubTime(five.reset);
+  return end > now && (five.status === "rejected" || Number(five.utilization) >= 1) ? end : null;
+}
+
 function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: number, usualOf: UsualOf) {
   let state: ResetState | undefined;
   try { state = source.state(); } catch { /* Unknown mode uses the earliest reset. */ }
@@ -144,7 +151,9 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
           else last.reset = reset;
         }
       }
-      const cool = Math.max(0, ...(c.cooldowns ?? []).filter(x => x.scope === "credential").map(x =>
+      const retry = hubTime(c.next_retry_after);
+      const five = fiveHourUntil(source.quota(own.account.quota, "5h"), now);
+      const cool = Math.max(five ?? 0, retry > now ? retry : 0, ...(c.cooldowns ?? []).filter(x => x.scope === "credential").map(x =>
         Math.max(Date.parse(x.retry_at ?? "") || 0, now + (x.remaining_seconds ?? 0) * 1000)));
       const saved = savedBy(nameOf(c), id);
       const series = { account, rows: samples, selected, cool, saved, all };
