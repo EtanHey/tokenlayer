@@ -16,7 +16,7 @@ function mock(answer: (c: Call) => number | undefined = () => undefined) {
   const exec: Exec = async (mac, script, kind, id) => {
     const c = { mac, kind, id, script };
     calls.push(c);
-    const code = answer(c) ?? (kind === 'probe' && script.includes('$MARK/') && !script.includes('touch') ? 1 : 0);
+    const code = answer(c) ?? (kind === 'probe' && script.includes(`[[ -f "$MARK/${id}" ]]`) ? 1 : 0);
     return { code, out: '' };
   };
   return { calls, exec };
@@ -24,7 +24,7 @@ function mock(answer: (c: Call) => number | undefined = () => undefined) {
 const lines: string[] = [];
 const quiet = { log: (l: string) => lines.push(l), self: '/repo' };
 
-async function interrupted(id: string, setup: string, busy = false) {
+async function interrupted(id: string, setup: string, busy = false, original = true) {
   const home = mkdtempSync(join(tmpdir(), 'installer-rollback-'));
   const tl = join(home, '.config/tokenlayer');
   const deploy = join(tl, 'app', o.sha, 'scripts/deploy');
@@ -33,23 +33,35 @@ async function interrupted(id: string, setup: string, busy = false) {
     for (const dir of [deploy, agents, join(tl, 'backups')]) mkdirSync(dir, { recursive: true });
     writeFileSync(join(agents, 'com.tokenlayer.hubupdate.plist'), 'original');
     writeFileSync(join(tl, 'backups/clickhouse.xml.old'), 'obsolete');
-    writeFileSync(join(tl, 'clickhouse.xml'), 'original');
+    if (original) writeFileSync(join(tl, 'clickhouse.xml'), 'original');
     writeFileSync(join(deploy, 'setup.sh'), '#!/bin/bash\n' + setup, { mode: 0o700 });
     const log: string[] = [];
     const exec: Exec = async (_, script, kind, step) => {
       if (step !== id) return { code: 0, out: '' };
-      if (kind === 'probe' && script.includes('[[ -f "$MARK/')) return { code: 1, out: '' };
-      const r = spawnSync('/bin/bash', ['-c', script.replace('\nSELF=', `
+      if (kind === 'probe' && script.includes(`[[ -f "$MARK/${id}" ]]`)) return { code: 1, out: '' };
+      const r = spawnSync('/bin/bash', ['-c', script.replace('\nSELF=', () => `
         chq() { echo 42; }
         launchctl() { return 1; }
         drift_state() { echo DRIFT; }
         interval_sample() { [[ ${busy} == false || ! -d $B ]]; }
         sleep() { :; }
-        SELF=`)], { env: { HOME: home }, encoding: 'utf8' });
+        export fixture_pid=$$
+        SELF=`) + '\nexit $?'], { env: { HOME: home }, encoding: 'utf8' });
       return { code: r.status ?? 137, out: (r.stdout + r.stderr).trim() };
     };
     const result = await run({ ...o, apply: true, self: '/repo', log: l => log.push(l), exec });
     expect(result.failed?.id).toBe(id);
+    const backup = log.join('\n').match(/cp -p "\$HOME\/(.+?\/clickhouse\.xml)"/)?.[1];
+    if (backup) {
+      expect(readFileSync(join(home, backup), 'utf8')).toBe('original');
+      const first = log.join('\n');
+      log.length = 0;
+      writeFileSync(join(deploy, 'setup.sh'), '#!/bin/bash\nexit 1');
+      expect((await run({ ...o, apply: true, self: '/repo', log: l => log.push(l), exec })).failed?.id).toBe(id);
+      expect(log.join('\n')).not.toContain('SYSTEM RELOAD CONFIG');
+      expect(readFileSync(join(home, backup), 'utf8')).toBe('original');
+      return first;
+    }
     return log.join('\n');
   } finally { rmSync(home, { recursive: true, force: true }); }
 }
@@ -64,6 +76,33 @@ test('rollback excludes obsolete XML on an early config failure', async () => {
   const text = await interrupted('m1-clickhouse-config', 'echo configureClient-failed; exit 1');
   expect(text).toContain('configureClient-failed');
   expect(text).not.toContain('SYSTEM RELOAD CONFIG');
+});
+
+test('a first install without a prior XML warns without offering a restore', async () => {
+  const text = await interrupted('m1-clickhouse-config', 'echo new > "$HOME/.config/tokenlayer/clickhouse.xml"; exit 1', false, false);
+  expect(text).toContain('No verified backup');
+  expect(text).not.toContain('SYSTEM RELOAD CONFIG');
+});
+
+test('a killed apply still offers this attempt’s XML, even with another backup present', async () => {
+  const text = await interrupted('m1-clickhouse-config', `
+    cd "$HOME/.config/tokenlayer"
+    echo new > next && mv next clickhouse.xml
+    echo unrelated > backups/clickhouse.xml.latest
+    [[ $PPID == "$fixture_pid" ]] && kill -KILL "$fixture_pid"`);
+  expect(text).toContain('FAILED (exit 137)');
+  expect(text).toContain(`backups/after-merge-${o.stamp}/config-`);
+  expect(text).toContain('SYSTEM RELOAD CONFIG');
+  expect(text).not.toContain('ls -t');
+});
+
+test('a killed job apply keeps rollback and says the change is uncertain', async () => {
+  const text = await interrupted('m1-hubupdate', `
+    echo changed > "$HOME/Library/LaunchAgents/com.tokenlayer.hubupdate.plist"
+    [[ $PPID == "$fixture_pid" ]] && kill -KILL "$fixture_pid"`);
+  expect(text).toContain('FAILED (exit 137)');
+  expect(text).toContain('m1-hubupdate may have changed');
+  expect(text).toContain('launchctl bootout');
 });
 
 test('installer output matches the base on success and after a changed pin fails verification', async () => {
