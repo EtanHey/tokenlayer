@@ -222,7 +222,9 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
 - Between full checks, readers can see the old text of a same-length middle edit alongside new lines under the old
   generation. A check reads the whole file, so it is due every ten minutes up to 8 MiB, and for a larger file every ten
   minutes per 8 MiB, at most a day (or at the next start of the shipper). The next full check replays the corrected file under a new
-  generation, so readers of the archive can see both versions.
+  generation, so readers of the archive can see both versions. If the file is replaced, cut short or deleted before that
+  check, the edited text never reaches the archive; the old text stays. That was already so within the ten minutes, and for
+  a large file the time in which it can happen is now longer.
 - A journal ahead of a surviving checkpoint on the same generation (a failed insert, or a stop between the
   journal write and the checkpoint) resumes from the acknowledged checkpoint once both prefixes verify; only the
   unacknowledged suffix re-ships. Before R8 this replayed the whole file from offset 0, so every network blip on
