@@ -13,7 +13,7 @@ import { generationJournal, readState, type saveState, type FileCheckpoint } fro
 import { boundedRowsBytes, MAX_SERIALIZED_BATCH_BYTES } from "../lib/row-size";
 import { recordLimit } from "./record-limit";
 import { readCompleteLines } from "./tail";
-import { compressedHash, inspectZstd, readZstd, type ZstdSpawner } from "./zst";
+import { compressedHash, inspectZstd, readZstd, spawnZstd, type ZstdSpawner } from "./zst";
 import { sanitizeOutput } from "../lib/egress";
 import { antigravityCwd, antigravitySession, isAntigravity, parseAntigravity } from "./antigravity";
 
@@ -190,6 +190,8 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
     }
   }
   const readFolder = folderReader(opts.cache, now);
+  let zstd: string | null | undefined;
+  const spawn = opts.zstd?.spawn ?? ((path: string) => spawnZstd(path, zstd!));
   const missing = new Set<string>();
   const cursorRegistry = registryReader(cache.cursor, opts.cursorT3StatePath, cursorWorkspaces, value => cache.cursor = value, now, missing);
   const kiroRegistry = registryReader(cache.kiro, opts.kiroT3StatePath, kiroT3Sessions, value => cache.kiro = value, now, missing);
@@ -254,7 +256,8 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
         const session = kiro ? kiroSession(root.dir, physical) : agy ? antigravitySession(root.dir, physical, root.kind) : "";
         if ((agy || kiro) && !session) continue;
         const compressed = physical.endsWith(".zst");
-        if (compressed && !Bun.which("zstd")) {
+        if (compressed && zstd === undefined) zstd = Bun.which("zstd");
+        if (compressed && !zstd) {
           if (!warnedMissingZstd) {
             opts.log?.(sanitizeOutput("warning: zstd CLI missing from PATH; skipping compressed rollouts (checkpoints unchanged)"));
             warnedMissingZstd = true;
@@ -304,7 +307,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           }
           if (compressed && cp?.compressed?.complete && cp.compressed.size === st.size && cp.birthtimeMs !== undefined && matchesIdentity(cp, st) && cp.mtimeMs === st.mtimeMs && cp.ctimeMs === st.ctimeMs && !replay) { clearFailure(); continue; }
           const packedHash = compressed ? await (opts.zstd?.fingerprint ?? compressedHash)(physical) : undefined;
-          const decoded = compressed ? await inspectZstd(physical, cp?.offset ?? 0, opts.zstd?.spawn, maxRecordBytes) : undefined;
+          const decoded = compressed ? await inspectZstd(physical, cp?.offset ?? 0, spawn, maxRecordBytes) : undefined;
           const size = decoded?.size ?? st.size;
           const decideHarness = () => {
             if (decoded) return detectHarness(root.kind, decoded.head);
@@ -456,7 +459,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           // Replay or reclassification may have moved the resume point back to zero.
           const onlyTail = decoded && cp.offset < decoded.size && decoded.lastLineEnd <= cp.offset;
           const batches = onlyTail ? [] : decoded
-            ? readZstd(physical, cp.offset, batchBytes, opts.zstd?.spawn, decoded.blocks, maxRecordBytes)
+            ? readZstd(physical, cp.offset, batchBytes, spawn, decoded.blocks, maxRecordBytes)
             : plainBatches(cp.offset);
           async function* boundedBatches() {
             for await (const chunk of batches) {
