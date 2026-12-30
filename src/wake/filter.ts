@@ -129,21 +129,24 @@ export function planReturns(threads: Stopped[], serving: Serving, woken: Woken, 
         : { thread, wake: false, since: new Date(until).toISOString(), reason: "has its message, but T3 did not start it at the announced time" };
     }
     if (!thread.latest) return leave("running again, or has gone on since");
+    // Leaving the agent alone does not undo its retry. Only a later return clears that failure.
+    const back = returned(thread, serving, woken), last = woken[thread.id];
+    const failed = "since" in back && last?.since === back.since && refusedAgain(thread, last);
+    if (failed) {
+      failedReturns.add(thread.model + " " + back.since);
+      // The controller can miss a short outage. Do not hold unrelated returns or cuts indefinitely.
+      if (Date.parse(serving.at) - thread.refusedAt < SERVED_MS) recent.add(thread.model);
+    }
     if (no) return leave(no);
     if (snoozedByHand(thread, now)) return leave("snoozed by somebody, not by T3");
-    const back = returned(thread, serving, woken);
     if ("why" in back) return { ...leave(back.why), ...(back.unsure ? { unsure: true } : {}) };
-    const last = woken[thread.id], t3 = t3Time(thread);
+    const t3 = t3Time(thread);
     if (last?.run === thread.run && last.outcome === "ended") return leave("somebody ended it");
     if (last?.run === thread.run && last.outcome === "unconfirmed") return { ...leave("continuation unconfirmed"), since: last.since };
     if (last?.since !== back.since) return t3 && now > t3 - T3_NEAR_MS && now < t3 + T3_SLACK_MS
       ? { thread, wake: false, since: back.since, reason: "left to T3, which may go on with it itself about now" }
       : { thread, wake: true, reason: "an account serves its model again", since: back.since };
-    // A later return would have given this retry a new since above. Peers can still carry older outages.
-    if (!refusedAgain(thread, last)) return { thread, wake: false, since: back.since, reason: "already woken after this return" };
-    failedReturns.add(thread.model + " " + back.since);
-    // The controller can miss a short outage. Do not hold unrelated returns or cuts indefinitely.
-    if (Date.parse(serving.at) - thread.refusedAt < SERVED_MS) recent.add(thread.model);
+    if (!failed) return { thread, wake: false, since: back.since, reason: "already woken after this return" };
     return { thread, wake: false, since: back.since, reason: "woken after this return and refused again; waits for the next return" };
   });
   const select = (room = BATCH): Verdict[] => first.map(v => {
