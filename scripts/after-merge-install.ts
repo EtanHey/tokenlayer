@@ -790,7 +790,6 @@ else
   if [[ -n $next && $next != *${LANE}* ]]; then echo "reserved for: $next"; exit 3; fi
   mkdir ~/.m1-heavy.lock 2>/dev/null || { echo "held by another lane"; exit 4; }
   echo "${LANE} took $(date +%H:%M)" >> ~/.m1-heavy.log
-  [[ -z $next ]] || : > ~/.m1-heavy.next
 fi
 free=$(df -g / | awk 'NR==2{print $4}')
 (( free >= 27 )) || {
@@ -800,7 +799,8 @@ free=$(df -g / | awk 'NR==2{print $4}')
     ${releaseSlot}
   fi
   echo "df -g / reads $free, under 27"; exit 5
-}`, 'apply', 'lock');
+}
+if (( ! adopted )) && [[ -n $next ]]; then : > ~/.m1-heavy.next || true; fi`, 'apply', 'lock');
     const adopted = /^adopted(?:\n|$)/.test(take.out);
     if (adopted) lockStatus = 'adopted from heavy-run (lane tokenlayer-install)';
     if (take.code !== 0) {
