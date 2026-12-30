@@ -280,7 +280,7 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
         }
         // Restore only unacknowledged mutations if processing this file fails.
         let inserting = false;
-        let goodCheckpoint = state.files[path] ? structuredClone(state.files[path]) : undefined;
+        let goodCheckpoint = state.files[path];
         const acknowledged = goodCheckpoint?.generation;
         try {
           // The reboot test seam can supply a synthetic checkpoint identity.
@@ -349,6 +349,8 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             continue;
           }
 
+          // Keep the acknowledged object for rollback. Only a working copy may be mutated below.
+          if (cp && cp === goodCheckpoint) cp = structuredClone(cp);
           // Take the entry out until this file succeeds. A retry must verify the complete prefix.
           prefixes?.delete(path);
           let tail: Buffer = Buffer.alloc(0);
