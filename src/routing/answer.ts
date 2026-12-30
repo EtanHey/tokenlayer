@@ -164,8 +164,10 @@ function cardOf(a: HubAccount, to: Map<string, string | null>, sure: boolean, pl
   const own = plan?.accounts.find(x => x.account === a.key), w = own?.weekly, f = own?.fable;
   const all = [...to.keys()], mine = all.filter(m => to.get(m) === a.key);
   const empty = w?.left === 0, wide = paused(a, now);
-  const until = wide.length && wide.every(p => p.until !== null) ? Math.max(...wide.map(p => p.until!)) : null;
-  const out: Card["out"] = a.gone ? null : empty ? { why: "empty", until: w!.reset } : a.five !== null && a.five > now ? { why: "five", until: a.five }
+  const five = a.five !== null && a.five > now ? a.five : null;
+  const latest = Math.max(now, ...wide.map(p => p.until ?? now));
+  const until = five !== null || wide.every(p => p.until !== null) ? latest : null;
+  const out: Card["out"] = a.gone ? null : empty ? { why: "empty", until: w!.reset } : five !== null && five >= latest ? { why: "five", until: five }
     : wide.length ? { why: "paused", until } : a.out ? { why: "out", until: null } : null;
   return { key: a.key, name: a.name, handle: a.handle, gone: a.gone,
     serves: a.gone ? "none" : !sure || !all.length ? null : mine.length === all.length ? "all" : mine.length ? namesOf(mine, all) : "none", out,
