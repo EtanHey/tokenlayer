@@ -3,6 +3,9 @@ import * as fs from "node:fs";
 import { join } from "node:path";
 import { shipOnce, type ShipOptions } from "../../src/ship/ship";
 import { loadState } from "../../src/ship/state";
+import { compareQuiet } from "./quiet-cases";
+
+compareQuiet(shipOnce);
 
 function fixture() {
   fs.mkdirSync(".local", { recursive: true });
