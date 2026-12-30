@@ -48,11 +48,16 @@ export const runner: Runner = ([command, ...args], timeout = 15000, extra = {}, 
   child.stdout!.on("data", (chunk: string) => { size += chunk.length; if (size > MAX_OUTPUT) stop("ENOBUFS"); else out += chunk; });
   // A lock scan can exit 1 both for no matches and for an unreadable path.
   // Wait for both pipes in that case and retain only whether lsof warned.
-  if (scan) child.stderr!.on("data", () => { failure ??= "LSOF_WARNING"; });
+  let warned = false;
+  if (scan) child.stderr!.on("data", () => { warned = true; });
   else child.stderr!.resume();
   child.on("exit", status => {
     if (settled) return;
-    const done = () => settle(failure ? Object.assign(Error("command_failure"), { code: failure }) : status === 0 ? undefined : Object.assign(Error("command_failure"), { status }));
+    const done = () => {
+      if (failure) return settle(Object.assign(Error("command_failure"), { code: failure }));
+      if (warned) return settle(Object.assign(Error("command_failure"), { code: "LSOF_WARNING", status }));
+      settle(status === 0 ? undefined : Object.assign(Error("command_failure"), { status }));
+    };
     if (scan) {
       clearTimeout(timer); clearTimeout(kill);
       deadline ??= setTimeout(abandonScan, 2_000);

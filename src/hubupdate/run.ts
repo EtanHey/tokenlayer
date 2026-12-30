@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { connect } from "node:net";
@@ -197,7 +197,16 @@ class Run {
     try {
       output = await this.d.run(["lsof", "-t", "+w", ...args], 15_000, undefined, undefined, text => { output = text; });
     } catch (error) {
-      if ((error as { status?: number })?.status !== 1) return "unknown";
+      const failure = error as { status?: number; code?: string };
+      if (failure?.status !== 1) return "unknown";
+      if (failure.code === "LSOF_WARNING") {
+        // Only a formula scan can prove absence. Check after lsof so a newly created lock blocks recovery.
+        if (args.length === 1 && output === "") {
+          try { lstatSync(args[0]); }
+          catch (err) { if ((err as NodeJS.ErrnoException).code === "ENOENT") return "free"; }
+        }
+        return "unknown";
+      }
       if (output === "") return "free";
     }
     return /^\d+(?:\n\d+)*\n?$/.test(output) ? "held" : "unknown";
