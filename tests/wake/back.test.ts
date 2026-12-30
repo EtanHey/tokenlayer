@@ -166,6 +166,20 @@ test("a stale peer cannot report a missed retry, a fresh one can even with local
   m1.at = iso(now); await look(); await look(minute);
   expect(posts()).toHaveLength(2); expect(posts()[1]).toContain("on the M1 “Garden”");
 });
+test("a missing peer keeps its promise across a second return", async () => {
+  await look(); comeBack();
+  m1 = { byHand: { ...NOBODY, parked: 2, parkedKeys: ["a", "b"], titles: ["Named"], openKeys: ["c"] } };
+  await look();
+  expect(says()).toContain("“Named”");
+  now += hour; comeBack(); m1 = "gone";
+  await look(); await look(4 * minute);
+  expect(posts()[1]).toContain("The M1 could not be read");
+  m1 = { byHand: { ...NOBODY, titles: ["Garden", "Named"], openKeys: ["a", "c"] } };
+  await look(minute); await look(minute);
+  expect(posts()).toHaveLength(3);
+  expect(posts()[2]).toContain("on the M1 “Garden”");
+  expect(posts()[2]).not.toMatch(/Named|ACCOUNT IS BACK|more thread/);
+});
 test("a missing parked turn cannot be replaced by an unrelated manual thread", async () => {
   await look();
   const failed = { status: "failed", at: now - hour, ...shown[429](all(opus, "1h1m")) };

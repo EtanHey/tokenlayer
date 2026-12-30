@@ -171,6 +171,33 @@ for (const twice of [false, true]) test(`unseen restart too old stays report-onl
   expect(sent).toEqual([]);
 });
 
+for (const machine of ["m4", "m1"] as const) test(`the replay tally survives ${machine === "m4" ? "a failed post" : "a late read by the M4"}`, async () => {
+  const local = machine === "m4", job = local ? deps() : deps({ machine, other: undefined });
+  const poster = join(dir, "poster");
+  mkdirSync(poster);
+  writeFileSync(join(poster, "wake.json"), JSON.stringify({ inbox }));
+  const reader = deps({ dir: poster, server: () => "off", other: async () => readFileSync(join(dir, "wake-relaunch.json"), "utf8") });
+  await pass(job);
+  if (!local) await pass(reader);
+  t3State(state, [
+    { id: "old", runs: [{ ...cut(start - 1, "Server restarted"), began: start - minute }] },
+    { id: "new", runs: [cut(start + 369 * minute)] },
+  ]);
+  restart(360);
+  await pass({ ...job, cuts: () => { throw Error("unreadable"); } });
+  restart(370, WAIT_MS);
+  const replay = await pass(local ? { ...job, post: () => { throw Error("unwritable"); } } : job);
+  if (local) expect(replay.status.problem).toBe("the inbox could not be written");
+  expect(json("wake-relaunch.json").relaunch.cut).toBe(2);
+  await pass(job);
+  await pass(local ? job : reader);
+  await pass(local ? job : reader);
+  expect(sent).toEqual(["new"]);
+  const counts = posts().filter(line => !line.includes("could not read"));
+  expect(counts).toHaveLength(1);
+  expect(counts[0]).toContain("2 turns cut: 1 continued, 1 left out (1: unseen restart more than six hours earlier)");
+});
+
 test("an older replay cannot wake an unseen restart when its own interval is still unreadable", async () => {
   await pass(deps());
   const unreadable = deps({ cuts: () => { throw Error("unreadable"); } });
