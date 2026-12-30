@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { connect } from "node:net";
@@ -114,7 +114,10 @@ export async function run(d: Deps, t: Target): Promise<Result> {
   return withState(d, t, base, async (state, save) => {
     const r = new Run(d, t, state, base.mode === "enabled", base, save);
     const out = await r.decide();
-    out.timings = r.timings; state.last = out; save();
+    out.timings = r.timings;
+    // Preserve the interrupted run on disk until recovery can establish lock ownership.
+    if (out.decision === "command_still_running" && out.reason === "brew_lock_unknown") return out;
+    state.last = out; save();
     return out;
   });
 }
@@ -185,23 +188,34 @@ class Run {
   /** Homebrew holds an flock on <prefix>/var/homebrew/locks/<formula>.formula.lock while it installs or links. */
   async brewLock(rack: string): Promise<"held" | "free" | "unknown"> {
     const path = join(dirname(dirname(rack)), "var/homebrew/locks", `${this.t.formula}.formula.lock`);
-    try { return /^\d+$/m.test(await command(this.d.run, ["lsof", "-t", path])) ? "held" : "unknown"; }
-    catch (error) { return error instanceof CommandError && error.kind === "nonzero" ? "free" : "unknown"; } // lsof exits 1 when nobody has it open
+    return this.scanLocks([path]);
+  }
+
+  async scanLocks(args: string[]): Promise<"held" | "free" | "unknown"> {
+    // -t suppresses warnings unless +w follows it. macOS can return 1 even with PIDs.
+    let output = "";
+    try {
+      output = await this.d.run(["lsof", "-t", "+w", ...args], 15_000, undefined, undefined, text => { output = text; });
+    } catch (error) {
+      const failure = error as { status?: number; code?: string };
+      if (failure?.status !== 1) return "unknown";
+      if (failure.code === "LSOF_WARNING") {
+        // Only a formula scan can prove absence. Check after lsof so a newly created lock blocks recovery.
+        if (args.length === 1 && output === "") {
+          try { lstatSync(args[0]); }
+          catch (err) { if ((err as NodeJS.ErrnoException).code === "ENOENT") return "free"; }
+        }
+        return "unknown";
+      }
+      if (output === "") return "free";
+    }
+    return /^\d+(?:\n\d+)*\n?$/.test(output) ? "held" : "unknown";
   }
 
   async brewBusy(seen: Result): Promise<Result | undefined> {
     const prefix = dirname(dirname(Bun.which("brew") ?? "/opt/homebrew/bin/brew"));
-    const locks = join(prefix, "var/homebrew/locks");
-    const unknown = { ...seen, decision: "brew_busy", reason: "brew_lock_unknown" };
-    // -t suppresses warnings unless +w follows it. macOS can return 1 even with PIDs.
-    let output = "";
-    try {
-      output = await this.d.run(["lsof", "-t", "+w", "+d", locks], 15_000, undefined, undefined, text => { output = text; });
-    } catch (error) {
-      if ((error as { status?: number })?.status !== 1) return unknown;
-      if (output === "") return;
-    }
-    return /^\d+(?:\n\d+)*\n?$/.test(output) ? { ...seen, decision: "brew_busy", reason: "brew_locks_held" } : unknown;
+    const lock = await this.scanLocks(["+d", join(prefix, "var/homebrew/locks")]);
+    if (lock !== "free") return { ...seen, decision: "brew_busy", reason: lock === "held" ? "brew_locks_held" : "brew_lock_unknown" };
   }
 
   async decide(): Promise<Result> {
@@ -236,7 +250,7 @@ class Run {
     if (!this.d.env[t.accessKeyVar]) return { ...seen, decision: "busy_unknown", reason: "access_key_missing" };
     const g = await gate(this.d, t, key, this.gateOptions());
     if (g.verdict !== "idle") return { ...seen, decision: g.verdict, reason: g.reason, gate: g };
-    if (!enabled) return { ...seen, decision: "would_upgrade_now", reason: g.reason, gate: g };
+    if (!enabled) return (await this.brewBusy({ ...seen, gate: g })) ?? { ...seen, decision: "would_upgrade_now", reason: g.reason, gate: g };
     // If the running version fails the probe too, the probe (quota, upstream) is the problem, not the new version.
     if (!(await this.probe())) return { ...seen, decision: "probe_baseline_failed", reason: "probe_failed_on_running_version", gate: g };
     return this.upgrade({ ...seen, gate: g }, rack, v.installed, v.available, v.kegs, pid, key);

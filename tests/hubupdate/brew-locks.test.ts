@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { runner, type Runner } from "../../src/hubupdate/probe";
 import { flockLock, run } from "../../src/hubupdate/run";
-import { flat, setup as setupWorld, state, type World } from "./world";
+import { flat, seed, setup as setupWorld, state, type World } from "./world";
 
 const dirs: string[] = [];
 const setup = (enabled = true) => setupWorld(enabled, w => dirs.push(w.dir));
@@ -12,6 +12,79 @@ afterEach(() => {
 });
 
 const scans = (w: World) => w.calls.filter(a => a.includes("+d"));
+
+function formulaLock(w: World, dir: string) {
+  const base = w.dispatch.bind(w);
+  w.dispatch = args => args[1] === "--cellar" ? join(dir, "Cellar/cliproxyapi") : base(args);
+  const locks = join(dir, "var/homebrew/locks");
+  mkdirSync(locks, { recursive: true });
+  return join(locks, "cliproxyapi.formula.lock");
+}
+
+test("recovery can discard a partial save when the formula lock is missing", async () => {
+  const { w, target, dir } = await setup();
+  const path = formulaLock(w, dir);
+  seed(dir, { journal: { id: "partial", step: "saving", startedAt: new Date(w.clock).toISOString(), from: w.linked, to: "8.0.70" } });
+  const env = Bun.which("lsof") ? undefined : { PATH: dir };
+  if (env) writeFileSync(join(dir, "lsof"), '#!/bin/sh\necho "lsof: status error on $3: No such file or directory" >&2\nexit 1\n', { mode: 0o700 });
+  const scan: Runner = (args, timeout, extra, spawn, output) => {
+    if (args[0] !== "lsof") return w.run(args, timeout, extra, spawn);
+    expect(args.at(-1)).toBe(path);
+    return runner(args, timeout, env, spawn, output);
+  };
+  expect(await run(w.deps({ run: scan }), target)).toMatchObject({ decision: "recovered", reason: "discarded_partial_save" });
+  expect(state(dir).journal).toBeUndefined();
+});
+
+for (const [scenario, script] of [
+  ["exit 2", "exit 2"],
+  ["warning and exit 2", "echo warning >&2\nexit 2"],
+  ["existing lock", "echo warning >&2\nexit 1"],
+  ["lock appears during scan", ': > "$3"\necho warning >&2\nexit 1'],
+  ["invalid parent", "echo warning >&2\nexit 1"],
+]) {
+  test(`recovery preserves the partial save after the child exits: ${scenario}`, async () => {
+    const { w, target, dir } = await setup();
+    const path = formulaLock(w, dir);
+    if (scenario === "existing lock") writeFileSync(path, "");
+    if (scenario === "invalid parent") {
+      const locks = join(dir, "var/homebrew/locks");
+      rmSync(locks, { recursive: true });
+      writeFileSync(locks, "");
+    }
+    const startedAt = new Date(w.clock).toISOString();
+    seed(dir, { journal: { id: "partial", step: "saving", startedAt, from: w.linked, to: "8.0.70",
+      child: { pid: 700, cmd: "ditto", since: startedAt } } });
+    const saved = join(target.stateDir, "state.json");
+    const before = readFileSync(saved, "utf8");
+    const backup = join(target.stateDir, "backups", "partial");
+    mkdirSync(backup, { recursive: true });
+    writeFileSync(join(backup, "config"), "original");
+    writeFileSync(join(dir, "lsof"), "#!/bin/sh\n" + script, { mode: 0o700 });
+    const scan: Runner = (args, timeout, env, spawn, output) => args[0] === "lsof"
+      ? runner(args, timeout, { PATH: dir }, spawn, output) : w.run(args, timeout, env, spawn);
+    expect(await run(w.deps({ run: scan }), target)).toMatchObject({ decision: "command_still_running", reason: "brew_lock_unknown" });
+    expect(readFileSync(saved, "utf8")).toBe(before);
+    expect(readFileSync(join(backup, "config"), "utf8")).toBe("original");
+    expect(w.mutations()).toEqual([]);
+  });
+}
+
+test("a quiet dry run still recommends upgrading without starting a journal", async () => {
+  const { w, target, dir } = await setup(false);
+  expect(await run(w.deps(), target)).toMatchObject({ decision: "would_upgrade_now", reason: "in_flight_zero_window" });
+  expect(state(dir).journal).toBeUndefined();
+  expect(w.mutations()).toEqual([]);
+});
+
+test("dry run notices a holder that arrived during the idle wait", async () => {
+  const { w, target } = await setup(false);
+  const base = w.dispatch.bind(w);
+  w.dispatch = args => args.includes("+d") && w.polls > 0 ? "456\n" : base(args);
+  expect(await run(w.deps(), target)).toMatchObject({ decision: "brew_busy", reason: "brew_locks_held" });
+  expect(scans(w)).toHaveLength(2);
+  expect(w.mutations()).toEqual([]);
+});
 
 test("scan fails closed when a helper inherits stderr after lsof exits", async () => {
   const { w, target, dir } = await setup();

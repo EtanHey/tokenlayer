@@ -120,7 +120,7 @@ test("B1: Homebrew's own formula lock blocks recovery and blocks a new upgrade",
   const a = await setup(true); seed(a.dir, { journal: { id: "x", from: "8.0.64", to: "8.0.70", step: "upgrading", startedAt: "2026-11-15T07:59:00.000Z", updatedAt: "2026-11-15T07:59:00.000Z" } });
   a.w.brewLock = true;
   expect(await run(a.w.deps(), a.target)).toMatchObject({ decision: "command_still_running", reason: "brew_lock_held" }); expect(a.w.mutations()).toEqual([]);
-  expect(a.w.calls.find(c => c[0] === "lsof" && c[1] === "-t")).toEqual(["lsof", "-t", "/var/homebrew/locks/cliproxyapi.formula.lock"]);
+  expect(a.w.calls.find(c => c[0] === "lsof" && c[1] === "-t")).toEqual(["lsof", "-t", "+w", "/var/homebrew/locks/cliproxyapi.formula.lock"]);
   const b = await setup(true, w => { w.brewLock = true; });
   expect((await run(b.w.deps(), b.target)).decision).toBe("brew_busy"); expect(b.w.mutations()).toEqual([]);
   for (const d of [a.dir, b.dir]) rmSync(d, { recursive: true });
