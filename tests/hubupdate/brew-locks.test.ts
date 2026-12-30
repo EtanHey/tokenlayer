@@ -13,9 +13,45 @@ afterEach(() => {
 
 const scans = (w: World) => w.calls.filter(a => a.includes("+d"));
 
-for (const script of ["exit 2", "echo warning >&2\nexit 1"]) {
-  test(`recovery preserves the partial save after the child exits and lsof reports ${script}`, async () => {
+function formulaLock(w: World, dir: string) {
+  const base = w.dispatch.bind(w);
+  w.dispatch = args => args[1] === "--cellar" ? join(dir, "Cellar/cliproxyapi") : base(args);
+  const locks = join(dir, "var/homebrew/locks");
+  mkdirSync(locks, { recursive: true });
+  return join(locks, "cliproxyapi.formula.lock");
+}
+
+test("recovery can discard a partial save when the formula lock is missing", async () => {
+  const { w, target, dir } = await setup();
+  const path = formulaLock(w, dir);
+  seed(dir, { journal: { id: "partial", step: "saving", startedAt: new Date(w.clock).toISOString(), from: w.linked, to: "8.0.70" } });
+  const env = Bun.which("lsof") ? undefined : { PATH: dir };
+  if (env) writeFileSync(join(dir, "lsof"), '#!/bin/sh\necho "lsof: status error on $3: No such file or directory" >&2\nexit 1\n', { mode: 0o700 });
+  const scan: Runner = (args, timeout, extra, spawn, output) => {
+    if (args[0] !== "lsof") return w.run(args, timeout, extra, spawn);
+    expect(args.at(-1)).toBe(path);
+    return runner(args, timeout, env, spawn, output);
+  };
+  expect(await run(w.deps({ run: scan }), target)).toMatchObject({ decision: "recovered", reason: "discarded_partial_save" });
+  expect(state(dir).journal).toBeUndefined();
+});
+
+for (const [scenario, script] of [
+  ["exit 2", "exit 2"],
+  ["warning and exit 2", "echo warning >&2\nexit 2"],
+  ["existing lock", "echo warning >&2\nexit 1"],
+  ["lock appears during scan", ': > "$3"\necho warning >&2\nexit 1'],
+  ["invalid parent", "echo warning >&2\nexit 1"],
+]) {
+  test(`recovery preserves the partial save after the child exits: ${scenario}`, async () => {
     const { w, target, dir } = await setup();
+    const path = formulaLock(w, dir);
+    if (scenario === "existing lock") writeFileSync(path, "");
+    if (scenario === "invalid parent") {
+      const locks = join(dir, "var/homebrew/locks");
+      rmSync(locks, { recursive: true });
+      writeFileSync(locks, "");
+    }
     const startedAt = new Date(w.clock).toISOString();
     seed(dir, { journal: { id: "partial", step: "saving", startedAt, from: w.linked, to: "8.0.70",
       child: { pid: 700, cmd: "ditto", since: startedAt } } });
