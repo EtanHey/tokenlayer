@@ -30,6 +30,8 @@ export type Step = {
   markerValid?: string;
   /** Refuse to reload a running interval job before touching its files. */
   idleJob?: string;
+  /** Run-specific evidence written before the first possible job change. */
+  started?: string;
   /** Read-only. Its output is handed to verify and rollback as $BEFORE (a PID, a run count, the old pin). */
   capture?: string;
   apply: string[];
@@ -264,12 +266,12 @@ function launchJob(o: Options, mac: Mac, name: string, extra: Partial<Step> & { 
     apply: [
       'mkdir -m 700 -p "$B"',
       `backup ${plist}`,
-      drain ? `if plist_stale ${plist}; then action=repoint; else action=restart; fi; /opt/homebrew/bin/bun "$APP/scripts/deploy/jobs.ts" drain "$action"` :
+      drain ? `if plist_stale ${plist}; then action=repoint; else action=restart; fi; begin_change; /opt/homebrew/bin/bun "$APP/scripts/deploy/jobs.ts" drain "$action"` :
         // setup.sh reloads what it renders. Reload an unchanged plist too: an earlier run may have stopped before its reload.
         // But not while the job is running: the bootout would kill that run (for hubupdate, perhaps mid-upgrade).
         // A scan that failed before naming this job says nothing about its plist: stop, never render on a guess.
-        interval ? `state=$(drift_state ${name}); if [[ -z $state ]]; then echo "no drift result for ${name}: job left alone (setup.sh drift ${mac} shows why)"; exit 1; fi; wait_idle ${label} || exit 1; if [[ $state == DRIFT ]]; then "$APP/scripts/deploy/setup.sh" ${name} ${mac}; else ${reload}; fi` :
-        `if plist_stale ${plist}; then /opt/homebrew/bin/bun "$APP/scripts/deploy/pin.ts" repoint ${plist}; plutil -lint ${plist}; ${reload}; else ${restart}; fi`,
+        interval ? `state=$(drift_state ${name}); if [[ -z $state ]]; then echo "no drift result for ${name}: job left alone (setup.sh drift ${mac} shows why)"; exit 1; fi; wait_idle ${label} || exit 1; begin_change; if [[ $state == DRIFT ]]; then "$APP/scripts/deploy/setup.sh" ${name} ${mac}; else ${reload}; fi` :
+        `begin_change; if plist_stale ${plist}; then /opt/homebrew/bin/bun "$APP/scripts/deploy/pin.ts" repoint ${plist}; plutil -lint ${plist}; ${reload}; else ${restart}; fi`,
     ],
     verify: (absent ? `${absent} && exit 0\n` : '') + [
       current,
@@ -306,7 +308,7 @@ function rollupJob(o: Options): Step {
     ...s,
     // Loaded is not enough: a job that is also disabled is gone after the next login.
     markerValid: `${s.markerValid} && launchctl print ${ROLLUP} >/dev/null 2>&1 && ${ROLLUP_ENABLED}`,
-    apply: [`launchctl enable ${ROLLUP}`, ...s.apply],
+    apply: [`begin_change; launchctl enable ${ROLLUP}`, ...s.apply],
     verify: `${s.verify} && ${ROLLUP_ENABLED}`,
     checks: `${s.checks}; launchd does not list it as disabled`,
     rollback: `${STOP_ROLLUP}; cp -p "$B/${job('usage-daily')}.plist" "$LA/"; ${KEEP_ROLLUP_STOPPED}`,
@@ -337,9 +339,9 @@ function bundle(o: Options, mac: Mac, name: string, entry: string, extra: { from
       `if cmp -s "$TL/bin/.${name}.js.new" "${live}"; then changed=0; else changed=1; if [[ -e "${live}" || -L "${live}" ]]; then backup "${live}"; fi; fi`,
       ...(withTitles ? [
         `if [[ -e "${titles}" || -L "${titles}" ]]; then backup "${titles}"; fi`,
-        `mv -f "$TL/bin/.threads-m4.js.new" "${titles}"`,
+        `begin_change; mv -f "$TL/bin/.threads-m4.js.new" "${titles}"`,
       ] : []),
-      `if (( changed )); then mv "$TL/bin/.${name}.js.new" "${live}"; else rm "$TL/bin/.${name}.js.new"; echo "${name}.js unchanged"; fi`,
+      `if (( changed )); then begin_change; mv "$TL/bin/.${name}.js.new" "${live}"; else rm "$TL/bin/.${name}.js.new"; echo "${name}.js unchanged"; fi`,
       // Exclude every run started through this sample, even one just after the rename.
       `interval_sample ${label} baseline > "$B/${label}.runs" || exit 1`,
       `if (( changed )); then launchctl kickstart "$D/${label}"; fi`,
@@ -372,6 +374,12 @@ export function drift(mac: Mac, allowClickhouse: boolean) {
 
 /** The steps, in the order they run. Every M1 step runs here; every M4 step over ssh macbook-pro. */
 export function plan(o: Options): Step[] {
+  return buildPlan(o, '');
+}
+
+function buildPlan(o: Options, attempt: string): Step[] {
+  // Only the read-only preview retains the historical example. An apply never selects by mtime.
+  const xml = attempt ? `"$B/config-${attempt}/clickhouse.xml"` : '"$(ls -t ~/.config/tokenlayer/backups/clickhouse.xml.* | head -1)"';
   const checkoutDone = 'root_ready && [[ $(git -C "$REPO" rev-parse HEAD) == "$S" ]]';
   const snapshot = 'diff -rq -x node_modules -x .tokenlayer-commit "$APP" "$TL/ratchet-live" >/dev/null';
   const ratchetLoaded = '[[ -f "$MARK/m1-ratchet-live.loaded" && $(lf com.tokenlayer.ratchet-live program) == /opt/homebrew/bin/bun ]]';
@@ -417,7 +425,10 @@ export function plan(o: Options): Step[] {
       done: `[[ -d $APP ]] || exit 3; (cd "$APP" && /opt/homebrew/bin/bun -e "import { clickhouseConfig } from './scripts/deploy/deploy.ts'; import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === readFileSync(process.env.HOME + '/.config/tokenlayer/clickhouse.xml', 'utf8') ? 0 : 1)")`,
       capture: 'chq "SELECT uptime()"',
-      apply: ['"$APP/scripts/deploy/setup.sh" config'],
+      apply: [
+        ...(attempt ? [`B="$B/config-${attempt}"; mkdir -m 700 -p "$B"; if [[ -f "$TL/clickhouse.xml" ]]; then backup "$TL/clickhouse.xml"; fi`] : []),
+        '"$APP/scripts/deploy/setup.sh" config',
+      ],
       verify: 'settings_ok() {\n' + [
         `[[ $(chq "SELECT getSetting('max_memory_usage')") == ${2 * 1024 ** 3} ]]`,
         '[[ $(chq "SELECT getSetting(\'max_memory_usage_for_user\')") == 5368709120 ]]',
@@ -442,7 +453,7 @@ import { readFileSync } from 'node:fs'; process.exit(clickhouseConfig() === read
         '(( $(chq "SELECT uptime()") >= ${BEFORE:-0} ))',
       ].join(' && '),
       checks: 'live file = render; within 30 s: 8 GiB server, 2 GiB reader query, window-order read, writer profile unchanged; writer env 600; no restart (uptime grew)',
-      rollback: 'cp -p "$(ls -t ~/.config/tokenlayer/backups/clickhouse.xml.* | head -1)" ~/.config/tokenlayer/clickhouse.xml && (set +x; set -a; . ~/.config/tokenlayer/clickhouse.env; set +a; "$CH" client --port 19000 --user "$CLICKHOUSE_USER" -q "SYSTEM RELOAD CONFIG")',
+      rollback: `cp -p ${xml} ~/.config/tokenlayer/clickhouse.xml && (set +x; set -a; . ~/.config/tokenlayer/clickhouse.env; set +a; "$CH" client --port 19000 --user "$CLICKHOUSE_USER" -q "SYSTEM RELOAD CONFIG")`,
     },
     {
       id: 'm4-writer-env', mac: 'm4', title: 'the M4 has the writer login env', from: 'R6 §3 M4', after: ['m4-pin', 'm1-clickhouse-config'],
@@ -573,7 +584,7 @@ within 60 -every 2 burn_ok || burn_fail "$reason"
       idleJob: job('usage'),
       markerValid: '[[ $(plutil -extract ProgramArguments.0 raw "$LA/com.tokenlayer.usage.plist") == /opt/homebrew/bin/bun && $(lf com.tokenlayer.usage program) == /opt/homebrew/bin/bun ]]',
       capture: 'log="$HOME/Library/Logs/tokenlayer/usage.log"; if [[ -f $log ]]; then stat -f "%i %z" "$log"; else echo "0 0"; fi',
-      apply: ['mkdir -m 700 -p "$B"', 'backup "$LA/com.tokenlayer.usage.plist"', 'wait_idle com.tokenlayer.usage || exit 1', '"$APP/scripts/deploy/setup.sh" usage'],
+      apply: ['mkdir -m 700 -p "$B"', 'backup "$LA/com.tokenlayer.usage.plist"', 'wait_idle com.tokenlayer.usage || exit 1', 'begin_change; "$APP/scripts/deploy/setup.sh" usage'],
       verify: `[[ $(plutil -extract ProgramArguments.0 raw "$LA/com.tokenlayer.usage.plist") == /opt/homebrew/bin/bun ]] || exit 1
 within 90 ran_ok com.tokenlayer.usage
 log="$HOME/Library/Logs/tokenlayer/usage.log"
@@ -600,10 +611,10 @@ fi`,
         `if ! ${snapshot}; then`,
         'rm -rf "$TL/ratchet-live.new" && mkdir -p "$TL/ratchet-live.new"',
         'git -C "$REPO" archive "$S" | tar -x -C "$TL/ratchet-live.new"',
-        'mv "$TL/ratchet-live" "$B/ratchet-live" && mv "$TL/ratchet-live.new" "$TL/ratchet-live"',
+        'begin_change; mv "$TL/ratchet-live" "$B/ratchet-live" && mv "$TL/ratchet-live.new" "$TL/ratchet-live"',
         'fi',
         'wait_idle com.tokenlayer.ratchet-live || exit 1',
-        '"$APP/scripts/deploy/setup.sh" ratchet-live',
+        'begin_change; "$APP/scripts/deploy/setup.sh" ratchet-live',
         'touch "$MARK/m1-ratchet-live.loaded"',
       ],
       verify: [
@@ -654,6 +665,11 @@ fi`,
     })),
   ];
   for (const s of steps) {
+    // Keep the read-only listing stable. A retry in the same second must not inherit a prior receipt.
+    if (s.apply.some(command => command.includes('begin_change; '))) {
+      if (attempt) s.started = `"$MARK/${s.id}.${attempt}.started"`;
+      s.apply = s.apply.map(command => command.replaceAll('begin_change; ', s.started ? `: > ${s.started}; ` : ''));
+    }
     if (s.id.endsWith('-bundle')) s.verify = `(${s.markerValid}) || exit 1\n${s.verify}`;
     if (!s.rollback) continue;
     const marker = `$HOME/.config/tokenlayer/after-merge/${o.sha}/${s.id}`;
@@ -693,7 +709,8 @@ const paste = (text: string, o: Options, before = '') =>
 export async function run(o: RunOptions): Promise<Outcome> {
   assertOptions(o);
   const log = o.log ?? console.log;
-  const steps = plan(o);
+  const attempt = o.apply ? crypto.randomUUID() : '';
+  const steps = buildPlan(o, attempt);
   const problems = orderProblems(steps);
   if (problems.length) throw Error(`plan out of order: ${problems.join('; ')}`);
   const script = (mac: Mac, body: string, before = '', applied = false) =>
@@ -830,9 +847,14 @@ free=$(df -g / | awk 'NR==2{print $4}')
         }
         commands.push('mkdir -m 700 -p "$MARK"', `rm -f "$MARK/${s.id}"`, ...s.apply);
         const a = await o.exec(s.mac, script(s.mac, commands.join('\n'), before[s.id]), 'apply', s.id);
-        // Only an apply-entry timeout precedes every write. Later failures still need rollback.
-        if (!(s.idleJob && a.code === 75 && (a.out.endsWith(`${s.idleJob} is running: reload skipped`) ||
-          a.out.endsWith(`${s.idleJob} could not be inspected: reload skipped`)))) changed.push(s);
+        if (a.code !== 0 && s.started) {
+          const receipt = await o.exec(s.mac, script(s.mac, `[[ ! -d "$MARK" || -x "$MARK" ]] || exit 2
+[[ -f ${s.started} ]] || exit 3`), 'probe', s.id);
+          if (receipt.code !== 3) {
+            log(`      ${s.id} may have changed. Check the job before using its rollback.`);
+            changed.push(s);
+          }
+        } else changed.push(s);
         if (a.out) log(indent(a.out));
         if (a.code !== 0) { failed = s; log(`      FAILED (exit ${a.code})`); break; }
       } else if (already) log('      already in place: skipped');
@@ -858,6 +880,19 @@ free=$(df -g / | awk 'NR==2{print $4}')
         if (saved.code !== 0) { failed = s; log('      FAILED to save marker'); break; }
       }
       log(`      ok: ${s.checks}`);
+    }
+    // deploy replaces the XML by rename before reloading. Check the actual file even if its shell died.
+    const config = changed.find(s => s.id === 'm1-clickhouse-config');
+    if (failed && config) {
+      const state = await o.exec('m1', script('m1', `old="$B/config-${attempt}/clickhouse.xml"
+[[ -f "$old" ]] || exit 3
+if cmp -s "$old" "$TL/clickhouse.xml"; then exit 4; else [[ $? == 1 ]] || exit 5; fi`), 'probe', config.id);
+      if (state.code === 4) changed.splice(changed.indexOf(config), 1);
+      else if (state.code === 5) log('      clickhouse.xml may have changed. Compare it with the backup before restoring.');
+      else if (state.code !== 0) {
+        config.rollback = '';
+        log('      clickhouse.xml may have changed. No verified backup for this run. Check it before reloading.');
+      }
     }
   } finally {
     if (releaseLock) await o.exec('m1', releaseLock, 'apply', 'lock');
