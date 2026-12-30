@@ -53,6 +53,9 @@ for (const [name, hours, scene, change] of [
   ["full but allowed", 2.5, "five", { status: "allowed" }],
   ["later retry", 4, "five", { retry: 4 }],
   ["later cooldown", 5, "five", { retry: 4, cooldown: 5 }],
+  ["earlier retry", 2.5, "five", { retry: 1 }],
+  ["equal retry", 2.5, "five", { retry: 2.5 }],
+  ["unknown pause end", 2.5, "five", { blocked: true }],
 ] as const) test(`routing waits only for a known pause end: ${name}`, async () => {
   const d = routingDashboard({ scene });
   try {
@@ -72,6 +75,9 @@ for (const [name, hours, scene, change] of [
     if ("retry" in change) first.next_retry_after = later(change.retry);
     if ("cooldown" in change) first.cooldowns = [{ scope: "credential", retry_at: later(change.cooldown) }];
     d.hub.observations = async () => rows;
-    expect((await d.settled()).accounts[0].plan[0][0]).toBe(now + hours * H);
+    const { plan, out } = (await d.settled()).accounts[0];
+    expect(plan[0][0]).toBe(now + hours * H);
+    if (scene === "five" && ("retry" in change || "blocked" in change))
+      expect(out).toEqual({ why: hours > 2.5 ? "paused" : "five", until: plan[0][0] });
   } finally { d.close(); }
 });
