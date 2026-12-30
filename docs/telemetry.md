@@ -133,6 +133,9 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   identity or metadata changes. It samples metadata before listing and discards listings from
   the last two seconds of folder changes. New files and appends stay eligible on the next pass.
   A restart, backfill or daily aggregation starts with a full walk.
+  Data written and then removed between checks can be lost. Checking idle files once every
+  six passes would widen this window from about ten seconds to about a minute, so even files
+  untouched for a day keep the normal polling interval.
 - Cursor and Kiro each refresh their T3 lookup on the first new or changed transcript in a pass,
   or after ten minutes on idle sources. A registry-only change can leave an existing row with an
   old or unknown workspace or a native Kiro label until refresh. Changed files use fresh data.
@@ -142,7 +145,8 @@ Cursor native transcript discovery, UNKNOWN metadata, and raw archive semantics:
   Kiro reports the file failure and follows normal retry rules.
 - Sources: `~/.claude/projects/**/*.jsonl` (includes `<session>/subagents/agent-*.jsonl`) and `~/.codex/sessions/**/*.{jsonl,jsonl.zst}` (including T3-origin Codex rollouts).
 - Compressed Codex rollouts require `zstd` on the shipper's PATH (`brew install zstd` on macOS).
-  The launchd template includes Homebrew in PATH. If unavailable, the process emits one sanitized warning,
+  The daemon resolves the program once per pass when needed. The launchd template includes Homebrew in PATH.
+  If unavailable, the process emits one sanitized warning,
   skips compressed files without changing their progress checkpoints or generation journal, and continues
   shipping plain files. The daemon stays running; compressed files retry when `zstd` becomes available.
   Decode uses `zstd -qdc -- PATH` with backpressure and checked exit status. Bun 1.4.4's

@@ -4,7 +4,7 @@ import { recordGuard } from "./record-limit";
 import { splitLines, type ReadResult } from "./tail";
 
 /** Backpressure throughout; neither compressed nor decoded files are buffered whole. */
-export const spawnZstd = (path: string) => Bun.spawn(["zstd", "-qdc", "--", path], { stdout: "pipe", stderr: "ignore" });
+export const spawnZstd = (path: string, binary = "zstd") => Bun.spawn([binary, "-qdc", "--", path], { stdout: "pipe", stderr: "ignore" });
 export type ZstdSpawner = typeof spawnZstd;
 
 // Legacy decoded bound; inspection includes LF, tail checks carry after yielding.
@@ -12,7 +12,6 @@ const LEGACY_DECODED_BYTES = 64 * 1024 * 1024;
 
 // Fixed blocks let the second pass verify bytes against the completed first decode.
 async function* decode(path: string, spawn = spawnZstd, blocks?: string[], record = false) {
-  if (!Bun.which("zstd")) throw new Error("zstd CLI is required for compressed rollouts");
   const proc = spawn(path);
   let parts: Buffer[] = [], size = 0, index = 0;
   const checked = () => {
