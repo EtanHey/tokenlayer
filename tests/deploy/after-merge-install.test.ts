@@ -24,6 +24,62 @@ function mock(answer: (c: Call) => number | undefined = () => undefined) {
 const lines: string[] = [];
 const quiet = { log: (l: string) => lines.push(l), self: '/repo' };
 
+async function interrupted(id: string, setup: string, busy = false) {
+  const home = mkdtempSync(join(tmpdir(), 'installer-rollback-'));
+  const tl = join(home, '.config/tokenlayer');
+  const deploy = join(tl, 'app', o.sha, 'scripts/deploy');
+  const agents = join(home, 'Library/LaunchAgents');
+  try {
+    for (const dir of [deploy, agents, join(tl, 'backups')]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(agents, 'com.tokenlayer.hubupdate.plist'), 'original');
+    writeFileSync(join(tl, 'backups/clickhouse.xml.old'), 'obsolete');
+    writeFileSync(join(tl, 'clickhouse.xml'), 'original');
+    writeFileSync(join(deploy, 'setup.sh'), '#!/bin/bash\n' + setup, { mode: 0o700 });
+    const log: string[] = [];
+    const exec: Exec = async (_, script, kind, step) => {
+      if (step !== id) return { code: 0, out: '' };
+      if (kind === 'probe' && script.includes('[[ -f "$MARK/')) return { code: 1, out: '' };
+      const r = spawnSync('/bin/bash', ['-c', script.replace('\nSELF=', `
+        chq() { echo 42; }
+        launchctl() { return 1; }
+        drift_state() { echo DRIFT; }
+        interval_sample() { [[ ${busy} == false || ! -d $B ]]; }
+        sleep() { :; }
+        SELF=`)], { env: { HOME: home }, encoding: 'utf8' });
+      return { code: r.status ?? 137, out: (r.stdout + r.stderr).trim() };
+    };
+    const result = await run({ ...o, apply: true, self: '/repo', log: l => log.push(l), exec });
+    expect(result.failed?.id).toBe(id);
+    return log.join('\n');
+  } finally { rmSync(home, { recursive: true, force: true }); }
+}
+
+test('rollback excludes hubupdate when it became busy after backup', async () => {
+  const text = await interrupted('m1-hubupdate', 'exit 99', true);
+  expect(text).toContain('is running: reload skipped');
+  expect(text).not.toContain('launchctl bootout');
+});
+
+test('rollback excludes obsolete XML on an early config failure', async () => {
+  const text = await interrupted('m1-clickhouse-config', 'echo configureClient-failed; exit 1');
+  expect(text).toContain('configureClient-failed');
+  expect(text).not.toContain('SYSTEM RELOAD CONFIG');
+});
+
+test('installer output matches the base on success and after a changed pin fails verification', async () => {
+  const hashes = [];
+  for (const fail of [false, true]) {
+    const { exec } = mock(c => fail && c.kind === 'verify' && c.id === 'm1-pin' ? 1 : undefined);
+    lines.length = 0;
+    expect((await run({ ...o, ...quiet, apply: true, exec })).ok).toBe(!fail);
+    hashes.push(new Bun.CryptoHasher('sha256').update(lines.join('\n')).digest('hex'));
+  }
+  expect(hashes).toEqual([
+    '64210e74010ad6cc4c03873ffa9d33bedea7840364d8ad3d4a275e8929a4f7fd',
+    'e7ed1be4fedce5c310f6fc419e3f8e8d3b8a499f0d650dcc2502ba22ba7d03c9',
+  ]);
+});
+
 test('release checks the effective server, reader and writer limits after reload', () => {
   const verify = plan(o).find(s => s.id === 'm1-clickhouse-config')!.verify;
   for (const [name, value] of Object.entries({
