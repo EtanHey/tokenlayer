@@ -79,7 +79,7 @@
   },
   {
     "path": "src/hubupdate/probe.ts",
-    "sha256": "2bd9da5357de7b180c387f3e587e6a0c572f927e5227a557f68e82849047f555",
+    "sha256": "16565b4c041e1233562d9ee6ffd9fcf43456ac0a5aa48005c4ac74897d9a687e",
     "classification": "docs/provenance",
     "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
   },
@@ -265,7 +265,7 @@
   },
   {
     "path": "tests/hubupdate/run-fix.test.ts",
-    "sha256": "21a4323d2754967d2d0666b9e0319f19eead0eb09b999227f803bcca97c088d0",
+    "sha256": "15b673ce841c2da191f3dcf1ea4ec3ffd25117eb0ebabff0660cd17e211adf2c",
     "classification": "TTL-exempt fixture",
     "reason": "Upgrade journal and fake-world clock; no session storage or shipper replay."
   },
