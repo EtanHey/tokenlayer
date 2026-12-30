@@ -115,6 +115,46 @@ function line(o: Partial<Line> & { path: string; day: string; at?: number; n?: n
   };
 }
 
+test("a stamped fork corrects stored totals once and a copy-only day disappears", async () => {
+  const t = await setUp();
+  try {
+    const path = "/stamped.jsonl", day = recentDay(1), older = recentDay(2);
+    const stamp = { harness: "t3", raw: JSON.stringify({ entrypoint: "t3-code" }) };
+    const prefix = [line({ path, day: older, ...stamp, byte_offset: 0 }), line({ path, day, ...stamp })];
+    await t.ch.insert("session_events", [...prefix, line({ path, day, ...stamp })]);
+    expect((await t.run()).rowsWritten).toBe(2);
+    await t.same();
+    await t.ch.exec(`ALTER TABLE tokenlayer.session_events UPDATE raw = '{"entrypoint":"t3-code","forkedFrom":"old"}'
+      WHERE byte_offset <= ${prefix[1]!.byte_offset} SETTINGS mutations_sync=2`);
+    // A rule upgrade invalidates the cached origin even though the checksum omits raw.
+    t.edit(s => { s.origin = "old rule"; });
+    const fixed = await t.run({ full: true });
+    expect(fixed.heldGroups).toEqual([]);
+    expect(fixed.read).toMatchObject({ mode: "rebuilt", check: "same", fault: false });
+    expect(fixed.rows).toMatchObject([{ day, client: "t3-stamped", messages: 1, output_tokens: 5 }]);
+    expect(fixed.tombstonesWritten).toBe(1);
+    await t.same();
+    expect(await t.run()).toMatchObject({ rowsWritten: 0, tombstonesWritten: 0, heldGroups: [] });
+  } finally { await t.stop(); }
+}, 40_000);
+
+test("a new fork skips its marked prefix even when no original survives in the window", async () => {
+  const t = await setUp();
+  try {
+    const day = recentDay(1);
+    await t.ch.insert("session_events", [line({ path: "/other.jsonl", day })]);
+    await t.run();
+    await t.ch.insert("session_events", [
+      line({ path: "/fork.jsonl", day, raw: JSON.stringify({ entrypoint: "cli", forkedFrom: "gone" }) }),
+      line({ path: "/fork.jsonl", day, cwd: "", model: "", session_id: "" }),
+    ]);
+    const changed = await t.run({ full: true });
+    expect(changed.read).toEqual({ mode: "changed", pathsRead: 1, check: "same", fault: false });
+    expect(changed.rows).toMatchObject([{ messages: 2, sessions: 2, source_paths: 2, output_tokens: 10 }]);
+    await t.same();
+  } finally { await t.stop(); }
+}, 40_000);
+
 test("a run reads only the files that changed, and first fill, late lines, relabelling and lost rows match the full computation", async () => {
   const t = await setUp();
   try {

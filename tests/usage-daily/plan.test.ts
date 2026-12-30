@@ -39,6 +39,41 @@ function vectors(rows: UsageDailyRow[]) {
 const labels = (rows: UsageDailyRow[]) =>
   rows.map(r => `${r.day} ${r.harness}/${r.client} ${r.project}/${r.model || "-"} ${r.input_tokens} ${r.source}`).sort();
 
+test("only copies in the same daily row can explain a stamped loss, counter by counter", () => {
+  const current = claude(6, { client: "t3-stamped" });
+  const old = { ...current, ...vec(14) };
+  const copy = { ...current, ...vec(8) };
+  const plan = (stored = old, copied = [copy], retainedFromDay = RETAINED_FROM) =>
+    planRollupWrites({ existing: [stored], computed: [current], copied, fromGits: [], owned: () => true, retainedFromDay });
+  expect(plan().held).toEqual([]);
+  expect(plan().rows).toEqual([current]);
+  for (const counter of DAILY_COUNTERS) {
+    expect(plan({ ...old, [counter]: 15 }).held[0]?.reason).toBe("would-lower");
+  }
+  expect(plan(old, [{ ...copy, project: "other" }]).held[0]?.reason).toBe("would-lower");
+  expect(plan(old, [copy], recentDay(1)).held[0]?.reason).toBe("near-expiry");
+  expect(JSON.stringify(plan(old, []))).toBe(JSON.stringify(run([old], [current]).plan));
+});
+
+test("without copy evidence the plan lowers ordinary Claude rows but holds SDK and stamped families", () => {
+  for (const client of ["claude-code", "claude-code-scripted", "agent-sdk", "t3-stamped"] as const) {
+    const stored = Array.from({ length: 7 }, (_, i) => claude(14, {
+      day: recentDay(i), client, messages: 14, source_paths: 3,
+    }));
+    const computed = stored.map(r => ({ ...r, ...vec(6), messages: 6 }));
+    const { plan, after } = run(stored, computed);
+    if (client === "agent-sdk" || client === "t3-stamped") {
+      expect(plan.held.map(h => [h.day, h.reason])).toEqual(stored.map(r => [r.day, "would-lower"]));
+      expect(plan.rows).toEqual([]);
+      expect(after).toEqual(stored);
+    } else {
+      expect(plan.held).toEqual([]);
+      expect(plan.rows).toEqual(computed);
+      expect(after).toEqual(computed);
+    }
+  }
+});
+
 describe("ordinary relabelling of legacy T3 rows the rollup wrote", () => {
   const usage = (project: string, n: number, harness = "codex", patch: Patch = {}) =>
     row(0, { project, harness, input_tokens: n, ...patch });

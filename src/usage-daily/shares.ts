@@ -28,6 +28,7 @@ import { addDays, DAILY_COUNTERS, israelDay, type DailyCounter } from "./types";
 type Counters = Record<DailyCounter | `gits_${DailyCounter}`, number>;
 /** One path's part of one daily row. */
 export type Share = {
+  copied: number;
   day: string; harness: string; client: string; project: string; model: string; sessions: string[]; messages: number;
 } & Counters;
 
@@ -83,15 +84,15 @@ export function sharesSQL(paths: readonly PathName[], partitions: readonly strin
   const rowFilter = ` AND e._partition_id IN (${list(partitions)}) AND (e.machine, e.path) IN (${pathPairs(paths)})`;
   return `SELECT * FROM (
 WITH ${creditedCTEs(rowFilter, `\n      AND toDate(c.context_ts, 'Asia/Jerusalem') >= toDate('${assertValidDay(sinceDay)}')`)}
-SELECT machine, path, toString(day) AS day, harness, client, project, model,
+SELECT machine, path, toString(day) AS day, harness, client, project, model, copied,
        arraySort(groupUniqArray(context_session)) AS sessions,
        count() AS messages,
        ${COUNTERS.map((c) => `sum(${c}) AS ${c}`).join(", ")},
        [] AS seen
 FROM credited
-GROUP BY machine, path, day, harness, client, project, model
+GROUP BY machine, path, day, harness, client, project, model, copied
 UNION ALL
-SELECT machine, path, '' AS day, '' AS harness, '' AS client, '' AS project, '' AS model,
+SELECT machine, path, '' AS day, '' AS harness, '' AS client, '' AS project, '' AS model, 0 AS copied,
        [] AS sessions,
        0 AS messages,
        ${COUNTERS.map((c) => `0 AS ${c}`).join(", ")},
@@ -186,6 +187,7 @@ export function batches(paths: readonly PathState[], statement: (batch: readonly
 }
 
 type ShareRow = {
+  copied: number;
   machine: string; path: string; day: string; harness: string; client: string; project: string; model: string; sessions: string[]; messages: string | number;
   seen: [partition: string, checksum: string, lastDay: string, rows: string | number][];
 } & Record<keyof Counters, string | number>;
@@ -264,6 +266,7 @@ export async function refreshShares(ch: ClickHouse, stored: State | null, sinceD
       const p = paths.get(pathKey(r.machine, r.path))!;
       if (r.day === "") p.seen = Object.fromEntries(r.seen.map(([id, checksum, lastDay, n]) => [id, [checksum, lastDay, Number(n)]]));
       else p.shares!.push({
+        copied: r.copied,
         day: r.day, harness: r.harness, client: r.client, project: r.project, model: r.model, sessions: r.sessions, messages: Number(r.messages),
         ...(Object.fromEntries(COUNTERS.map((c) => [c, Number(r[c])])) as Counters),
       });
@@ -285,26 +288,26 @@ export function sumShares(
   shares: Iterable<PathState>,
   owned: (r: { day: string; machine: string; harness: string; client: string }) => boolean,
 ): Computed {
-  type Labels = Pick<Share, "day" | "harness" | "client" | "project" | "model"> & { machine: string };
+  type Labels = Pick<Share, "day" | "harness" | "client" | "project" | "model" | "copied"> & { machine: string };
   const groups = new Map<string, { row: Labels & Counters; sessions: Set<string>; paths: number; messages: number }>();
   let sourcePaths = 0;
   for (const { machine, shares: own } of shares) {
     let counts = false;
     for (const s of own ?? []) {
       if (!owned({ day: s.day, machine, harness: s.harness, client: s.client })) continue;
-      counts = true;
-      const key = [s.day, machine, s.harness, s.client, s.project, s.model].join("\0");
+      counts ||= !s.copied;
+      const key = [s.day, machine, s.harness, s.client, s.project, s.model, s.copied].join("\0");
       let g = groups.get(key);
       if (!g) {
         const zero = Object.fromEntries(COUNTERS.map((c) => [c, 0])) as Counters;
-        const labels = { day: s.day, machine, harness: s.harness, client: s.client, project: s.project, model: s.model };
+        const labels = { day: s.day, machine, harness: s.harness, client: s.client, project: s.project, model: s.model, copied: s.copied };
         g = { row: { ...labels, ...zero }, sessions: new Set(), paths: 0, messages: 0 };
         groups.set(key, g);
       }
       for (const id of s.sessions) g.sessions.add(id);
       for (const c of COUNTERS) g.row[c] += s[c];
       g.messages += s.messages;
-      g.paths++;
+      if (!s.copied) g.paths++;
     }
     if (counts) sourcePaths++;
   }
