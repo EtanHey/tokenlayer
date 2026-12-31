@@ -177,7 +177,8 @@ export function history(series: Series[], now: number, short: Sample[] = [], sho
     if (e.step && e.at >= shownFrom && old !== undefined)
       past_resets.push({ t: e.at, gain: 100 - old, account: e.account, used_saved: !!e.saved });
     levels.set(e.account, e.left);
-    if (levels.size !== series.filter(s => s.first === undefined || s.first <= e.at).length) continue;
+    // A reading can arrive after the daily lookup found no history for this account.
+    if (series.some(s => (s.first === undefined || s.first <= e.at) && !levels.has(s.account))) continue;
     poolStart ??= e.at;
     const sum = [...levels.values()].reduce((a,b) => a + b, 0);
     const before = sum - e.left + (old ?? e.left);
