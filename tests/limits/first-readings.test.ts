@@ -23,7 +23,7 @@ function fixture(hours: number, weekly = now - hours * H, earliest = weekly) {
       questions++;
       await gate.promise;
       return [{ id: labelHash("a"), at: old, weekly_at: old },
-        ...hours ? [{ id: labelHash("b"), at: earliest, weekly_at: weekly }] : []] as T[];
+        ...(hours && earliest !== Infinity ? [{ id: labelHash("b"), at: earliest, weekly_at: weekly }] : [])] as T[];
     }
     return (sql.includes("proxy_usage") ? rows : []) as T[];
   } }, { observations: async () => ids.map(id => ({ id, auth_index: id })), state: defaults,
@@ -55,6 +55,16 @@ for (const hours of [0, 48]) test(`a slow lookup preserves opening, then restore
     expect(l.future).toEqual(opening.cards[0].limits.find(m => m.id === l.id)!.future);
   }
   expect(f.questions()).toBe(1);
+});
+
+test("a first reading after the daily lookup joins the line without cutting off its tail", async () => {
+  const f = fixture(2, Infinity);
+  f.gate.resolve();
+  await f.read();
+  const answer = await f.next();
+  expect(starts(answer)).toEqual([-90, -90]);
+  for (const l of answer.cards[0].limits)
+    expect(l.past.at(-1)?.pts.at(-1)?.[1]).toBeGreaterThan(100);
 });
 
 test("All models uses the first weekly reading and Fable uses the first of either meter", async () => {
