@@ -75,34 +75,53 @@ function closedDays(store: Store) {
 
 // Either meter opens Earlier, but an account joins the weekly pool only at its first weekly reading.
 const hasWeekly = "mapContains(ratelimit, 'anthropic-ratelimit-unified-7d-utilization')";
-const firstSQL = [`SELECT credential AS id, toUnixTimestamp64Milli(min(ts)) AS at,
+const firstClaude = `SELECT credential AS id, toUnixTimestamp64Milli(min(ts)) AS at,
  if(countIf(${hasWeekly}) = 0, NULL, toUnixTimestamp64Milli(minIf(ts, ${hasWeekly}))) AS weekly_at
  FROM tokenlayer.proxy_usage
  WHERE provider = 'claude' AND (${hasWeekly} OR mapContains(ratelimit, 'anthropic-ratelimit-unified-7d_oi-utilization'))
- GROUP BY id SETTINGS max_execution_time=10, max_threads=2`,
-`SELECT vendor AS id, toUnixTimestamp64Milli(min(observed_at)) AS at FROM tokenlayer.vendor_usage
- WHERE pct BETWEEN 0 AND 100 GROUP BY id SETTINGS max_execution_time=10, max_threads=2`];
+ GROUP BY id SETTINGS max_execution_time=10, max_threads=2`;
+const firstVendor = `SELECT vendor AS id, toUnixTimestamp64Milli(min(observed_at)) AS at FROM tokenlayer.vendor_usage
+ WHERE pct BETWEEN 0 AND 100 GROUP BY id SETTINGS max_execution_time=10, max_threads=2`;
+export type First = { earliest: Map<string, number>; weekly: Map<string, number> };
 /** Since when each account and series has readings. The vendors' go after 30 days, so it is asked anew once a day. */
-function firstReadings(store: Store) {
-  let kept: { day: number; first: Promise<{ earliest: Map<string, number>; weekly: Map<string, number> }> } | undefined;
-  return (now: number, signal: AbortSignal, again = false) => {
+function firstReadings(store: Store, sql: string) {
+  let kept: { day: number; first: Promise<First>; value?: First } | undefined;
+  let attempted: number | undefined;
+  function read(now: number, signal: AbortSignal, again = false) {
     const day = Math.floor(now / DAY);
     if (!again && kept?.day === day) return kept.first;
-    const first = Promise.all(firstSQL.map(sql => store.queryJSON<{ id: string; at: unknown; weekly_at?: unknown }>(sql, { signal })))
+    const first = Promise.resolve().then(() => store.queryJSON<{ id: string; at: unknown; weekly_at?: unknown }>(sql, { signal }))
       .then(rows => {
         const earliest = new Map<string, number>(), weekly = new Map<string, number>();
-        for (const r of rows.flat()) {
+        for (const r of rows) {
           earliest.set(r.id, Number(r.at));
           if (r.weekly_at != null) weekly.set(r.id, Number(r.weekly_at));
         }
         return { earliest, weekly };
       });
-    const mine = kept = { day, first };
-    first.catch(() => { if (kept === mine) kept = undefined; });
+    const mine: typeof kept = kept = { day, first };
+    first.then(value => { mine.value = value; }, () => { if (kept === mine) kept = undefined; });
     return first;
-  };
+  }
+  // Today's card never waits or retries a failure that day. Earlier can still retry or refresh.
+  function today(now: number) {
+    const day = Math.floor(now / DAY);
+    if (kept?.day === day) return kept.value;
+    if (attempted !== day) {
+      attempted = day;
+      void read(now, AbortSignal.timeout(15_000));
+    }
+  }
+  return { read, today };
 }
-export const earlierReadings = (store: Store) => ({ days: closedDays(store), first: firstReadings(store) });
+export function earlierReadings(store: Store) {
+  const claude = firstReadings(store, firstClaude), vendors = firstReadings(store, firstVendor);
+  async function first(now: number, signal: AbortSignal, again = false) {
+    const [own, other] = await Promise.all([claude.read(now, signal, again), vendors.read(now, signal, again)]);
+    return { earliest: new Map([...own.earliest, ...other.earliest]), weekly: own.weekly };
+  }
+  return { days: closedDays(store), first, today: claude.today };
+}
 
 export const claudeSamples = (rows: ClaudeRow[], account: string, meter: string): Sample[] =>
   rows.filter(r => r.credential === account && r.meter === meter)
