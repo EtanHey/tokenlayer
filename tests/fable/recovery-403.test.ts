@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { reconcile } from "../../src/fable/recovery";
 import { fakeHub, state } from "./fixtures";
 
-const opus = "claude-opus-5-6", start = Date.UTC(2030, 0, 1);
-const iso = (seconds: number) => new Date(start + seconds * 1000).toISOString();
+const opus = "claude-opus-5-6", NOW = Math.floor(Date.now() / 1000) * 1000;
+const iso = (seconds: number) => new Date(NOW + seconds * 1000).toISOString();
 const message = JSON.stringify({ error: { type: "permission_error", message: "oauth_not_allowed_for_organization" } });
 
 function outage() {
@@ -50,7 +50,7 @@ function outage() {
         saved = JSON.stringify(s);
         saves.push(saved);
         if (crash) throw Error("power loss");
-      }, () => start + time * 1000, e => events.push(e));
+      }, () => NOW + time * 1000, e => events.push(e));
     },
   };
 }
@@ -150,5 +150,10 @@ test("ordinary usage and quota holds retain the base request and save trace", as
   const f = outage();
   Object.assign(f.a, { status: "active", status_message: "", cooldowns: [] });
   for (const t of [30, 60, 90, 330]) await f.tick(t);
-  expect(Bun.hash(JSON.stringify([f.calls, f.saves])).toString()).toBe("3368435382400837082");
+  // Preserve the base trace across runs by comparing timestamps as offsets from the fixture clock.
+  const saves = f.saves.map(save => JSON.parse(save, (key, value) => {
+    if (!["checkedAt", "answeredAt", "observedAt", "reset"].includes(key)) return value;
+    return typeof value === "string" ? `iso:${Date.parse(value) - NOW}` : value - NOW;
+  }));
+  expect(Bun.hash(JSON.stringify([f.calls, saves])).toString()).toBe("13274841431557415195");
 });

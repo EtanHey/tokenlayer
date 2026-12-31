@@ -162,12 +162,6 @@
     "reason": "Quota, snapshot or recovery fixtures with explicit test clocks; no session row insertion or shipper replay."
   },
   {
-    "path": "tests/fable/recovery-403.test.ts",
-    "sha256": "d4f0c906b21e4ef36a064a0525ef786f021359a58b2fd27a2ebb22dc50d050f8",
-    "classification": "TTL-exempt fixture",
-    "reason": "Fixed controller clock for comparing saved recovery state with the base. No session rows or shipper replay."
-  },
-  {
     "path": "tests/fable/recovery-cli.test.ts",
     "sha256": "888d457ce40f3689721b34797dc819473a62e0fab631c460edaeceb73aa9a183",
     "classification": "product constant",
