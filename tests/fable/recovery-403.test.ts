@@ -63,6 +63,89 @@ test("one Opus 403 with the other week spent clears on the second tick", async (
   expect(f.events).toHaveLength(1);
 });
 
+test("persistent refusals wait 45 seconds, then five and fifteen minutes, then six hours", async () => {
+  const f = outage();
+  for (const t of [44, 45, 344, 345, 1244, 1245, 2145, 22844, 22845]) {
+    if (t === 22844) f.hold(t - 60);
+    await f.tick(t);
+    if (!f.a.cooldowns?.length) f.hold(t + 1);
+  }
+  expect(f.resets).toEqual([45, 345, 1245, 22845]);
+  expect(f.events).toHaveLength(4);
+  expect(f.calls).not.toContain("POST /requests/api-call a");
+});
+
+test("a crash after saving spends the try even when the hub saw no reset", async () => {
+  const f = outage();
+  await f.tick(30);
+  f.crashOnSave();
+  await expect(f.tick(60)).rejects.toThrow("power loss");
+  f.restart();
+  await f.tick(359);
+  expect(f.resets).toEqual([]);
+  await f.tick(360);
+  expect(f.resets).toEqual([360]);
+});
+
+test("only a verified completion later than both the last try and refusal starts over", async () => {
+  const f = outage();
+  await f.tick(45);
+  f.hold(60);
+  for (const at of [45, 60, 200, 61]) {
+    Object.assign(f.a, { last_inference_verified_at: iso(at) });
+    await f.tick(110);
+  }
+  expect(f.resets).toEqual([45, 110]);
+  expect(f.events.at(-1)).toMatchObject({ attempt: 1 });
+});
+
+test("a peer with room prevents a reset even when it appears after the held account", async () => {
+  const f = outage();
+  f.b.cooldowns = [];
+  await f.tick(60);
+  expect(f.resets).toEqual([]);
+});
+
+test("a changed last look cancels the reset", async () => {
+  const f = outage();
+  const read = f.api.observations;
+  f.api.observations = async () => {
+    const obs = await read();
+    f.a.next_retry_after = iso(1800);
+    return obs;
+  };
+  await f.tick(60);
+  expect(f.resets).toEqual([]);
+  expect(f.events).toEqual([]);
+});
+
+test("active and fully unavailable accounts can both carry the same hold", async () => {
+  for (const fields of [{ status: "active", status_message: "" },
+    { unavailable: true, next_retry_after: iso(1800), status_message: "payment_required" }]) {
+    const f = outage();
+    Object.assign(f.a, fields);
+    await f.tick(60);
+    expect(f.resets).toEqual([60]);
+  }
+});
+
+test("no reset on ambiguous, mixed or unrelated errors or a changed identity", async () => {
+  for (const change of [
+    ...[401, 402, undefined].map(code => (f: ReturnType<typeof outage>) => { f.a.cooldowns![0].http_status = code; }),
+    ...["invalid_grant", "credit balance is too low", "tos_violation", "cloudflare challenge", "quota exhausted", "{bad"]
+      .map(msg => (f: ReturnType<typeof outage>) => { f.a.status_message = msg; }),
+    (f: ReturnType<typeof outage>) => f.a.cooldowns!.push(...f.b.cooldowns!),
+    (f: ReturnType<typeof outage>) => { f.a.disabled = true; },
+    (f: ReturnType<typeof outage>) => { f.a.auth_index = "new"; },
+    (f: ReturnType<typeof outage>) => f.hub.obs.push({ ...f.a, id: "duplicate" }),
+  ]) {
+    const f = outage();
+    change(f);
+    await f.tick(60);
+    expect(f.resets).toEqual([]);
+  }
+});
+
 test("ordinary usage and quota holds retain the base request and save trace", async () => {
   const f = outage();
   Object.assign(f.a, { status: "active", status_message: "", cooldowns: [] });
