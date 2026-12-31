@@ -42,10 +42,10 @@ test.each([
     expect(polls).toBe(phase === "insert" ? 0 : 1);
     expect(stored + spool.batches().flatMap(b => b.rows).length).toBe(phase === "insert" ? 1 : page.length);
     const summary = phase === "insert" ? "drained=0 inserted=1 spooled=0" : "drained=1000 inserted=0 spooled=1000";
-    expect(await child.stdout.text()).toContain(`${summary} rejected=0`);
+    expect(await new Response(child.stdout).text()).toContain(`${summary} rejected=0`);
     const missed = mode === "--once" && phase === "insert";
     expect(code).toBe(missed ? 1 : 0);
-    expect(await child.stderr.text()).toBe(missed ? "tokenlayer-drain: stopped before polling the usage queue\n" : "");
+    expect(await new Response(child.stderr).text()).toBe(missed ? "tokenlayer-drain: stopped before polling the usage queue\n" : "");
   } finally {
     await server.stop(true);
     rmSync(dir, { recursive: true, force: true });
