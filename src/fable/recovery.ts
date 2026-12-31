@@ -265,17 +265,13 @@ function flushResetEvent(s: State, persist: () => void, emit: (event: unknown) =
 }
 
 type RefusalState = State & {
-  forbidden?: Record<string, { index: string; at: number; count: number; refused: number }>;
+  forbidden?: Record<string, { index: string; at: number; count: number; tries: number[] }>;
 };
 type Account = Observation & { last_inference_verified_at?: string };
 
-// A model error can leave the provider's raw message, a restored reason, or no message after a sibling succeeds.
+// The hub clips diagnostics at 300 characters. Only explicit exclusions can veto the structured hold.
 function permissionMessage(message: string | undefined) {
-  if (message == null || message === "" || message === "payment_required") return true;
-  if (typeof message !== "string" || /credit|invalid.grant|tos.violation|terms.of.service|quota|cloudflare|unauthorized|rate.limit/i.test(message))
-    return false;
-  if (message === "oauth_not_allowed_for_organization" || message.startsWith("permission_error:")) return true;
-  try { return JSON.parse(message)?.error?.type === "permission_error"; } catch { return false; }
+  return !/credit|invalid.grant|tos.violation|terms.of.service|cloudflare/i.test(message ?? "");
 }
 
 function held403(s: State, c: Account, all: Observation[], now: number) {
@@ -305,15 +301,19 @@ function due403(s: RefusalState, c: Account, all: Observation[], now: number) {
   const hold = held403(s, c, all, now);
   if (!hold || now - hold.refused < 45_000 ||
       ![...hold.models].some(m => !all.some(x => x.id !== c.id && serves(s, x, m, now)))) return;
-  const last = s.forbidden?.[c.id], verified = c.last_inference_verified_at;
+  const saved = s.forbidden?.[c.id], verified = c.last_inference_verified_at;
+  const last = saved?.index === c.auth_index ? saved : undefined;
+  const tries = last?.tries.filter(at => now - at < 24 * 3600_000) ?? [];
+  if (tries.length >= 6) return;
   const success = verified && validResetDate(verified) ? Date.parse(verified) : 0;
+  // Completions cover every model. A sibling's success cannot renew a refusal within the same hour.
   let count = 0;
-  if (last && last.index === c.auth_index && now - last.at < 6 * 3600_000 &&
-      !(success <= now && success > Math.max(last.at, last.refused, hold.refused))) {
+  if (last && now - last.at < 6 * 3600_000 &&
+      !(success <= now && success > last.at && hold.refused - last.at > 3600_000)) {
     if (last.count >= 3 || now - last.at < (last.count === 1 ? 5 : 15) * 60_000) return;
     count = last.count;
   }
-  return { index: c.auth_index!, count: count + 1, at: now, refused: hold.refused };
+  return { index: c.auth_index!, count: count + 1, at: now, tries: [...tries, now] };
 }
 
 /** The caller holds the shared controller lock. Requests run sequentially through the bounded Hub client. */
@@ -324,7 +324,7 @@ export async function reconcile(
   const observations = await hub.observations();
   for (const c of observations) {
     const now = clock();
-    if (held403(s, c, observations, now) || !adopted(s, c) || observations.filter(x => x.auth_index === c.auth_index || x.email === c.email).length !== 1)
+    if (!adopted(s, c) || observations.filter(x => x.auth_index === c.auth_index || x.email === c.email).length !== 1)
       continue;
     const account = c.email!;
     s.recovery ??= {};
