@@ -223,7 +223,7 @@ test("a refused account alarms even when an older hub has no sign-in field", asy
   expect(f.alarm()).toContain("ACCOUNT NEEDS SIGN-IN");
 });
 
-const evening = new Date(Date.UTC(2000, 11, 31, 15, 37));
+const evening = new Date(Date.UTC(new Date().getUTCFullYear(), 11, 31, 15, 37));
 function heldAccounts(now: Date) {
   return [
     account("a", now, 1, { email: "someone@example.com", cooldowns: [
@@ -251,6 +251,15 @@ test("an Opus refusal and a quota hold hide Opus until 18:06, once per hold", as
   f.options.accounts = heldAccounts(later);
   expect(await check({ ...f.routed, now: later })).toBe(1);
   expect(f.alarm()).toContain("CLAUDE HELD: claude-opus-5-6 until 19:06");
+});
+
+test("a hold crossing Jerusalem midnight posts only once", async () => {
+  const before = new Date(minutesAgo(evening, -382));
+  using f = fixture(before);
+  f.options.accounts = heldAccounts(before);
+  expect(await check(f.routed)).toBe(1);
+  expect(await check({ ...f.routed, now: new Date(minutesAgo(before, -2)) })).toBe(1);
+  expect(f.alarm().match(/CLAUDE HELD/g)).toHaveLength(1);
 });
 
 test("a free account leaves the gap post and log unchanged at the retry boundary", async () => {
