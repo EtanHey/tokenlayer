@@ -43,15 +43,23 @@ const starts = (answer: Answer) => answer.cards[0].limits.map(l => {
   return at === undefined ? null : (at - now) / H;
 });
 
-for (const hours of [0, 48]) test(`a slow lookup preserves opening, then restores 90 hours with a second account read for ${hours} hours`, async () => {
-  const f = fixture(hours);
+test("an unread account keeps the entire opening answer, with no partial pool balance", async () => {
+  const f = fixture(0);
   const opening = await f.read();
-  expect(starts(opening)).toEqual(hours ? [-48, -48] : [null, null]);
+  for (const l of opening.cards[0].limits)
+    expect([l.left, l.burn, l.future, l.past]).toEqual([null, null, [], []]);
+  f.gate.resolve();
+  expect(JSON.stringify(await f.next()) === JSON.stringify(opening)).toBe(true);
+});
+
+test("a slow lookup preserves opening, then restores 90 hours after a recent join", async () => {
+  const f = fixture(48);
+  const opening = await f.read();
+  expect(starts(opening)).toEqual([-48, -48]);
   f.gate.resolve();
   const answer = await f.next();
   expect(starts(answer)).toEqual([-90, -90]);
   for (const l of answer.cards[0].limits) {
-    if (!hours) expect([l.left, l.burn, l.future]).toEqual([null, null, []]);
     expect(l.future).toEqual(opening.cards[0].limits.find(m => m.id === l.id)!.future);
   }
   expect(f.questions()).toBe(1);
