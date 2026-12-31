@@ -87,16 +87,72 @@ test("a crash after saving spends the try even when the hub saw no reset", async
   expect(f.resets).toEqual([360]);
 });
 
-test("only a verified completion later than both the last try and refusal starts over", async () => {
+test("sibling completions do not renew repeated Opus refusals within the hour", async () => {
   const f = outage();
   await f.tick(45);
-  f.hold(60);
-  for (const at of [45, 60, 200, 61]) {
-    Object.assign(f.a, { last_inference_verified_at: iso(at) });
-    await f.tick(110);
+  for (const at of [46, 346, 1246, 4845]) {
+    f.hold(at);
+    Object.assign(f.a, { last_inference_verified_at: iso(at + 1) });
+    await f.tick(at + 45);
+    if (at === 46) await f.tick(345);
+    if (at === 346) await f.tick(1245);
   }
-  expect(f.resets).toEqual([45, 110]);
+  expect(f.resets).toEqual([45, 345, 1245]);
+  await f.tick(6644);
+  expect(f.resets).toHaveLength(3);
+  f.hold(22800);
+  await f.tick(22845);
+  expect(f.resets.at(-1)).toBe(22845);
+});
+
+test("a completion after a try renews a stray refusal two hours later", async () => {
+  const f = outage();
+  await f.tick(45);
+  Object.assign(f.a, { last_inference_verified_at: iso(46) });
+  f.hold(7245);
+  await f.tick(7289);
+  await f.tick(7290);
+  expect(f.resets).toEqual([45, 7290]);
   expect(f.events.at(-1)).toMatchObject({ attempt: 1 });
+});
+
+test("six tries in a rolling day survive restart, completions and six hours of quiet", async () => {
+  const f = outage();
+  for (let i = 0; i <= 6; i++) {
+    const at = i * 7200;
+    f.hold(at);
+    Object.assign(f.a, { last_inference_verified_at: iso(at + 1) });
+    await f.tick(at + 45);
+    f.restart();
+  }
+  expect(f.resets).toHaveLength(6);
+  f.hold(86390);
+  await f.tick(86444);
+  expect(f.resets).toHaveLength(6);
+  await f.tick(86445);
+  expect(f.resets.at(-1)).toBe(86445);
+});
+
+test("active accounts keep their ordinary usage reads and quota state during an Opus hold", async () => {
+  const f = outage(), control = outage();
+  f.a.status = control.a.status = "active";
+  control.a.cooldowns = [];
+  await control.tick(60);
+  await f.tick(60);
+  expect(f.calls).toContain("POST /requests/api-call a");
+  expect(f.s.recovery).toEqual(control.s.recovery);
+  expect(f.s.resets).toEqual(control.s.resets);
+  expect(f.resets).toEqual([60]);
+});
+
+test("the hub can truncate a 403 diagnostic or send unknown text", async () => {
+  const cut = JSON.stringify({ error: { type: "permission_error", message: "x".repeat(350) } }).slice(0, 300) + "...";
+  for (const text of [cut, "{bad", "unauthorized", "quota exhausted", "rate_limit_error: other"]) {
+    const f = outage();
+    f.a.status_message = text;
+    await f.tick(60);
+    expect(f.resets).toEqual([60]);
+  }
 });
 
 test("a peer with room prevents a reset even when it appears after the held account", async () => {
@@ -132,7 +188,7 @@ test("active and fully unavailable accounts can both carry the same hold", async
 test("no reset on ambiguous, mixed or unrelated errors or a changed identity", async () => {
   for (const change of [
     ...[401, 402, undefined].map(code => (f: ReturnType<typeof outage>) => { f.a.cooldowns![0].http_status = code; }),
-    ...["invalid_grant", "credit balance is too low", "tos_violation", "cloudflare challenge", "quota exhausted", "{bad"]
+    ...["invalid_grant", "credit balance is too low", "tos_violation", "cloudflare challenge"]
       .map(msg => (f: ReturnType<typeof outage>) => { f.a.status_message = msg; }),
     (f: ReturnType<typeof outage>) => f.a.cooldowns!.push(...f.b.cooldowns!),
     (f: ReturnType<typeof outage>) => { f.a.disabled = true; },
