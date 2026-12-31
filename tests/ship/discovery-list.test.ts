@@ -18,7 +18,7 @@ function tree() {
 function read(dir: string) {
   const entries = readdirSync(dir, { withFileTypes: true });
   entries.sort((a, b) => a.name.localeCompare(b.name));
-  return { entries, stamp: "" };
+  return { entries };
 }
 
 test("an unchanged listing needs no name reads to rebuild paths on the second pass", () => {

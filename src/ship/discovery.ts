@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, statSync, type Dirent, type Stats } from "node:fs";
 
-type Folder = { stamp: string; entries: Dirent[] };
+type FolderStamp = Pick<Stats, "dev" | "ino" | "size" | "mtimeMs" | "ctimeMs">;
+type Folder = { stamp?: FolderStamp; entries: Dirent[]; paths?: string[] };
 export const isSessionPath = (path: string, compressed: boolean) => path.endsWith(".jsonl") || compressed && path.endsWith(".jsonl.zst");
 type Registry<T> = { path?: string; loaded: number; data: T; stamps: Map<string, string> };
 
@@ -23,14 +24,21 @@ export function folderReader(cache: DiscoveryCache | undefined, now: () => numbe
     // Sample before listing. A concurrent addition must invalidate the next pass.
     const st = cache && statSync(dir);
     const stable = st && now() - Math.max(st.mtimeMs, st.ctimeMs) >= 2000;
-    const key = st ? stamp(st) : "";
-    let folder = previous?.get(dir);
-    if (!stable || folder?.stamp !== key) {
-      const entries = readdirSync(dir, { withFileTypes: true })
-        .filter(e => e.isDirectory() || (e.isFile() && isSessionPath(e.name, true)));
-      folder = { stamp: key, entries };
+    const cached = previous?.get(dir);
+    const old = cached?.stamp;
+    if (stable && old && old.dev === st.dev && old.ino === st.ino && old.size === st.size &&
+        old.mtimeMs === st.mtimeMs && old.ctimeMs === st.ctimeMs) {
+      next.set(dir, cached);
+      return cached;
     }
-    if (stable) next.set(dir, folder);
+    const entries = readdirSync(dir, { withFileTypes: true })
+      .filter(e => e.isDirectory() || (e.isFile() && isSessionPath(e.name, true)));
+    const folder: Folder = { entries };
+    if (stable) {
+      const { dev, ino, size, mtimeMs, ctimeMs } = st;
+      folder.stamp = { dev, ino, size, mtimeMs, ctimeMs };
+      next.set(dir, folder);
+    }
     return folder;
   };
 }
