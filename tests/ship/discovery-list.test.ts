@@ -21,6 +21,28 @@ function read(dir: string) {
   return { entries, stamp: "" };
 }
 
+test("an unchanged listing needs no name reads to rebuild paths on the second pass", () => {
+  const root = tree();
+  const child = join(root, "child");
+  mkdirSync(child);
+  const file = join(child, "event.jsonl");
+  writeFileSync(file, "");
+  const listings = new Map([root, child].map(dir => [dir, read(dir)]));
+  let names = 0;
+  for (const { entries } of listings.values()) {
+    for (const entry of entries) {
+      const name = entry.name;
+      Object.defineProperty(entry, "name", { get() { names++; return name; } });
+    }
+  }
+  const pass = () => listJsonl(root, false, dir => listings.get(dir)!);
+  expect(pass()).toEqual([file]);
+  expect(names).toBe(2);
+  names = 0;
+  expect(pass()).toEqual([file]);
+  expect(names).toBe(0);
+});
+
 for (const [depth, width] of [[12, 1], [1, 16]] as const) {
   test(`discovery appends each path once at depth ${depth}, width ${width}`, () => {
     const root = tree();
