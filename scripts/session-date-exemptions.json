@@ -67,7 +67,7 @@
   },
   {
     "path": "src/fable/recovery.ts",
-    "sha256": "195da4eb179c27c04a6f97a20038e170ab0c6966d416dee02e1b042b71a4da8a",
+    "sha256": "43fc7f10d569240ca1f885e1a9b8ccfe31128418e19a50394ad47df3dd651932",
     "classification": "product constant",
     "reason": "Dated OAuth beta protocol identifier; never parsed as a session timestamp."
   },
@@ -160,6 +160,12 @@
     "sha256": "1f74ecb01de556adcd0688998e4fffc47706407cd6e57fe29a4349dcf329b3fa",
     "classification": "TTL-exempt fixture",
     "reason": "Quota, snapshot or recovery fixtures with explicit test clocks; no session row insertion or shipper replay."
+  },
+  {
+    "path": "tests/fable/recovery-403.test.ts",
+    "sha256": "d4f0c906b21e4ef36a064a0525ef786f021359a58b2fd27a2ebb22dc50d050f8",
+    "classification": "TTL-exempt fixture",
+    "reason": "Fixed controller clock for comparing saved recovery state with the base. No session rows or shipper replay."
   },
   {
     "path": "tests/fable/recovery-cli.test.ts",

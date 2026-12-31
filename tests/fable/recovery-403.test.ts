@@ -60,7 +60,7 @@ test("one Opus 403 with the other week spent clears on the second tick", async (
   for (let t = 30; t < 1800; t += 30) await f.tick(t);
   expect(f.resets).toEqual([60]);
   expect(f.calls).toContain("POST /routing/cooldown/reset a");
-  expect(f.events).toHaveLength(1);
+  expect(f.events).toEqual([{ op: expect.any(String), stage: "403-cooldown-reset", at: iso(60), attempt: 1 }]);
 });
 
 test("persistent refusals wait 45 seconds, then five and fifteen minutes, then six hours", async () => {

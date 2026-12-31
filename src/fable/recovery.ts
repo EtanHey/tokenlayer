@@ -94,12 +94,14 @@ export function quotaError(c: Observation) {
   if (message === "quota exhausted" || message.startsWith("rate_limit_error:")) return true;
   try { return JSON.parse(message)?.error?.type === "rate_limit_error"; } catch { return false; }
 }
-function adopted(s: State, c: Observation) {
+function known(s: State, c: Observation) {
   const b = s.baseline?.[c.id];
   return (c.provider ?? c.type) === "claude" && c.account_type === "oauth" &&
     !!c.auth_index && !!b && b.id === c.id && b.auth_index === c.auth_index &&
-    b.name === c.name && b.email === c.email && !!c.email &&
-    (c.status === "active" || c.status === "error" && quotaError(c)) && !c.disabled;
+    b.name === c.name && b.email === c.email && !!c.email;
+}
+function adopted(s: State, c: Observation) {
+  return known(s, c) && (c.status === "active" || c.status === "error" && quotaError(c)) && !c.disabled;
 }
 function candidate(s: State, c: Observation, now: number) {
   return adopted(s, c) && Array.isArray(c.cooldowns) && c.cooldowns.length > 0 && c.cooldowns.every(x =>
@@ -262,15 +264,67 @@ function flushResetEvent(s: State, persist: () => void, emit: (event: unknown) =
   persist();
 }
 
+type RefusalState = State & {
+  forbidden?: Record<string, { index: string; at: number; count: number; refused: number }>;
+};
+type Account = Observation & { last_inference_verified_at?: string };
+
+// A model error can leave the provider's raw message, a restored reason, or no message after a sibling succeeds.
+function permissionMessage(message: string | undefined) {
+  if (message == null || message === "" || message === "payment_required") return true;
+  if (typeof message !== "string" || /credit|invalid.grant|tos.violation|terms.of.service|quota|cloudflare|unauthorized|rate.limit/i.test(message))
+    return false;
+  if (message === "oauth_not_allowed_for_organization" || message.startsWith("permission_error:")) return true;
+  try { return JSON.parse(message)?.error?.type === "permission_error"; } catch { return false; }
+}
+
+function held403(s: State, c: Account, all: Observation[], now: number) {
+  if (!Array.isArray(c.cooldowns) || !c.cooldowns.some(x => x?.http_status === 403) || !known(s, c) || c.disabled !== false ||
+      c.requires_sign_in || c.quota_blocked || !["active", "error"].includes(c.status ?? "") ||
+      !permissionMessage(c.status_message) || typeof c.unavailable !== "boolean" ||
+      c.next_retry_after != null && !validResetDate(c.next_retry_after) ||
+      all.filter(x => x.id === c.id || x.auth_index === c.auth_index || x.email === c.email).length !== 1) return;
+  const models = new Set<string>();
+  let refused = 0;
+  for (const x of c.cooldowns) {
+    if (typeof x?.retry_at !== "string" || !validResetDate(x.retry_at)) return;
+    const until = Date.parse(x.retry_at);
+    if (x.remaining_seconds !== undefined && (!Number.isFinite(x.remaining_seconds) || x.remaining_seconds < 0)) return;
+    if (until <= now && !(x.remaining_seconds ?? 0)) continue;
+    if (until <= now || x.reason !== "payment_required" || x.http_status !== 403) return;
+    if (x.scope === "credential") s.baseline[c.id].models.forEach(m => models.add(m));
+    else if (x.scope === "model" && x.model_key && s.baseline[c.id].models.includes(x.model_key)) models.add(x.model_key);
+    else return;
+    // The hub sets this deadline exactly thirty minutes after the refusal.
+    refused = Math.max(refused, until - 30 * 60_000);
+  }
+  if (models.size) return { refused, models };
+}
+
+function due403(s: RefusalState, c: Account, all: Observation[], now: number) {
+  const hold = held403(s, c, all, now);
+  if (!hold || now - hold.refused < 45_000 ||
+      ![...hold.models].some(m => !all.some(x => x.id !== c.id && serves(s, x, m, now)))) return;
+  const last = s.forbidden?.[c.id], verified = c.last_inference_verified_at;
+  const success = verified && validResetDate(verified) ? Date.parse(verified) : 0;
+  let count = 0;
+  if (last && last.index === c.auth_index && now - last.at < 6 * 3600_000 &&
+      !(success <= now && success > Math.max(last.at, last.refused, hold.refused))) {
+    if (last.count >= 3 || now - last.at < (last.count === 1 ? 5 : 15) * 60_000) return;
+    count = last.count;
+  }
+  return { index: c.auth_index!, count: count + 1, at: now, refused: hold.refused };
+}
+
 /** The caller holds the shared controller lock. Requests run sequentially through the bounded Hub client. */
 export async function reconcile(
-  s: State, hub: RecoveryHub, persist: () => void, clock = Date.now, emit: (event: unknown) => void = () => {},
+  s: RefusalState, hub: RecoveryHub, persist: () => void, clock = Date.now, emit: (event: unknown) => void = () => {},
 ) {
   flushResetEvent(s, persist, emit);
   const observations = await hub.observations();
   for (const c of observations) {
     const now = clock();
-    if (!adopted(s, c) || observations.filter(x => x.auth_index === c.auth_index || x.email === c.email).length !== 1)
+    if (held403(s, c, observations, now) || !adopted(s, c) || observations.filter(x => x.auth_index === c.auth_index || x.email === c.email).length !== 1)
       continue;
     const account = c.email!;
     s.recovery ??= {};
@@ -394,5 +448,21 @@ export async function reconcile(
       r.attempted.outcome = r.result;
     } catch { r.result = "unknown"; }
     persist();
+  }
+  // Read peers' ordinary usage first, regardless of credential order. Never probe Claude for a 403.
+  for (const c of observations as Account[]) {
+    if (!Array.isArray(c.cooldowns) || !c.cooldowns.some(x => x?.http_status === 403) ||
+        !due403(s, c, observations, clock())) continue;
+    const fresh: Account[] = await hub.observations().catch(() => []);
+    const latest = fresh.find(x => x.id === c.id);
+    if (!latest || latest.next_retry_after !== c.next_retry_after ||
+        latest.last_inference_verified_at !== c.last_inference_verified_at) continue;
+    const attempt = due403(s, latest, fresh, clock());
+    if (!attempt || snapshot(latest) !== snapshot(c)) continue;
+    (s.forbidden ??= {})[c.id] = attempt;
+    persist();
+    emit({ op: crypto.randomUUID(), stage: "403-cooldown-reset", at: new Date(attempt.at).toISOString(), attempt: attempt.count });
+    try { await hub.request("POST", "/routing/cooldown/reset", { auth_index: attempt.index }); }
+    catch { /* A lost response still counts. Only a verified completion proves recovery. */ }
   }
 }
