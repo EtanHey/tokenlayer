@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { folderReader, type DiscoveryCache } from "../../src/ship/discovery";
 import { listJsonl } from "../../src/ship/ship";
 
 const dirs: string[] = [];
@@ -41,6 +42,84 @@ test("an unchanged listing needs no name reads to rebuild paths on the second pa
   names = 0;
   expect(pass()).toEqual([file]);
   expect(names).toBe(0);
+});
+
+const later = () => Date.now() + 10_000;
+
+for (const field of ["dev", "ino", "size", "mtimeMs", "ctimeMs"] as const) {
+  test(`a change in ${field} alone refreshes the folder`, () => {
+    const root = tree();
+    const cache: DiscoveryCache = {};
+    const pass = () => folderReader(cache, later)(root);
+    const first = pass();
+    expect(pass()).toBe(first);
+    first.stamp![field]++;
+    expect(pass()).not.toBe(first);
+  });
+}
+
+test("a folder aged 1999 ms cannot reuse or seed a cached listing", () => {
+  const root = tree();
+  const cache: DiscoveryCache = {};
+  const { mtimeMs, ctimeMs } = statSync(root);
+  const pass = (age: number) => folderReader(cache, () => Math.max(mtimeMs, ctimeMs) + age)(root);
+  const first = pass(2000);
+  expect(pass(2000)).toBe(first);
+  const recent = pass(1999);
+  expect(recent).not.toBe(first);
+  expect(pass(2000)).not.toBe(recent);
+});
+
+test("joined paths follow additions, renames, removals and a replacement folder", () => {
+  const root = tree();
+  const dir = join(root, "child");
+  mkdirSync(dir);
+  const cache: DiscoveryCache = {};
+  const pass = () => listJsonl(dir, false, folderReader(cache, later));
+  const a = join(dir, "a.jsonl"), b = join(dir, "b.jsonl");
+  expect(pass()).toEqual([]);
+  writeFileSync(a, "");
+  expect(pass()).toEqual([a]);
+  renameSync(a, b);
+  // A same-size rename can share the previous timestamp on coarse clocks.
+  utimesSync(dir, 1, 1);
+  expect(pass()).toEqual([b]);
+  renameSync(b, join(root, "outside"));
+  expect(pass()).toEqual([]);
+  renameSync(dir, join(root, "old"));
+  mkdirSync(dir);
+  writeFileSync(b, "");
+  expect(pass()).toEqual([b]);
+});
+
+test("a failed read reports the error instead of returning cached paths", () => {
+  const root = tree();
+  const cache: DiscoveryCache = {};
+  const dir = join(root, "child");
+  mkdirSync(dir);
+  const file = join(dir, "event.jsonl");
+  writeFileSync(file, "");
+  const errors: string[] = [];
+  const pass = () => listJsonl(dir, false, folderReader(cache, later), code => errors.push(code));
+  expect(pass()).toEqual([file]);
+  renameSync(dir, join(root, "old"));
+  symlinkSync(dir, dir);
+  expect(pass()).toEqual([]);
+  expect(errors).toEqual(["ELOOP"]);
+  expect(cache.folders?.has(dir)).toBe(false);
+});
+
+test("cached packed paths recheck plain ownership after the plain twin moves away", () => {
+  const root = tree();
+  const plain = join(root, "a.jsonl"), packed = plain + ".zst";
+  writeFileSync(packed, "");
+  const listing = read(root);
+  const pass = () => listJsonl(root, true, () => listing);
+  expect(pass()).toEqual([packed]);
+  writeFileSync(plain, "");
+  expect(pass()).toEqual([]);
+  renameSync(plain, join(root, "outside"));
+  expect(pass()).toEqual([packed]);
 });
 
 for (const [depth, width] of [[12, 1], [1, 16]] as const) {
