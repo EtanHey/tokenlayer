@@ -167,7 +167,8 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
       id === "weekly" || closedUsual ? usualOf("claude/" + id, of) : null);
     // Only extend the drawing. Burn and forecasts still use the shared measurement interval.
     const starts = id === "weekly" ? first?.weekly : first?.earliest;
-    if (starts && series.some(s => (starts.get(s.account) ?? Infinity) > now - WEEK)) {
+    // With no current balance the card quotes the last point as a pool total. Never give it a partial one.
+    if (shown.left !== null && starts && series.some(s => (starts.get(s.account) ?? Infinity) > now - WEEK)) {
       shown.past = history(series.map(s => ({ ...s, first: starts.get(s.account) ?? Infinity })), now).past;
     }
     closed = outages;
