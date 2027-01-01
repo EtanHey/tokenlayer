@@ -431,7 +431,7 @@ export function createHandler(o: {
             const before = asked.length === 1 && /^\d{1,15}$/.test(asked[0]!) ? Number(asked[0]) : NaN;
             return isBefore(before, Date.now()) ? json(await limits.earlier(before, again)) : json({ error: "Invalid before" }, 400);
           }
-          const answer = await limits(again), api = await o.apiCredits?.(Date.now());
+          const [answer, api] = await Promise.all([limits(again), o.apiCredits?.(Date.now())]);
           const response = json(api ? { ...answer, api } : answer);
           if (limits.working()) response.headers.set("X-Tokenlayer-Pending", "1");
           return response;

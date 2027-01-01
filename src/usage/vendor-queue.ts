@@ -22,7 +22,8 @@ async function readBounded(path: string, limit: number) {
 
 /** Save observations before attempting SSH. Empty reports still update the latest snapshot and drain the backlog.
  * `api`, the count of the API credits, goes with the latest snapshot only: an old count is of no use later. */
-export async function queueVendorTransfer(config: string, snapshot: VendorEnvelope, now: number, send = sendVendorBatch, api?: unknown) {
+export async function queueVendorTransfer(config: string, snapshot: VendorEnvelope, now: number, send = sendVendorBatch, api?: unknown,
+  log: (message: string) => void = writeErr) {
   const dir = join(config, 'vendor-outbox');
   const latest = JSON.stringify(snapshot);
   const hasObservation = Object.values(snapshot.vendors).some(row =>
@@ -43,7 +44,13 @@ export async function queueVendorTransfer(config: string, snapshot: VendorEnvelo
   await Promise.all(expired.map(name => rm(join(dir, name), {force:true})));
   const pending = names.filter(name => name !== file && Number(name.slice(0, 13)) > oldest).slice(0, BATCH);
   const saved = await Promise.all(pending.map(name => Bun.file(join(dir, name)).text().catch(() => null)));
-  await send([api ? JSON.stringify({...snapshot, api}) : latest, ...saved.filter(s => s !== null)].join('\n') + '\n');
+  let first = api ? JSON.stringify({...snapshot, api}) : latest;
+  // The M1 takes no larger file, and the provider cards stand on the same one. `null` is not "no credits": it keeps its last count.
+  if (api && Buffer.byteLength(first) >= VENDOR_SNAPSHOT_BYTES) {
+    log('The API credits are too large to send');
+    first = JSON.stringify({...snapshot, api:null});
+  }
+  await send([first, ...saved.filter(s => s !== null)].join('\n') + '\n');
   const delivered = pending.filter((_, i) => saved[i] !== null);
   if (file) delivered.push(file);
   await Promise.all(delivered.map(name => rm(join(dir, name), {force:true})));

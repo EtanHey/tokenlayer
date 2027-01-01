@@ -163,3 +163,49 @@ test('the count goes to the M1 with the newest snapshot only, and never waits in
   await queueVendorTransfer(dir, snapshot, now + 1, async bytes => { sent.push(...bytes.trim().split('\n')); }, {first:'x'});
   expect(sent.map(text => JSON.parse(text))).toEqual([{...snapshot, api:{first:'x'}}, snapshot]);
 });
+
+test('very many purposes make one line of the rest, for measured and unmeasured requests apart', async () => {
+  const dir = scratch(), list = credits(typed());
+  const many = (o: object) => Array.from({length:200}, (_, i) => line(now - 1000, 0.25, {purpose:'p' + i, ...o}));
+  write(dir, [...many({}), ...many({unmeasured:true})]);
+  const count = await spend(dir, list);
+  expect(count.spent.length).toBeLessThanOrEqual(18);
+  expect(count.spent.filter(s => s.purpose === 'Other').map(s => !!s.loose).sort()).toEqual([false, true]);
+  expect(left(list, count).a).toBeCloseTo(100, 6);
+});
+
+test('of two keys with one credit in common, the key that has no other pays first: never more left than there is', async () => {
+  const list = credits(typed({id:'shared', usd:10, key_files:['a.env', 'b.env'], expires:iso(now + DAY)}), typed({id:'own', usd:10}));
+  for (const files of [['a.env', 'b.env'], ['b.env', 'a.env']]) {
+    const dir = scratch();
+    write(dir, files.map(key_file => line(now - 1000, 10, {key_file})));
+    expect(left(list, await spend(dir, list))).toEqual({shared:0, own:0});
+  }
+});
+
+test('a snapshot that would be too large for the M1 with the count goes without it, and one line says so', async () => {
+  const snapshot = {schema_version:1, observed_at:iso(now), vendors:{}} as any, log: string[] = [], sent: string[] = [];
+  const queue = (purpose: string) => queueVendorTransfer(scratch(), snapshot, now, async bytes => { sent.push(bytes.trim()); }, {purpose}, m => log.push(m));
+  const room = 65_536 - Buffer.byteLength(JSON.stringify({...snapshot, api:{purpose:''}})) - 1; // the line's own end
+  await queue('x'.repeat(room));
+  expect(Buffer.byteLength(sent[0]! + '\n')).toBe(65_536);
+  expect(log).toEqual([]);
+  // Two bytes each: fewer characters than the limit, and more bytes.
+  await queue('\u05d0'.repeat(room / 2 + 1));
+  expect(JSON.parse(sent[1]!)).toEqual({...snapshot, api:null});
+  expect(log).toEqual(['The API credits are too large to send']);
+});
+
+test('a file that never answers holds the writer up for a moment only, and leaves the block of before', async () => {
+  const f = m4();
+  const before = (await f.block(now - 60_000))!;
+  writeFileSync(join(f.config, 'usage.json'), JSON.stringify({api:before}));
+  const pipe = join(f.config, 'api-credits.json');
+  rmSync(pipe);
+  expect(Bun.spawnSync(['/usr/bin/mkfifo', pipe]).exitCode).toBe(0);
+  try {
+    const answer = await Promise.race([creditsBlock(f.config, f.dir, now, m => f.log.push(m), 50), Bun.sleep(2000).then(() => 'still waiting')]);
+    expect(answer).toEqual(before);
+    expect(f.log).toEqual(['The API credits cannot be read']);
+  } finally { await Bun.spawn(['/bin/sh', '-c', 'echo > "$0"', pipe]).exited; }
+});

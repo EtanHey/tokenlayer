@@ -56,3 +56,4 @@ await publish(snapshot, () => writeAtomic(target, serialize(snapshot), 0o644), a
     await companion?.publishThreads?.();
   }
 });
+companion?.endHung?.();

@@ -95,8 +95,13 @@ function addUp(text: string, credits: Credit[], now: number): Count {
     purposes.set(purpose, (purposes.get(purpose) ?? 0) + r.usd);
   }
   const named = new Set(['', ...[...purposes].sort((a, b) => b[1] - a[1]).slice(0, PURPOSES).map(([p]) => p)]);
-  return {first:first === Infinity ? null : new Date(first).toISOString(),
-    spent:[...sums.values()].map(s => named.has(s.purpose) ? s : {...s, purpose:'Other'})};
+  const spent: Spent[] = [];
+  for (const s of sums.values()) {
+    if (!named.has(s.purpose)) s.purpose = 'Other';
+    const same = s.purpose === 'Other' && spent.find(x => x.purpose === 'Other' && x.from === s.from && x.file === s.file && x.loose === s.loose);
+    if (same) same.usd += s.usd; else spent.push(s);
+  }
+  return {first:first === Infinity ? null : new Date(first).toISOString(), spent};
 }
 const earliest = (...times: (string|null)[]) => times.filter(t => t !== null).sort()[0] ?? null;
 const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === 'ENOENT';
@@ -139,8 +144,10 @@ export type CreditState = Credit & {left:number; /** The left may be more: a req
 export function split(credits: Credit[], {first, spent}: Count): CreditState[] {
   const all = [...credits].sort((a, b) => ms(a.expires) - ms(b.expires) || ms(a.granted) - ms(b.granted) || (a.id < b.id ? -1 : 1))
     .map(credit => ({credit, used:credit.before?.usd ?? 0, loose:false, by:new Map<string, number>()}));
-  // In the order of time. Within one stretch what was measured comes first.
-  const order = [...spent].sort((a, b) => ms(a.from) - ms(b.from) || Number(!!a.loose) - Number(!!b.loose) || (a.file + '\n' + a.purpose < b.file + '\n' + b.purpose ? -1 : 1));
+  // In the order of time, as far as it is kept: within one stretch nobody knows which request came first. There the key with
+  // the fewest credits goes first, so a credit it shares is not taken by a key that has another one; then what was measured.
+  const choice = new Map(spent.map(s => [s, credits.filter(c => takes(c, s.file, ms(s.from))).length]));
+  const order = [...spent].sort((a, b) => ms(a.from) - ms(b.from) || choice.get(a)! - choice.get(b)! || Number(!!a.loose) - Number(!!b.loose) || (a.file + '\n' + a.purpose < b.file + '\n' + b.purpose ? -1 : 1));
   for (const s of order) {
     let rest = s.usd, loose = !!s.loose;
     for (const c of all) {

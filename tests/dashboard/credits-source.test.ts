@@ -73,3 +73,22 @@ test("/api/limits has the part when a credit runs, and is otherwise the same byt
   expect(JSON.stringify(rest)).toBe(plain);
   expect(api.credits).toHaveLength(1);
 });
+
+test("a file that never answers holds the page up once and for a moment only; the last good numbers stay, marked as old", async () => {
+  const m = macs(block()), source = creditsSource(m.path, join(dirs.at(-1)!, "spend"), 200);
+  expect((await source(now))!.old).toBe(false);
+  rmSync(m.path);
+  expect(Bun.spawnSync(["/usr/bin/mkfifo", m.path]).exitCode).toBe(0);
+  const ask = async () => { const began = performance.now(), answer = await Promise.race([source(now), Bun.sleep(2000).then(() => null)]); return [answer?.old, answer?.credits[0]!.left, performance.now() - began] as const; };
+  try {
+    const first = await ask(), second = await ask();
+    expect([first.slice(0, 2), second.slice(0, 2)]).toEqual([[true, 180], [true, 180]]);
+    expect(first[2]).toBeLessThan(1500);
+    // The same read is still on its way: it is not waited for again, and no second one is begun.
+    expect(second[2]).toBeLessThan(150);
+  } finally { await Bun.spawn(["/bin/sh", "-c", 'echo > "$0"', m.path]).exited; }
+  rmSync(m.path);
+  m.sent(block());
+  await Bun.sleep(50);
+  expect((await source(now))!.old).toBe(false);
+});

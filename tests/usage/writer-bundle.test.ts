@@ -14,7 +14,7 @@ test('deployed usage bundle contains quota evaluation and no steering display di
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-for(const credits of [false,true])test(credits?'with its companion and typed API credits, usage.json and the newest snapshot for the M1 also have the count'
+for(const credits of [false,true,'hung'] as const)test(credits==='hung'?'a credits file that never answers: everything else is published and sent, and the job ends':credits?'with its companion and typed API credits, usage.json and the newest snapshot for the M1 also have the count'
   :'the actual standalone deployment bundle publishes bound account handles with no new runtime module',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'usage-bundle-'));
   try{
@@ -37,6 +37,10 @@ for(const credits of [false,true])test(credits?'with its companion and typed API
         usd:200,granted:new Date(now-86_400_000).toISOString(),expires:new Date(now+86_400_000).toISOString()}]}));
       writeFileSync(join(spend,`api-${at.slice(0,7)}.jsonl`),JSON.stringify({time:at,key_file:'a.env',purpose:'tests',usd:7})+'\n');
     }
+    if(credits==='hung'){
+      rmSync(join(dir,'.config/tokenlayer/api-credits.json'));
+      expect(Bun.spawnSync(['/usr/bin/mkfifo',join(dir,'.config/tokenlayer/api-credits.json')]).exitCode).toBe(0);
+    }
     const preload=join(dir,'offline.ts');
     writeFileSync(preload,`const os=require('node:os');os.homedir=()=>${JSON.stringify(dir)};
 Bun.spawn=(argv,options)=>{const transfer=String(argv.at(-1)).includes('vendors-m4.json');
@@ -45,14 +49,14 @@ exited:transfer?options.stdin.text().then(bytes=>{require('node:fs').writeFileSy
 globalThis.fetch=()=>{throw Error('network forbidden in deployment fixture');};`);
     const child=Bun.spawn([process.execPath,'--preload',preload,build.outputs[0]!.path],{cwd:dir,stdout:'pipe',stderr:'pipe'});
     const [out,err,code]=await Promise.all([new Response(child.stdout).text(),new Response(child.stderr).text(),child.exited]);
-    expect(code,err).toBe(0); expect(out).toBe(''); expect(err).toBe('');
+    expect(code,err).toBe(0); expect(out).toBe(''); expect(err).toBe(credits==='hung'?'The API credits cannot be read\n':'');
     const usage=JSON.parse(readFileSync(join(dir,'.config/tokenlayer/usage.json'),'utf8'));
     expect(usage.accounts.map((a:any)=>({status:a.status,active:a.active,weekly_pct:a.weekly_pct}))).toEqual([
       {status:'allowed',active:true,weekly_pct:40},{status:'rejected',active:false,weekly_pct:40}]);
     const sent=JSON.parse(readFileSync(join(dir,'sent.json'),'utf8').split('\n')[0]!);
-    expect('api' in usage).toBe(credits);
+    expect('api' in usage).toBe(credits===true);
     expect(sent.api).toEqual(usage.api);
-    if(credits)expect(usage.api.spent).toEqual([{from:usage.api.credits[0].granted,file:'a.env',purpose:'tests',usd:7}]);
+    if(credits===true)expect(usage.api.spent).toEqual([{from:usage.api.credits[0].granted,file:'a.env',purpose:'tests',usd:7}]);
     for(const driver of ['codex','cursor']){
       expect(sent.vendors[driver].account_handle).toMatch(/^[0-9a-f]{32}$/);
       expect(sent.vendors[driver].account_handle).toBe(usage.vendors[driver].account_handle);
@@ -61,4 +65,4 @@ globalThis.fetch=()=>{throw Error('network forbidden in deployment fixture');};`
     }
     expect(JSON.stringify(sent).includes('@')).toBe(false);
   }finally{rmSync(dir,{recursive:true,force:true});}
-});
+},30_000);

@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { redactDeep } from "../lib/redact";
+import { within } from "../lib/within";
 import { API_SPEND, OLD_MS, blockOf, emptyCache, keyOf, live, readSpend, split, together, type ApiBlock, type Count, type CreditState } from "../usage/api-credits";
 
 export const M4_FILE = join(homedir(), ".config/tokenlayer/vendors-m4.json");
@@ -27,16 +28,24 @@ function purposes(spent: CreditState["spent"]) {
 
 /** What the page is told, or nothing when no credit runs. `old`: the M4 has not reported for ten minutes, or a file cannot
  * be read; the numbers are then the last good ones, and `at` is when they were counted. */
-export function creditsSource(path = M4_FILE, dir = API_SPEND) {
+export function creditsSource(path = M4_FILE, dir = API_SPEND, limitMs?: number) {
   const cache = emptyCache();
   let block: ApiBlock | null = null, own: Count = { first: null, spent: [] };
-  return async (now: number) => {
-    let missed = false;
-    const miss = () => { missed = true; };
+  // True when both were read. What was not keeps its last good numbers.
+  const read = async (now: number) => {
+    let good = true;
+    const miss = () => { good = false; };
     await deliveredBlock(path).then(b => { block = b; }).catch(miss);
+    if (block) await readSpend(dir, block.credits, now, cache).then(count => { own = count; }).catch(miss);
+    return good;
+  };
+  // One read at a time. One that did not come back in time is not waited for again.
+  let reading: Promise<boolean> | null = null, slow = false;
+  return async (now: number) => {
+    reading ??= read(now).finally(() => { reading = null; slow = false; });
+    const missed = slow || !await within(reading, limitMs).catch(() => { slow = reading !== null; return false; });
     if (!block) return;
     const { credits, ends, observed_at } = block;
-    await readSpend(dir, credits, now, cache).then(count => { own = count; }).catch(miss);
     const rows = split(credits, together(block, own)).filter(c => live(c, now)).map(c => {
       const key = keyOf(c, ends, now);
       return { id: c.id, service: c.service, account: c.account, usd: c.usd, left: c.left, loose: c.loose, expires: c.expires, since: c.since,
