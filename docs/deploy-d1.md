@@ -69,7 +69,7 @@ ship and drain jobs and written its config. So both Macs are pinned before anyth
    symlinks and foreign ownership are refused. Never paste or echo the password.
 
 5. Install the sidecars and import the history. Each line begins with the check for `zstd` and stops when it prints no
-   path. If the Codex folder has any compressed file without a plain copy, even one older than the chosen days, and
+   path. If the Codex folder has any `.jsonl.zst` file without a plain copy, even one older than the chosen days, and
    `zstd` is missing, `backfill.sh` stops before it sends anything and writes the number of those files to
    `backfill.err.log`. Install it and run `backfill.sh` again.
    First on M1 (this also installs drain, with the existing `hub.env`):

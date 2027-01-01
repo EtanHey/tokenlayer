@@ -601,7 +601,8 @@ The hub moves traffic between the two accounts by itself. The rule is the state'
   model is refused there, only that model moves. While no reset time is known for either account, the controller runs the
   fixed split below, and the page says so.
 - `fable-on-a`, set by hand with `tokenlayer fable partition --fable-on-a`: Fable goes to the Fable account first and
-  everything else to the other account first, and when one runs out the other takes over.
+  everything else to the other account first, and when one runs out the other takes over. It applies even with known
+  resets.
 
 The controller watches resets by itself. The Fable split card asks for confirmation and sends
 `POST /api/fable-split` with `{"mode":"off"}` or `{"mode":"partition"}`. Both modes use
@@ -722,8 +723,8 @@ When present, `skippedEvents` on `/api/state` or `/api/fable-split` counts malfo
 By default (`reset-first`) the controller prefers the account whose week resets
 first for every model, Fable included. When that account is exhausted or
 unavailable, the other takes over. When both are capped, hub cooldown and retry
-decide whether a request can run. While no reset time is known for either
-account, the fixed split (`fable-on-a`) applies.
+decide whether a request can run. The fixed split (`fable-on-a`) applies while no
+reset time is known for either account, or when it is chosen by hand, even with known resets.
 
 `GET /api/state` exposes `state.resets[account]` with `left` (number or null),
 `kind` (`fable`, `weekly`, or `unknown`), `confirmedByEtan` and optional
