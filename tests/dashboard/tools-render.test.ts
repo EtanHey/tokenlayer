@@ -2856,6 +2856,29 @@ async function advanceRoute(steps: number, lateBars = false) {
   expect(r.result.value).toBe(steps);
 }
 
+routeTest("a saved traffic span opens as chosen and unknown spans open Plan", async (s) => {
+  for (const span of ["7d", "90d", "", "__proto__", "toString"]) {
+    await shared.goto(s.url + "?span=" + span);
+    // The static shell already selects Plan. Require the page to draw the answer too.
+    const view = await routeView(first24);
+    expect([span, view.span]).toEqual([span, span === "7d" ? "7d" : "Plan"]);
+  }
+});
+
+routeTest("the traffic span and thread window survive either selection order", async (s) => {
+  for (const chartFirst of [true, false]) {
+    await shared.goto(s.url);
+    await routeView(first24);
+    const chart = '#span [data-value="7d"]', threads = '#win [data-value="24h"]';
+    await press(chartFirst ? chart : threads);
+    await press(chartFirst ? threads : chart);
+    const query = async () => Object.fromEntries(new URLSearchParams((await routeRead()).search));
+    expect(await query()).toEqual({ span: "7d", uses: "24h" });
+    await press(chartFirst ? '#span [data-value="plan"]' : '#win [data-value="3h"]');
+    expect(await query()).toEqual(chartFirst ? { uses: "24h" } : { span: "7d" });
+  }
+});
+
 routeTest("four hours in view keep the top threads current on every read", async (s) => {
   await shared.goto(s.url);
   await routeView(first24);
