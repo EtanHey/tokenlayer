@@ -273,6 +273,21 @@ test("a free account leaves the gap post and log unchanged at the retry boundary
     ...lines, "The hub refuses these models until its catalog lists them.", ""].join("\n"));
 });
 
+test("quota alone on every account leaves the model gap unchanged", async () => {
+  using f = fixture(evening);
+  const timer = { scope: "credential", retry_at: minutesAgo(evening, -60) };
+  f.options.accounts = [
+    account("a", evening, 1, { cooldowns: [{ ...timer, reason: "quota" }] }),
+    account("b", evening, 1, { cooldowns: [{ ...timer, http_status: 429 }] }),
+  ];
+  expect(await check(f.routed)).toBe(1);
+  const lines = ["latest " + tag, "installed " + older].map(s => s + " missing claude-opus-5-6");
+  expect(f.lines).toEqual(["hub accounts ok", ...lines]);
+  expect(f.alarm()).toBe(["", "### hub-modelcheck -> @orc @t3code-lead (17:37 IST) MODEL GAP: claude-opus-5-6",
+    ...lines, "The hub refuses these models until its catalog lists them.", ""].join("\n"));
+  expect(f.alarm()).not.toContain("CLAUDE HELD");
+});
+
 test("a held model stays out of a simultaneous gap and its nightly details", async () => {
   using f = fixture(evening);
   f.options.accounts = heldAccounts(evening);

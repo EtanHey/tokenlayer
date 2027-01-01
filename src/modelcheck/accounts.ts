@@ -112,13 +112,14 @@ function displayName(f: Account, all: Account[], provider: string, email: string
   return email ? email + " (" + provider + " " + shortId(f, all) + ")" : provider + " " + accountLabel(f);
 }
 
-/** Every enabled Claude account must have a timer covering this model. */
+/** Every enabled Claude account needs a timer. Quota alone leaves the model listed. */
 export function modelHold(all: Account[], model: string, now: number) {
   const local = (ms: number) => new Date(ms).toLocaleTimeString("en-GB", {
     timeZone: "Asia/Jerusalem", hour: "2-digit", minute: "2-digit",
   });
   const details: string[] = [], emails: string[] = [];
   let until = Infinity;
+  let hasNonQuota = false;
   for (const f of all) {
     if (!claude(f) || isOff(f)) continue;
     if (!Array.isArray(f.cooldowns)) return;
@@ -130,7 +131,9 @@ export function modelHold(all: Account[], model: string, now: number) {
       const retry = date(c.retry_at);
       if (!(retry > now)) continue;
       const code = c.http_status;
-      const cause = c.reason === "quota" || code === 429 ? "used up"
+      const quota = c.reason === "quota" || code === 429;
+      if (!quota) hasNonQuota = true;
+      const cause = quota ? "used up"
         : typeof code === "number" && Number.isInteger(code) && code >= 400 && code <= 599
           ? "refused with HTTP " + code : "held";
       details.push(displayName(f, all, "claude", email) + " " + cause + " until " + local(retry) + ".");
@@ -140,7 +143,7 @@ export function modelHold(all: Account[], model: string, now: number) {
     if (!end) return;
     until = Math.min(until, end);
   }
-  if (!details.length) return;
+  if (!hasNonQuota) return;
   details.push("The hub tries again by itself then.");
   return { id: "held " + model + " " + until, title: model + " until " + local(until), details, emails, until };
 }
