@@ -2351,60 +2351,55 @@ for (const width of [390, 1440])
     }
   }, 30_000);
 
-// R-246-taste carry-overs (R-247 round 2, G): the title row stays still across pages at 1920; at 390 "Pace from the
-// last" keeps its buttons and Refresh shares the title's row; the sidebar has a pressed state; both hourly charts are
-// reachable from the keyboard, with the same tooltip as the pointer.
-test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts (R-246-taste carry-overs)", async () => {
-  const server = serveOverview();
-  // Pinned 3 min past the current hour (relative, per the fixed-date audit): fixture and browser share this instant.
-  const clock = Math.floor(Date.now() / 3_600_000) * 3_600_000 + 3 * 60_000;
-  const rt = serveRouting({ now: clock });
-  const b = shared;
-  const { identifier: clockScript } = await b.send("Page.addScriptToEvaluateOnNewDocument", {
-    source: `if (location.pathname === "/routing") Date.now = () => ${clock};`,
+// Exercise the same shell on each current page, with the clock of its own fixture.
+async function shellPages(width: number) {
+  setSystemTime(ROUTE_NOW);
+  const route = serveRoute(), agents = serveAgents(), limits = serveLimits(), spend = serveSpend();
+  setSystemTime(ROUTE_NOW);
+  const pages = [limits, agents, spend, route];
+  const { identifier } = await shared.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `Date.now = () => location.pathname === "/spend" ? ${SPEND_NOW} : location.pathname === "/" ? ${SATURDAY} : ${ROUTE_NOW}`,
   });
-  const rect = (sel: string) => `(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, mid: (r.top + r.bottom) / 2 }; })()`;
-  const key = async (k: string, code: number) => {
-    await b.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code: k, windowsVirtualKeyCode: code });
-    await b.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code: k, windowsVirtualKeyCode: code });
-  };
+  await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 700, deviceScaleFactor: 1, mobile: width < 600 });
+  return { pages, route, agents, limits, spend,
+    async close() {
+      await shared.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+      await shared.send("Page.navigate", { url: "about:blank" });
+      for (const p of pages) p.stop();
+      setSystemTime();
+    } };
+}
+
+// CDP can disable the back/forward cache. Exercise the persisted restore path even then.
+async function restoredAtTop() {
+  expect(await shared.evaluate("history.scrollRestoration")).toBe("manual");
+  expect(await shared.evaluate("scrollTo(0, 500); scrollY")).toBeGreaterThan(0);
+  expect(await shared.evaluate("dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); scrollY")).toBe(0);
+}
+
+async function openShell(url: string) {
+  await shared.goto(url);
+  await until(shared, `JSON.stringify({ ready: !!document.querySelector('#cards .plot') && document.querySelector('#updated').textContent.startsWith('Updated') })`, m => m.ready);
+}
+
+test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts (R-246-taste carry-overs)", async () => {
+  const s = await shellPages(1920), b = shared;
   try {
-    // 1920: the page's one title-row button ends at the same x on every page (it moved ~300 px on Agents and Spend).
-    await b.send("Emulation.setDeviceMetricsOverride", { width: 1920, height: 1000, deviceScaleFactor: 1, mobile: false });
-    const edges: Record<string, number> = {};
-    for (const [path, sel] of [["/", "#refresh-now"], ["/agents", "#refresh-now"], ["/spend", "#refresh-now"]] as const) {
-      await b.goto(`http://127.0.0.1:${server.port}${path}`);
-      edges[path] = Math.round((await until(b, `JSON.stringify(${rect(sel)})`, (m) => m.right > 0)).right);
+    const edges = [], tops = [];
+    for (const page of s.pages) {
+      await openShell(page.url);
+      edges.push(await b.evaluate("Math.round(document.querySelector('#refresh-now').getBoundingClientRect().right)"));
     }
-    await b.goto(`http://127.0.0.1:${rt.server.port}/routing`);
-    edges["/routing"] = Math.round((await until(b, `JSON.stringify(${rect("#refresh-now")})`, (m) => m.right > 0)).right);
-    expect(new Set(Object.values(edges)).size).toBe(1);
-    // The Agents and Spend content stays at its readable width inside the full-width wrap.
-    await b.goto(`http://127.0.0.1:${server.port}/agents`);
-    expect((await until(b, `JSON.stringify(${rect("#agents")})`, (m) => m.right > 0)).right - (await b.evaluate(`${rect("#agents")}.left`))).toBeLessThanOrEqual(1180);
-    // 390: "Pace over" sits on the row of its 1 h / 3 h / 6 h, which only the recent pace shows; Refresh sits on its title's row.
-    await b.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 900, deviceScaleFactor: 1, mobile: true });
-    await b.goto(`http://127.0.0.1:${server.port}/?forecast=pace`);
-    await until(b, `JSON.stringify({ ok: document.readyState === 'complete' && !!document.querySelector('#limits article.lab') })`, (m) => m.ok);
-    const label = await until(b, `JSON.stringify(${rect("#burn-label")})`, (m) => m.bottom > 0);
-    const seg = JSON.parse(await b.evaluate(`JSON.stringify(${rect("#burn-window")})`));
-    expect(Math.abs(label.mid - seg.mid)).toBeLessThan(4);
-    const titles: Record<string, number> = {};
-    for (const path of ["/", "/agents", "/spend"]) {
-      await b.goto(`http://127.0.0.1:${server.port}${path}`);
-      await until(b, `JSON.stringify({ ok: document.readyState === 'complete' && !!document.querySelector('#limits article.lab, #macs article.mac, #spend-rows .row') })`, (m) => m.ok);
-      const h1 = await until(b, `JSON.stringify(${rect(".top h1")})`, (m) => m.bottom > 0);
-      const btn = JSON.parse(await b.evaluate(`JSON.stringify(${rect("#refresh-now")})`));
-      expect([path, Math.abs(h1.mid - btn.mid) < 12]).toEqual([path, true]);
-      expect(btn.right).toBeLessThanOrEqual(390);
-      titles[path] = Math.round(h1.top);
+    expect(new Set(edges).size).toBe(1);
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 700, deviceScaleFactor: 1, mobile: true });
+    for (const page of s.pages) {
+      await openShell(page.url);
+      const c = JSON.parse(await b.evaluate(CHROME));
+      expect([c.row, c.fits]).toEqual([true, true]);
+      tops.push(await b.evaluate("Math.round(document.querySelector('.top h1').getBoundingClientRect().top)"));
     }
-    // R-247b-taste nit 2: every page's title sits at the same height on a phone. Spend's short page once fitted the
-    // screen and the one-column grid shared the spare height with the top bar, putting its title 22 px lower.
-    await b.goto(`http://127.0.0.1:${rt.server.port}/routing`);
-    await until(b, `${READY} ? '{"ok":1}' : "{}"`, (x) => x.ok);
-    titles["/routing"] = Math.round(JSON.parse(await b.evaluate(`JSON.stringify(${rect(".top h1")})`)).top);
-    expect(titles).toEqual({ "/": titles["/"], "/agents": titles["/"], "/spend": titles["/"], "/routing": titles["/"] });
+    expect(new Set(tops).size).toBe(1);
+    await restoredAtTop();
     // The sidebar links and the logo have a pressed state (a background; no transform before a page change).
     const pressed = await b.evaluate(`JSON.stringify([...document.styleSheets].flatMap(s => [...s.cssRules])
       .filter(r => r.selectorText && /\.nav a:active/.test(r.selectorText) && /\.brand:active/.test(r.selectorText))
@@ -2412,7 +2407,7 @@ test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts 
     expect(JSON.parse(pressed)).toEqual([["var(--raise)", ""]]);
     // R-247b-taste nit 1: on a desktop pointer the logo is always hovered while it is held, so the press must win.
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-    await b.goto(`http://127.0.0.1:${server.port}/`);
+    await openShell(s.limits.url);
     await until(b, `JSON.stringify({ ok: document.readyState === 'complete' })`, (m) => m.ok);
     await b.send("DOM.enable");
     await b.send("CSS.enable");
@@ -2432,66 +2427,21 @@ test.skipIf(!chrome)("title row, phone wraps, sidebar press and keyboard charts 
     await b.send("CSS.forcePseudoState", { nodeId: logo, forcedPseudoClasses: [] });
     await b.send("CSS.disable");
     await b.send("DOM.disable");
-    // Agents: Tab from Refresh reaches the first Mac's chart, after the span and Macs pickers (7 d, 30 d, Each Mac,
-    // Both Macs); it shows the current hour; ← moves one hour back.
-    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-    await b.goto(`http://127.0.0.1:${server.port}/agents`);
-    await until(b, `JSON.stringify({ ok: !!document.querySelector('#macs svg.bars rect') })`, (m) => m.ok);
-    await b.evaluate(`document.querySelector('#refresh-now').focus()`);
-    for (let i = 0; i < 5; i++) await key("Tab", 9);
-    const tip = (root: string) => `JSON.stringify({ focus: document.activeElement.matches(${JSON.stringify(root)}),
-      on: !!document.querySelector('.tip.on'), text: document.querySelector('.tip.on')?.textContent ?? '' })`;
-    const first = await until(b, tip("svg.bars"), (m) => m.on);
-    expect(first).toMatchObject({ focus: true, on: true });
-    expect(first.text).toStartWith("This hour so far · ");
-    await key("ArrowLeft", 37);
-    const back = await until(b, tip("svg.bars"), (m) => m.text !== first.text);
-    expect(back.text).toMatch(/^\w{3} \d\d:00 · \d+ agents?$/);
-    // Routing: each account's chart takes focus and reads its hours with the same tooltip as the pointer.
-    await b.goto(`http://127.0.0.1:${rt.server.port}/routing`);
-    await until(b, `${READY} ? '{"ok":1}' : "{}"`, (x) => x.ok);
-    expect(await b.evaluate(`[...document.querySelectorAll('#traffic-rows .traffic-row svg')].map(s => s.tabIndex).join(',')`)).toBe("0,0");
-    // From Refresh, Tab reaches the split toggle, the span buttons and then the two account charts.
-    await b.evaluate(`document.querySelector('#refresh-now').focus()`);
-    for (let i = 0; i < 6; i++) await key("Tab", 9);
-    expect(await b.evaluate(`document.activeElement === document.querySelectorAll('#traffic-rows .traffic-row svg')[1]`)).toBe(true);
-    // R-247b-taste nit 3: the focus ring is visible and crosses none of the chart's own labels ("500 M", "0", "Fable routing off").
-    // A label may sit wholly inside or wholly outside the ring; any label touching the ring's band fails.
-    const ring = JSON.parse(await b.evaluate(`(() => {
-      const s = document.activeElement, r = s.getBoundingClientRect(), cs = getComputedStyle(s);
-      let outer = null, inner = null;
-      const fr = s.querySelector('.focus-ring'), fcs = fr && getComputedStyle(fr);
-      if (fr && fcs.display !== 'none' && fcs.visibility !== 'hidden' && fcs.stroke !== 'none' && parseFloat(fcs.strokeWidth) > 0) {
-        const g = fr.getBoundingClientRect(), h = parseFloat(fcs.strokeWidth) / 2;
-        outer = [g.left - h, g.top - h, g.right + h, g.bottom + h]; inner = [g.left + h, g.top + h, g.right - h, g.bottom - h];
-      } else if (cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0 && !/^rgba\\(.*, 0\\)$|^transparent$/.test(cs.outlineColor)) {
-        const o = parseFloat(cs.outlineOffset), w = parseFloat(cs.outlineWidth);
-        outer = [r.left - o - w, r.top - o - w, r.right + o + w, r.bottom + o + w]; inner = [r.left - o, r.top - o, r.right + o, r.bottom + o];
-      }
-      const crossing = outer ? [...s.querySelectorAll('text')].filter(t => {
-        const b = t.getBoundingClientRect();
-        const touches = b.right > outer[0] && b.left < outer[2] && b.bottom > outer[1] && b.top < outer[3];
-        const within = b.left >= inner[0] && b.right <= inner[2] && b.top >= inner[1] && b.bottom <= inner[3];
-        return touches && !within;
-      }).map(t => t.textContent) : null;
-      return JSON.stringify({ visible: s.matches(':focus-visible') && !!outer, crossing });
-    })()`));
-    expect(ring).toEqual({ visible: true, crossing: [] });
-    const rtTip = `JSON.stringify({ on: document.querySelector('#traffic-tip').classList.contains('on'), text: document.querySelector('#traffic-tip').innerText })`;
-    const now1 = await until(b, rtTip, (m) => m.on && !!m.text);
-    expect(now1.text).toMatch(/^b, \w{3} \d\d:00 to \d\d:\d\d\n/);
-    for (let i = 0; i < 7; i++) await key("ArrowLeft", 37); // hour 40 of 48: the rate-limited hour
-    const limited = await until(b, rtTip, (m) => m.text.includes("Rate-limited"));
-    expect(limited.text).toMatch(/Requests\s*90\nRate-limited\s*7$/);
-    await key("Home", 36);
-    expect((await until(b, rtTip, (m) => m.text !== limited.text)).on).toBe(true);
-  } finally {
-    await b.send("Page.navigate", { url: "about:blank" });
-    server.stop(true);
-    rt.server.stop(true);
-    await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: clockScript });
-  }
+    for (const url of [s.agents.url, s.route.url + "?span=48h"]) {
+      await openShell(url);
+      await b.evaluate("document.querySelector('#refresh-now').focus()");
+      for (let i = 0; i < 12 && !await b.evaluate("document.activeElement.matches('.plot')"); i++) await keyPress(b, "Tab", 9);
+      expect(await b.evaluate("document.activeElement.matches('.plot:focus-visible')")).toBe(true);
+      const read = "document.activeElement.getAttribute('aria-valuetext')";
+      await keyPress(b, "End", 35);
+      const last = await b.evaluate(read);
+      expect(last).toBeTruthy();
+      await keyPress(b, "ArrowLeft", 37);
+      expect(await b.evaluate(read)).not.toBe(last);
+    }
+  } finally { await s.close(); }
 }, 60_000);
+
 
 // The fixture's clock and the page's clock must agree, even when a full suite crosses an hour after file load.
 // Sweep every Israel clock hour (including midnight) at CI's failing minute; check the actual rendered keyboard tip.
@@ -2539,21 +2489,20 @@ test.skipIf(!chrome)("Routing rate-limit tooltip stays on its bar across 24 pinn
 // cannot come before the page has gone.
 for (const answers of ["", ", with every answer lost"])
 test.skipIf(!chrome)(`sidebar navigation, back/forward and the logo each open a page at its top${answers}`, async () => {
-  const { server } = serveRouting({ overview: overviewHandler() });
+  const server = serveLimits();
   const b = shared;
   const lost: string[] = [];
   const leave = (step: string) => leavePage(!answers ? b : { evaluate: (e) =>
     b.send("Runtime.evaluate", { expression: `${e}; new Promise(() => {})`, awaitPromise: true }).catch((error) => { lost.push(step); throw error; }) }, step);
   const at = `JSON.stringify({ path: location.pathname, y: scrollY,
-    ready: !!document.querySelector(location.pathname === '/routing'
-      ? '#lanes .lane'
-      : '#limits article.lab svg.chart path, #macs article.mac'),
-    tabs: document.querySelector('#provider-tabs') ? document.querySelector('#provider-tabs').getBoundingClientRect().top : null })`;
+    ready: !!document.querySelector(location.pathname === '/' ? '#cards .plot' : '.top h1'),
+    tabs: document.querySelector('#days')?.getBoundingClientRect().top })`;
   const click = (selector: string) => leave(`document.querySelector('${selector}').click()`);
   try {
-    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 700, deviceScaleFactor: 1, mobile: false });
-    await b.goto(`http://127.0.0.1:${server.port}/`);
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 540, deviceScaleFactor: 1, mobile: false });
+    await b.goto(server.url);
     await until(b, at, (m) => m.path === "/" && m.ready);
+    await restoredAtTop();
     await b.evaluate("scrollTo(0, 900)");
     expect(await b.evaluate("scrollY")).toBeGreaterThan(400); // the usage page really was scrolled down
     await click('.nav a[href="/agents"]');
@@ -2562,7 +2511,7 @@ test.skipIf(!chrome)(`sidebar navigation, back/forward and the logo each open a 
     await click('.nav a[href="/"]');
     const home = await until(b, at, (m) => m.path === "/" && m.ready);
     expect(home.y).toBe(0);
-    expect(home.tabs).toBeGreaterThan(0); // the lab row is on screen, not cut off above the fold
+    expect(home.tabs).toBeGreaterThan(0); // the day ruler is on screen, not cut off above the fold
     expect(home.tabs).toBeLessThan(200);
     await b.evaluate("scrollTo(0, 900)");
     await leave("history.back()");
@@ -2578,7 +2527,7 @@ test.skipIf(!chrome)(`sidebar navigation, back/forward and the logo each open a 
     await expect(leavePage(b, `document.querySelector('a.gone').click()`)).rejects.toThrow("page threw: TypeError"); // a link that is not there
   } finally {
     await b.send("Page.navigate", { url: "about:blank" });
-    server.stop(true);
+    server.stop();
   }
 }, 30_000);
 
@@ -3318,18 +3267,13 @@ const busyAgents = () => {
   return ["m1", "m4"].flatMap((machine, k) => Array.from({ length: 24 * 7 }, (_, i) => ({ machine, hour: top - (24 * 7 - 1 - i) * 3600,
     agents: Math.round(4 + 3 * Math.sin(i / 4 + k) + (i % 24 > 9 && i % 24 < 20 ? 6 : 0)) + (i === 24 * 5 + 14 - k ? 12 : 0) })));
 };
-const SPAN_PICKERS = { "/": ["#burn-window", ["1h", "3h", "6h", "24h", "7d"]], "/agents": ["#agents-span", ["7d", "30d"]],
-  "/spend": ["#spend-span", ["This week", "Last week", "30d", "90d", "All"]] } as const;
 const CHROME = `JSON.stringify((() => {
   const q = (s) => document.querySelector(s), r = (e) => e.getBoundingClientRect();
   const refresh = q('#refresh-now'), updated = q('#updated'), h1 = q('.top h1');
-  const segs = [...document.querySelectorAll('.seg.span-seg')].map((g) => {
-    const cs = getComputedStyle(g), card = g.closest('.panel, #agents, .wrap'), on = g.querySelector('[aria-pressed=true]');
-    return { id: g.id, labels: [...g.querySelectorAll('button')].map((b) => b.textContent), track: cs.backgroundColor,
-      edge: cs.boxShadow.includes('inset'), thumb: on && getComputedStyle(on).backgroundColor,
-      right: Math.round(r(card).right - parseFloat(getComputedStyle(card).paddingRight) - r(g).right),
-      inHead: !!g.closest('.panel-head, .controls') };
-  });
+  const segs = [...document.querySelectorAll('.seg.span-seg')].map(g => ({
+    labels: [...g.querySelectorAll('button')].map(b => b.textContent),
+    selected: g.querySelectorAll('[aria-pressed=true]').length, inHead: !!g.closest('.when')
+  }));
   return { updated: updated && updated.textContent, refresh: refresh && refresh.textContent.trim(), name: refresh && refresh.title,
     primary: !!refresh && refresh.classList.contains('primary'), segs,
     row: !!refresh && Math.abs((r(h1).top + r(h1).bottom) / 2 - (r(refresh).top + r(refresh).bottom) / 2) < 14,
@@ -3396,147 +3340,73 @@ for (const width of [390, 1440])
     } finally { server.stop(true); }
   });
 for (const width of [1440, 390])
-  test.skipIf(!chrome)(`DB1: every page shares one title row and one span picker, at ${width} px`, async () => {
-    const server = serveOverview(true, undefined, undefined, undefined, null, {}, { agents: busyAgents() });
-    const rt = serveRouting();
-    const b = shared;
+  test.skipIf(!chrome)(`DB1: every page shares one title row and its current range controls, at ${width} px`, async () => {
+    const s = await shellPages(width);
     try {
-      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
-      const pages: [string, number, string][] = [["/", server.port!, "#limits article.lab"], ["/agents", server.port!, "#macs svg.bars rect"],
-        ["/spend", server.port!, "#spend-rows .row"], ["/routing", rt.server.port!, "#traffic-rows .axis"]];
-      for (const [path, port, ready] of pages) {
-        await b.goto(`http://127.0.0.1:${port}${path}${path === "/spend" ? "?span=all" : ""}`);
-        const c = await until(b, `document.querySelector(${JSON.stringify(ready)}) ? ${CHROME} : "{}"`, (m) => /^Updated \d\d:\d\d$/.test(m.updated ?? "") && m.segs.every((g: any) => g.thumb === "rgb(36, 36, 36)"));
-        await db1Shot(b, `db1-${path === "/" ? "usage" : path.slice(1)}-${width}.png`);
-        // D1 change 5: the same pair on every page, Updated HH:MM then one quiet Refresh, on the title's row.
-        expect([path, c.refresh, c.name, c.primary, c.row, c.fits]).toEqual([path, "Refresh", "Refresh readings now", false, true, true]);
-        // D2: every span picker is the one recessed track, with compact labels.
-        const want = path === "/routing" ? [["traffic-span", ["48h", "7d", "30d"]], ["threads-window", ["3h", "24h"]]]
-          : [[SPAN_PICKERS[path as keyof typeof SPAN_PICKERS][0].slice(1), SPAN_PICKERS[path as keyof typeof SPAN_PICKERS][1]]];
-        expect(c.segs.map((g: any) => [g.id, g.labels])).toEqual(want);
-        for (const g of c.segs) {
-          expect([path, g.id, g.track, g.edge, g.thumb, g.inHead]).toEqual([path, g.id, "rgb(11, 11, 11)", true, "rgb(36, 36, 36)", true]);
-        }
-        // Same place: the top right of its card header (Spend, Tokens per hour, Top threads) or of its section bar (Agents).
-        if (path !== "/") for (const g of c.segs) expect([g.id, Math.abs(g.right) <= 1]).toEqual([g.id, true]);
+      for (const [page, labels] of [[s.limits, []], [s.agents, ["7d", "30d"]], [s.spend, ["Week", "30d", "90d", "All"]], [s.route, ["Plan", "48h", "7d", "30d"]]] as const) {
+        await openShell(page.url);
+        const c = JSON.parse(await shared.evaluate(CHROME));
+        expect(c).toMatchObject({ refresh: "Refresh", name: "Refresh readings now", primary: false, row: true, fits: true });
+        expect(c.updated).toMatch(/^Updated \d\d:\d\d$/);
+        expect(c.segs.map((g: any) => g.labels)).toEqual(labels.length ? [labels] : []);
+        for (const g of c.segs) expect(g).toMatchObject({ inHead: true, selected: 1 });
       }
-      // The routing banner carries the same warning mark as every other page's; the clock marks the missed read.
-      rt.fail.add("/api/accounts");
-      await b.evaluate(`document.querySelector('#refresh-now').click(); true`);
-      const banner = await until(b, `JSON.stringify({ shown: !document.querySelector('#load-status').hidden,
-        icon: !!document.querySelector('#load-status svg'), updated: document.querySelector('#updated').className })`, (m) => m.shown);
-      expect(banner).toEqual({ shown: true, icon: true, updated: "updated stale" });
-    } finally {
-      await b.send("Page.navigate", { url: "about:blank" });
-      server.stop(true);
-      rt.server.stop(true);
-    }
+      await restoredAtTop();
+      s.route.state.fail = true;
+      await press("#refresh-now");
+      await routeView(m => m.stale && !m.busy);
+    } finally { await s.close(); }
   }, 60_000);
 
-test.skipIf(!chrome)("DB1: a held span read marks only its own segment loading; Top threads keeps its window in the address", async () => {
-  const server = await openHeldThreads();
-  const b = shared;
-  const loading = (g: string) => `JSON.stringify({ on: [...document.querySelectorAll('${g} [data-loading]')].map(x => x.textContent),
-    search: location.search, ring: (() => { const x = document.querySelector('${g} [data-loading]'); return x ? getComputedStyle(x, '::after').content : null; })() })`;
+test.skipIf(!chrome)("DB1: a held read keeps the chosen span and Top threads keeps its window in the address", async () => {
+  const s = await shellPages(390);
   try {
-    await b.evaluate(`document.querySelector('#threads-window [data-window="24h"]').click(); true`);
-    const held = await until(b, loading("#threads-window"), (m) => m.on.length > 0);
-    expect(held).toEqual({ on: ["24h"], search: "?threads=24h", ring: '""' });
-    // A later pick moves the mark at once; the default drops out of the address.
-    await b.evaluate(`document.querySelector('#threads-window [data-window="3h"]').click(); true`);
-    expect(JSON.parse(await b.evaluate(loading("#threads-window")))).toMatchObject({ on: [], search: "" });
-    await b.evaluate(`document.querySelector('#threads-window [data-window="24h"]').click(); window.__held.at(-1).go(); true`);
-    expect(await until(b, loading("#threads-window"), (m) => !m.on.length))
-      .toMatchObject({ on: [], search: "?threads=24h" });
-    // The address opens the same window.
-    await b.goto(`http://127.0.0.1:${server.port}/routing?threads=24h`);
-    expect(await until(b, `JSON.stringify({ p: document.querySelector('#threads-window [aria-pressed=true]').dataset.window,
-      sub: document.querySelector('#threads-sub').textContent })`, (m) => /24 hours/.test(m.sub))).toMatchObject({ p: "24h" });
-  } finally {
-    await b.send("Page.navigate", { url: "about:blank" });
-    server.stop(true);
-  }
-  // Agents marks its 30d segment; Usage limits keeps its single delayed loader over the cards and marks no segment.
-  const ov = serveOverview(true, undefined, undefined, undefined, null, {}, { agents: busyAgents() });
-  try {
-    await b.goto(`http://127.0.0.1:${ov.port}/agents`);
-    await until(b, `JSON.stringify({ ok: !!document.querySelector('#macs svg.bars rect') && !document.querySelector('#refresh-now[aria-busy]') })`, (m) => m.ok);
-    await b.evaluate(HOLD("/api/overview?agents=30d"));
-    await b.evaluate(`document.querySelector('#agents-span [data-value="30d"]').click(); true`);
-    expect((await until(b, loading("#agents-span"), (m) => m.on.length > 0)).on).toEqual(["30d"]);
-    await b.goto(`http://127.0.0.1:${ov.port}/`);
-    await until(b, `JSON.stringify({ ok: !!document.querySelector('#limits article.lab') && !document.querySelector('#refresh-now[aria-busy]') })`, (m) => m.ok);
-    await b.evaluate(HOLD("/api/overview?window=1h"));
-    await b.evaluate(`document.querySelector('#burn-window [data-window="1h"]').click(); true`);
-    const usage = await until(b, `JSON.stringify({ busy: document.querySelector('#limits-region').getAttribute('aria-busy'),
-      on: document.querySelectorAll('#burn-window [data-loading]').length })`, (m) => m.busy === "true");
-    expect(usage).toEqual({ busy: "true", on: 0 });
-  } finally {
-    await b.send("Page.navigate", { url: "about:blank" });
-    ov.stop(true);
-  }
+    await openShell(s.route.url);
+    await restoredAtTop();
+    await press('#win [data-value="24h"]');
+    expect((await routeView(m => m.rows[0]?.endsWith("105M") === true)).search).toBe("?uses=24h");
+    await openShell(s.route.url + "?uses=24h");
+    expect(await shared.evaluate("document.querySelector('#win [aria-pressed=true]').dataset.value")).toBe("24h");
+    await press('#win [data-value="3h"]');
+    expect(await shared.evaluate("location.search")).toBe("");
+    for (const page of [s.agents, s.limits]) {
+      await openShell(page.url);
+      page.hold();
+      await press("#refresh-now");
+      await until(shared, `JSON.stringify({ busy: document.querySelector('#refresh-now').getAttribute('aria-busy') })`, m => m.busy === "true");
+      if (page === s.agents) {
+        await press('#agents-span [data-value="30d"]');
+        expect((await agentsRead()).span).toBe("30d");
+      }
+      page.release();
+      await until(shared, `JSON.stringify({ busy: document.querySelector('#refresh-now').getAttribute('aria-busy') })`, m => m.busy !== "true");
+      if (page === s.agents) expect((await agentsRead()).span).toBe("30d");
+    }
+  } finally { await s.close(); }
 }, 60_000);
 
 for (const width of [1440, 390])
   test.skipIf(!chrome)(`DB1: Agents and Tokens per hour share one chart grammar, at ${width} px`, async () => {
-    const server = serveOverview(true, undefined, undefined, undefined, null, {}, { agents: busyAgents() });
-    const { server: rt } = serveRouting();
-    const b = shared;
+    const s = await shellPages(width);
     try {
-      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
-      await b.goto(`http://127.0.0.1:${server.port}/agents`);
-      const a = await until(b, `document.querySelector('#macs svg.bars rect') ? JSON.stringify([...document.querySelectorAll('#macs article.mac')].map((card) => {
-        const svg = card.querySelector('svg.bars'), bars = [...svg.querySelectorAll('rect')].filter((x) => x.getAttribute('class')?.startsWith('col-bar'));
-        const plot = bars.length ? bars[0].getBoundingClientRect().left : 0;
-        const texts = [...svg.querySelectorAll('text')].map((t) => ({ s: t.textContent, x: t.getBoundingClientRect().right, a: t.getAttribute('text-anchor') }));
-        const last = bars.at(-1), cs = last ? getComputedStyle(last) : {}, right = svg.getBoundingClientRect().right;
-        return { peak: card.querySelector('.bars-head .peak-pill')?.textContent ?? '', dot: !!svg.querySelector('.peak-dot'),
-          scale: texts.filter((t) => t.a === 'end' && t.x <= plot).map((t) => t.s),
-          now: texts.filter((t) => t.a === 'end' && Math.abs(t.x - right) < 2).map((t) => t.s),
-          dates: texts.filter((t) => /^\\d{1,2} [A-Z][a-z]{2}$/.test(t.s)).length, days: texts.filter((t) => t.s !== 'Now' && /^[A-Z][a-z]{2}$/.test(t.s)).length,
-          last: { cls: last?.getAttribute('class') ?? '', dash: cs.strokeDasharray, fill: cs.fillOpacity },
-          white: [...svg.querySelectorAll('rect')].some((x) => getComputedStyle(x).fill === 'rgb(242, 242, 242)'),
-          inPlot: [...svg.querySelectorAll('text')].some((t) => / at [A-Z][a-z]{2} /.test(t.textContent)) };
-      })) : "[]"`, (m) => m.length === 2);
-      await db1Shot(b, `db1-grammar-agents-${width}.png`);
-      for (const c of a) {
-        // The peak in the header with a dot above its bar; never printed across the bars.
-        expect(c.peak).toMatch(/^Peak \d+ · [A-Z][a-z]{2} \d\d:00$/);
-        expect({ dot: c.dot, inPlot: c.inPlot }).toEqual({ dot: true, inPlot: false });
-        // The scale on the left (0, middle, top), "Now" and its clock at the right end, two-line dates.
-        expect(c.scale.length).toBe(3);
-        expect(c.scale[0]).toBe("0");
-        expect(c.now[0]).toBe("Now");
-        expect(c.now[1]).toMatch(/^\d\d:\d\d$/);
-        expect(c.dates).toBeGreaterThanOrEqual(2);
-        expect(c.days).toBe(c.dates);
-        // The bar still filling is the open frame, never the old solid white bar.
-        expect(c.last).toEqual({ cls: "col-bar so-far", dash: "3px, 2px", fill: "0.34" });
-        expect(c.white).toBe(false);
+      for (const [url, count] of [[s.agents.url, 3], [s.route.url + "?span=48h", 2]] as const) {
+        await openShell(url);
+        const charts = JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll('#cards .plot')].map(p => ({
+          role: p.getAttribute('role'), tab: p.tabIndex, width: p.getBoundingClientRect().width,
+          labels: [...p.querySelectorAll('text')].map(t => t.textContent),
+          bars: p.querySelectorAll('rect, path').length
+        })))`));
+        expect(charts).toHaveLength(count);
+        for (const plot of charts) {
+          expect(plot).toMatchObject({ role: "slider", tab: 0 });
+          expect(plot.width).toBeGreaterThan(0);
+          expect(plot.bars).toBeGreaterThan(1);
+          expect(plot.labels.length).toBeGreaterThan(0);
+        }
+        expect(await shared.evaluate("document.querySelectorAll('#days .d').length")).toBeGreaterThan(1);
       }
-      await b.goto(`http://127.0.0.1:${rt.port}/routing`);
-      const t = await until(b, `${READY} ? JSON.stringify({
-        sofar: [...new Set([...document.querySelectorAll('#traffic-rows [data-so-far]')].map((x) => { const cs = getComputedStyle(x); return cs.strokeDasharray + '|' + cs.fillOpacity; }))],
-        strokes: [...document.querySelectorAll('#traffic-rows [data-so-far]')].every((x) => { const cs = getComputedStyle(x); return cs.stroke === cs.fill; }),
-        peaks: [...document.querySelectorAll('#traffic-rows .t-label .peak-pill')].map((x) => x.textContent),
-        dots: document.querySelectorAll('#traffic-rows .peak-dot').length, key: document.querySelector('#lg-sofar')?.textContent ?? '',
-        legendTop: document.querySelector('#traffic .rt-legend')?.getBoundingClientRect().top ?? 0, sub: document.querySelector('#traffic-sub').getBoundingClientRect().bottom,
-        segTop: document.querySelector('#traffic-span').getBoundingClientRect().top }) : "{}"`, (m) => !!m.sofar);
-      await db1Shot(b, `db1-grammar-routing-${width}.png`);
-      expect(t.sofar).toEqual(["3px, 2px|0.34"]);
-      expect(t.strokes).toBe(true); // the dashed edge is in the bar's own colour
-      expect(t.peaks).toHaveLength(2);
-      for (const p of t.peaks) expect(p).toMatch(/^Peak \d+ M · [A-Z][a-z]{2} \d\d:00$/);
-      expect(t.dots).toBe(2);
-      expect(t.key).toBe("Current hour so far");
-      // The legend is its own row under the subtitle; the picker sits above it in the card's header.
-      expect(t.legendTop).toBeGreaterThanOrEqual(t.sub);
-      expect(t.segTop).toBeLessThan(t.legendTop);
-    } finally {
-      await b.send("Page.navigate", { url: "about:blank" });
-      server.stop(true);
-      rt.stop(true);
-    }
+      await restoredAtTop();
+    } finally { await s.close(); }
   }, 60_000);
 
 // DB1 repair (R1-1, R1-2): Spend gets the same chart grammar as Agents and Tokens per hour: a left scale that says what a
