@@ -477,7 +477,7 @@ export function createHandler(o: {
               // first_at: where the hub's records begin, so a span reaching past it says so instead of drawing zeros.
               o.ch.queryJSON("SELECT max(ts) AS last_at, min(ts) AS first_at FROM tokenlayer.proxy_usage SETTINGS max_execution_time=5"),
             ]);
-            // The page lays out its own bars on its own clock (routing.js spanBars, the same rule as spanBuckets).
+            // The metrics response names the bucket width and count for clients drawing their own bars.
             return { rows, freshness, span: { id: window, bucket_hours: spec.bucketHours, bars: spec.hours / spec.bucketHours } };
           });
         }
