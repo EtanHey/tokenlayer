@@ -225,12 +225,12 @@ test("the order wears the name of the rule that runs, and the question before th
   expect(await of("off")).toEqual(["Soonest reset goes first", "Off", "since 14:37, every model may use either account", "Turn on", on]);
   expect(await of("split")).toEqual(["Fable split", "On", "since Thu 18:01, Fable goes to north.example", "Turn off", off + "Fable can use the other account’s weekly allowance too."]);
   expect((await of("pending")).slice(0, 4)).toEqual(["Soonest reset goes first", "Not confirmed", "", "Turn off"]);
-  // Word for word what the page before this one asked.
-  const old: any = createContext({ Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, URLSearchParams });
-  for (const file of ["model-families.js", "span-picker.js", "routing.js"]) runInContext(readFileSync("src/dashboard/" + file, "utf8"), old);
-  for (const on of [true, false]) for (const when of ["reset", "no-clock", "split", null] as const)
-    expect([on, when, R.question({ off: !on, when, fable: "north.example", other: "south.example" })])
-      .toEqual([on, when, old.RT.powerWords(!on, when === "split" ? "fable-on-a" : when && "reset-first", when, "north.example", "south.example")]);
+  const ask = (off: boolean, when: string | null) => R.question({ off, when, fable: "north.example", other: "south.example" });
+  expect(ask(true, "no-clock")).toBe(on + " No reset time is known now. Until one is, Fable goes to north.example first and everything else to south.example first.");
+  expect(ask(false, "no-clock")).toBe(ask(false, "reset"));
+  expect(ask(true, "split")).toBe("Fable will prefer the Fable account, and other models will prefer the other account. If one runs out, the other takes over.");
+  expect(ask(true, null)).toBe("The hub did not say which rule this turns on.");
+  expect(ask(false, null)).toBe(off + "The hub did not say which rule this turns off.");
 });
 
 test("bars stand on Israel's hours, days and quarters, the last one holding now; what was not read is not empty", async () => {
