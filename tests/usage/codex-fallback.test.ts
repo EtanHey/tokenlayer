@@ -28,6 +28,12 @@ exit 1
       await codexLimits(home,home);
       expect(await readFile(calls,'utf8')).toBe('called\n');
       expect(JSON.parse(await readFile(path,'utf8')).asked).toBeGreaterThan(+old);
+      const future = new Date(Date.now()+600000);
+      await writeFile(path,seed);
+      await utimes(path,future,future);
+      await codexLimits(home,home);
+      await codexLimits(home,home);
+      expect(await readFile(calls,'utf8')).toBe('called\ncalled\n');
     }
   } finally { await rm(home,{recursive:true,force:true}); }
 });

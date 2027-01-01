@@ -48,6 +48,28 @@ test("failed read delays only the affected Kiro session by one pass", async () =
   expect(logs.filter(line => line.includes("session.json"))).toHaveLength(2);
 });
 
+test("Kiro attribution replay keeps checkpoint details during a partial metadata write", async () => {
+  const { dir, opts, add, rows } = fixture();
+  const root = join(dir, "kiro"), session = join(root, "project/k");
+  opts.roots = [{ kind: "kiro", dir: root }];
+  opts.kiroT3StatePath = join(dir, "registry");
+  add(join(session, "messages.jsonl"));
+  const path = join(session, "session.json");
+  fs.writeFileSync(path, JSON.stringify({workspacePaths:["/repo"], modelId:"fixture"}));
+  await shipOnce(opts);
+  const details = { session_id:"k", cwd:"/repo", model:"fixture" };
+  expect(rows).toMatchObject([{ ...details, harness:"kiro" }]);
+  fs.writeFileSync(path, "{");
+  const db = new Database(opts.kiroT3StatePath);
+  try {
+    db.run("CREATE TABLE orchestration_v2_projection_provider_threads (driver TEXT, payload_json TEXT)");
+    db.run("INSERT INTO orchestration_v2_projection_provider_threads VALUES ('kiro', ?)",
+      [JSON.stringify({nativeThreadRef:{nativeId:"k"}})]);
+  } finally { db.close(); }
+  await shipOnce(opts);
+  expect(rows).toMatchObject([{ ...details, harness:"kiro" }, { ...details, harness:"t3" }]);
+});
+
 test("a missing registry costs one check and both sources recover next pass", async () => {
   const { dir, opts, add, rows } = fixture();
   add(join(dir, "cursor/repo/agent-transcripts/c/c.jsonl"));
