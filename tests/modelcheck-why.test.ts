@@ -449,6 +449,23 @@ test("the lock is held until the daily Codex list is posted, so two runs cannot 
   expect(j.post().split("### tokenlayer-codex-long").length).toBe(2);
 }, 60_000);
 
+test.each([["cannot be read", 0], ["never answers", 5_000]] as const)("a credits file that %s neither stops the daily Codex list nor holds it up for long", async (how, wait) => {
+  let asked = 0;
+  using store = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => { asked ||= performance.now(); return new Response(""); } });
+  using j = jobs(store.url.origin);
+  mkdirSync(j.dir + "/.config/tokenlayer", { recursive: true });
+  const file = j.dir + "/.config/tokenlayer/vendors-m4.json";
+  // A pipe that nobody writes to: reading it waits for ever.
+  if (wait) expect(Bun.spawnSync(["/usr/bin/mkfifo", file]).exitCode).toBe(0); else writeFileSync(file, "{");
+  const began = performance.now(), run = j.startAt(STARTED, "exit 128");
+  const over = await Promise.race([run.done, Bun.sleep(25_000)]);
+  expect(over?.log).toEndWith(`api credits: failed (${wait ? "TIMEOUT" : "unusable data"}), next run tries again\ncodex long threads: posted\n`);
+  expect(over?.code).toBe(2);
+  expect(asked - began).toBeLessThan(wait + 10_000);
+  expect(j.post().split("### tokenlayer-codex-long").length).toBe(2);
+  expect(j.post()).not.toContain("API CREDIT");
+}, 60_000);
+
 test("a run killed while it writes down a second miss has posted it already, and no later run posts it again", async () => {
   using f = fixture();
   using j = jobs();

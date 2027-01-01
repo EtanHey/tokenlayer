@@ -333,9 +333,10 @@ if (import.meta.main) {
     target: hubTarget(), now, log: writeOut, latest: () => latest(gitLimitS), installed, inbox, state, stored: statePath(),
     get: (url, headers) => fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(GET_LIMIT_S * 1000) }),
   });
-  // Its own job on the same schedule: it handles its own failures and never changes the exit code above.
+  // Two jobs of their own on the same schedule: each handles its own failures and never changes the exit code above.
+  // The credits have a few seconds at most, so the list after them is never held up for longer.
+  const hung = await creditAlarms({ state, now, log: writeOut, post: creditPost({ inbox, state, now }) });
   await dailyCodexLong({ inbox, state, now, log: writeOut, read: readLive });
-  // So does this one.
-  await creditAlarms({ state, now, log: writeOut, post: creditPost({ inbox, state, now }) });
   lock?.();
+  if (hung) process.exit();
 }
