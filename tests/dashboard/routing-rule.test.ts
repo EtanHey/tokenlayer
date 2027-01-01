@@ -183,11 +183,13 @@ test("the fixed split with a limit on each side: the two limits as they are, nev
   const r = await read({ split: "fable-on-a", set: (a, b) => { a.week(24); a.used(0.2); a.fableOut(20); b.week(48); b.used(0.96); } });
   expect(r.goes).toEqual(all("b"));
   expect([r.can("a", OPUS), r.can("a", FABLE)]).toEqual([true, false]);
+  expect(r.serves).toEqual(["none", "all"]);
+  expect(r.page.accounts[0].fable_until).toBe(r.now0 + 20 * H);
   // a over the early limit too, and allowed: Fable's refusal is what stops Fable, the account is not out.
   const over = await read({ split: "fable-on-a", set: (a, b) => { a.week(24); a.used(0.96); a.fableOut(20); b.week(48); } });
   expect(over.page.accounts[0].out).toBeNull();
   const both = await read({ split: "fable-on-a", set: (a, b) => { a.week(24); a.used(1); b.week(48); b.used(1); } });
-  expect(both.serves).not.toContain("all");
+  expect(both.serves).toEqual(["none", "none"]);
 });
 
 test("two limits on one account: the account pause and Fable reset have separate ends", async () => {
@@ -196,7 +198,6 @@ test("two limits on one account: the account pause and Fable reset have separate
   const split = await read({ split: "fable-on-a", set: cooled });
   expect([split.can("a", OPUS, split.now0 + H), split.can("a", FABLE, split.now0 + H), split.can("a", FABLE, split.now0 + 20 * H)]).toEqual([true, false, true]);
   const reset = await read({ set: cooled });
-
   for (const r of [split, reset]) {
     expect(r.page.accounts[0].out).toEqual({ why: "paused", until: r.now0 + H });
     expect(r.page.accounts[0].fable_until).toBe(r.now0 + 20 * H);
