@@ -16,7 +16,7 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
   mkdirSync(scratch);
   try {
     // Model the observed Linux Chrome leftover while still launching real Chrome.
-    // The Chrome profile (c-) exercises harnessDir and afterAll, also used by legacy dash-rt-.
+    // The Chrome profile (c-) exercises harnessDir and afterAll.
     // The four-page case closes dash-route-. The credit cases own credits-row- and credits-dead-.
     const renders = [
       "DB1: every page shares one title row and its current range controls, at 390 px",
