@@ -87,9 +87,9 @@ export function listJsonl(dir: string, compressed = false, read = folderReader(u
   onError?: (code: string) => void, reportForFiles?: readonly string[]): string[] {
   const out: string[] = [];
   function visit(folder: string) {
-    let entries;
+    let listing;
     try {
-      entries = read(folder).entries;
+      listing = read(folder);
     } catch (err) {
       // Only a failed ancestor can hide a selected file. Keep discovery and ownership unchanged.
       if (reportForFiles) {
@@ -100,9 +100,11 @@ export function listJsonl(dir: string, compressed = false, read = folderReader(u
       if (code !== "ENOENT" && code !== "ENOTDIR") onError?.(code && /^E[A-Z0-9]+$/.test(code) ? code : "unknown");
       return;
     }
-    for (const e of entries) {
-      const p = join(folder, e.name);
-      if (e.isDirectory()) visit(p);
+    const { entries } = listing;
+    const paths = listing.paths ??= entries.map(e => join(folder, e.name));
+    for (let i = 0; i < entries.length; i++) {
+      const p = paths[i];
+      if (entries[i].isDirectory()) visit(p);
       else if (ownsSessionPath(p, compressed)) out.push(p);
     }
   }
