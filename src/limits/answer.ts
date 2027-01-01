@@ -167,15 +167,17 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
       id === "weekly" || closedUsual ? usualOf("claude/" + id, of) : null);
     // Only extend the drawing. Burn and forecasts still use the shared measurement interval.
     const starts = id === "weekly" ? first?.weekly : first?.earliest;
-    // With no current balance the card quotes the last point as a pool total. Never give it a partial one.
-    if (shown.left !== null && starts && series.some(s => (starts.get(s.account) ?? Infinity) > now - WEEK)) {
+    // An account that was never read is no part of the line yet. The sum then stays unknown, and the card says why.
+    const unread = starts ? series.filter(s => !s.rows.length && !s.selected && !starts.has(s.account)).length : 0;
+    // Else, with no current balance, the card quotes the last point as a pool total. Never give it a partial one.
+    if ((shown.left !== null || unread) && starts && series.some(s => (starts.get(s.account) ?? Infinity) > now - WEEK)) {
       shown.past = history(series.map(s => ({ ...s, first: starts.get(s.account) ?? Infinity })), now).past;
     }
     closed = outages;
     closedUsual = outagesUsual;
     apart[id] = series.map(s => { const o = own.find(x => x.account === s.account); return { ...alone(s, now), line: o?.line ?? [], serves: o?.serves ?? [] }; });
     if (id === "weekly") empty_at = shown.empty_at;
-    return shown;
+    return { ...shown, ...(unread && shown.past.length ? { unread } : {}) };
   });
   const plan: Plan = { at: now, empty_at, accounts: enabled.map((c, i) => ({ account: labelHash(c.auth_index), weekly: apart.weekly[i]!, fable: apart.fable[i]! })) };
   return { plan, counted: enabled.map(c => ({ account: labelHash(c.auth_index), name: nameOf(c) })),

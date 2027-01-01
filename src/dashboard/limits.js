@@ -72,6 +72,8 @@
   /** The card's line under its number: what stands between him and that number, else the burn. */
   function noteOf(c, l, now) {
     const last = lastRead(l);
+    // A sum without the accounts that were never read would be wrong: how many they are is what is known.
+    if (l.left === null && l.unread) return { icon: "", words: `${l.unread} account${l.unread === 1 ? "" : "s"} not read yet` };
     if (l.left === null) return { icon: "", words: last ? `${pct(last[1])} left at ${when(last[0], now)}` : "" };
     if (typeof l.left !== "number") return { icon: "", words: "" };
     if (c.stale_since) return { icon: "clock", words: readWords(l, now) };
@@ -145,7 +147,7 @@
     resets: list(l.resets, (r) => ({ account: word(r.account), t: time(r.t), gain: num(r.gain) })), empty_at: orNull(l.empty_at, time),
     unused_at_reset: orNull(l.unused_at_reset, (u) => ({ t: time(u.t), left: num(u.left) })), hold: orNull(l.hold, (h) => ({ until: time(h.until) })),
     each: list(l.each, (e) => ({ account: word(e.account), left: orNull(e.left, num), reset: orNull(e.reset, time), serving: flag(e.serving), blocked_by: blocker(e.blocked_by) })),
-    ...meterOf(l),
+    ...meterOf(l), ...(l.unread === undefined ? {} : { unread: Number.isInteger(l.unread) && l.unread > 0 ? l.unread : bad() }),
     // An answer kept from before there was an average week has none.
     average: orNull(l.average ?? null, (a) => ({ weeks: num(a.weeks), per_h: num(a.per_h), empty_at: orNull(a.empty_at, time), future: line(a.future) })) });
   /** A copy of the answer with only the fields this page draws, its cards in the page's order; null when any of them is
