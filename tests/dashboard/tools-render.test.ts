@@ -26,6 +26,7 @@ import { limitsDashboard, SATURDAY, type SceneName } from "./fixtures/limits";
 import { agentsDashboard, type SceneName as AgentScene } from "./fixtures/agents";
 import { routingDashboard, SCENES as ROUTE_SCENES, type SceneName as RouteScene } from "./fixtures/routing";
 import { creditsSource } from "../../src/dashboard/credits-source";
+import { keyEnds } from "../../src/usage/api-credits";
 import { LONG_NAME, spendDashboard, type SceneName as SpendScene } from "./fixtures/spend";
 import { matchedCodexRefresh } from "./fixtures/vendor-mac-refresh";
 import { leavePage, serve, test, until } from "./fixtures/wait";
@@ -5723,14 +5724,15 @@ limitsTest("nothing runs out", async (s) => {
 limitsTest("an unknown number says No reading, never 0, in the card, the switch and the readout", async (s) => {
   await shared.goto(s.url);
   const m = await limitsView((v) => v.codex.left !== "");
-  for (const id of ["claude", "antigravity"] as const) expect(m[id]).toMatchObject({ left: "No reading", note: "", words: [] });
+  // One of Claude's two accounts was never read: the other one's line stays, and the note says why there is no sum.
+  for (const [id, note] of [["claude", "1 of 2 accounts read"], ["antigravity", ""]] as const) expect(m[id]).toMatchObject({ left: "No reading", note, words: [] });
   expect(m.claude.seg).toEqual(["All models –*", "Fable –"]);
   expect(m.grok.words).toEqual(["Reset not known"]);
   const box = JSON.parse(await shared.evaluate(`JSON.stringify(document.querySelector("#codex .plot").getBoundingClientRect())`));
-  for (const [share, words, grok] of [[0.1, "No reading", /^8\d%$/], [0.9, "Not known", /^Not known$/]] as const) {
+  for (const [share, words, claude, grok] of [[0.1, "No reading", /^\d\d%$/, /^8\d%$/], [0.9, "Not known", /^Not known$/, /^Not known$/]] as const) {
     await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 60 + (box.width - 60) * share, y: box.y + 40 });
-    const r = await limitsView((v) => v.claude.val === words);
-    expect(r.claude.val).toBe(words);
+    const r = await limitsView((v) => v.antigravity.val === words);
+    expect(r.claude.val).toMatch(claude);
     expect(r.grok.val).toMatch(grok);
   }
 }, { scene: "unknown" });
@@ -7682,6 +7684,7 @@ const ROUTE_STATES: Partial<Record<RouteScene, object>> = {
   split: { order: { name: "Fable split", state: "On", since: "since Thu 18:01, Fable goes to north.example" }, cards: [{ note: "Serving Fable now",soft: ["No plan while both serve"] }, { note: "Serving Opus, Sonnet now", on: true }] },
   paused: { cards: [{ note: "Paused until 20:37", on: false, words: ["Takes over 20:37", "Hands over Sun 19:00"] }, { note: "Serving now the other is paused" }] },
   empty: { cards: [{ left: "0% left", note: "Empty now back Sun 04:37" }, { left: "0% left", note: "Empty now back Tue 04:37", words: ["Takes over Wed 23:00", "Hands over Sun 3, 17:00"], soft: ["Back Tue 04:37"] }], shut: "No Claude until Sun 04:37" },
+  emptyFive: { cards: [{ left: "0% left", note: "Empty now back Mon 00:55" }, { left: "96% left", note: "Paused until 20:07 5-hour limit" }], shut: "No Claude until 20:07" },
   unread: { cards: [{ left: "24% left", soft: ["No plan: one account has no reading"] }, { left: "No reading", now: null, fable: "" }] },
   soon: { shut: "No Claude until 18:14" },
   ending: { shut: "No Claude until 17:57" },
@@ -7943,6 +7946,31 @@ routeTest("by keyboard nothing moves, by pointer the new span fades in, with red
   try { expect(await to("plan", 1)).toBe(0); } finally { await shared.send("Emulation.setEmulatedMedia", { features: [] }); }
 });
 
+for (const width of [1440, 1180, 390]) limitsTest(`beside Now no day name stands nearer than 8 px, at any hour, in our font and a wide one, ${width} px`, async (s) => {
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left === "0% left of 200%");
+  const near: string[] = [], days = new Set<string>();
+  for (const font of ["", WIDER]) {
+    if (font) await inFont(font);
+    for (let hour = 0; hour < 24; hour++) {
+      await pageClock(36e5); await pageMinute();
+      const pitch = await shared.evaluate(`document.getElementById("days").clientWidth / 14`) as number;
+      const names = JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll("#days .d")].map((d) => { const r = d.getBoundingClientRect(); return [d.textContent, r.left, r.right]; }).sort((a, b) => a[1] - b[1]))`)) as [string, number, number][];
+      // From Now to the third name after it: what a name that moved aside can come near to.
+      const at = names.findIndex(([name]) => name === "Now");
+      for (let i = Math.max(1, at); i < at + 4; i++) {
+        const [, left, right] = names[i - 1]!, [, next, end] = names[i]!, gap = next - right;
+        // Two days that both stand in the middle of their own day are the ruler's rhythm: on a phone that is a little under 8 px in a wide font.
+        const plain = names[i - 1]![0] !== "Now" && names[i]![0] !== "Now" && Math.abs((next + end - left - right) / 2 - pitch) < 0.6;
+        if (gap < (plain ? 2 : 8) - 0.05) near.push(`${font && "wide "}+${hour + 1} h: ${names[i - 1]![0]} | ${names[i]![0]}, ${gap.toFixed(1)} px`);
+      }
+      days.add(names.length + "");
+    }
+  }
+  expect(near).toEqual([]);
+  expect(Math.min(...[...days].map(Number))).toBeGreaterThan(9); // a name or two goes, not the ruler
+}, { scene: "empty", width });
+
 // ---------- the free API credits under the cards (credits.js) ----------
 const creditDay = 24 * 3_600_000, creditAt = (days: number) => new Date(LIMITS_NOW + days * creditDay).toISOString();
 const apiCredit = (o: object = {}) => ({ id: "a", service: "OpenAI", account: "harbor.example", usd: 200, left: 153.4, loose: false, expires: creditAt(20), since: creditAt(-9), before: 0, spent: [{ purpose: "skill tests", usd: 46.6 }], ...o });
@@ -8006,8 +8034,8 @@ limitsTest("one date per row: the key's end when it comes before the credit's; t
   const { rows } = await creditsView((m) => m.rows.length === 6), head = "OpenAI harbor.example $153 left of $200 ";
   expect(rows.map((r) => [r.text, r.amber])).toEqual([
     [`${head}Key ended ${creditDate(-1)}`, [`Key ended ${creditDate(-1)}`]],
-    [`${head}until ${creditDate(1.5)}, 05:00, key`, [`until ${creditDate(1.5)}, 05:00, key`]],
-    [`${head}until ${creditDate(7)}, key`, []],
+    [`${head}Key ends ${creditDate(1.5)}, 05:00`, [`Key ends ${creditDate(1.5)}, 05:00`]],
+    [`${head}Key ends ${creditDate(7)}`, []],
     [`${head}until ${creditDate(20)}`, []],
     [`${head}until ${creditDate(24)}`, []],
     [`${head}until ${creditDate(25)}`, []]]);
@@ -8026,8 +8054,25 @@ limitsTest("from the M4's file to the row: a key that ends in 15 days sets the d
     const api = (await creditsSource(path, join(dir, "spend"))(LIMITS_NOW))!;
     withCredits(s, api.credits);
     await shared.goto(s.url);
-    const { rows } = await creditsView((m) => m.rows.length === 2), head = "OpenAI harbor.example $200 left of $200 until ";
-    expect(rows.map((r) => r.text)).toEqual([`${head}${creditDate(15)}, key`, head + creditDate(20)]);
+    const { rows } = await creditsView((m) => m.rows.length === 2), head = "OpenAI harbor.example $200 left of $200 ";
+    expect(rows.map((r) => r.text)).toEqual([`${head}Key ends ${creditDate(15)}`, `${head}until ${creditDate(20)}`]);
+  } finally { rmSync(dir, { recursive: true }); }
+});
+
+limitsTest("from the keys' list to the row: a credit of which no key works is dimmed, with amber words and a date only when it is known", async (s) => {
+  const dir = mkdtempSync(join(tmpdir(), "credits-dead-")), path = join(dir, "vendors-m4.json");
+  try {
+    const ids = ["a", "b", "c", "d"], credit = (id: string, i: number) => ({ id, service: "OpenAI", account: "harbor.example", files: [id + ".env"], usd: 200, granted: creditAt(-9), expires: creditAt(20 + i) });
+    const ends = keyEnds(JSON.stringify({ keys: [{ file: "a.env", expires: creditAt(-1), state: "expired" }, { file: "b.env", expires: "unknown", state: "not made yet" },
+      { file: "c.env", expires: "unknown", state: "expired" }, { file: "d.env", expires: "unknown", state: "someone@example.com" }] }), new Set(ids.map((id) => id + ".env")));
+    writeFileSync(path, JSON.stringify({ api: { observed_at: creditAt(0), first: null, spent: [], ends, credits: ids.map(credit) } }));
+    withCredits(s, (await creditsSource(path, join(dir, "spend"))(LIMITS_NOW))!.credits);
+    await shared.goto(s.url);
+    const { rows } = await creditsView((m) => m.rows.length === 4), head = "OpenAI harbor.example $200 left of $200 ", said = ["Key ended " + creditDate(-1), "No key yet", "Key ended"];
+    expect(rows.map((r) => [r.text, r.amber])).toEqual([...said.map((words) => [head + words, [words]]), [`${head}until ${creditDate(23)}`, []]]);
+    const looks = JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll(".credit")].map((b) => { const css = (q) => getComputedStyle(b.querySelector(q)), dim = css(".account").color; return [css(".left b").color === dim, css(".level i").backgroundColor === dim, b.nextElementSibling.querySelector("p").textContent.split("\\n")[0]]; }))`));
+    expect(looks).toEqual([...[20, 21, 22].map((days) => [true, true, "Credit ends " + creditDate(days)]), [false, false, "Key end unknown"]]);
+    expect(await shared.evaluate(`document.documentElement.innerHTML.includes("someone@")`)).toBe(false);
   } finally { rmSync(dir, { recursive: true }); }
 });
 

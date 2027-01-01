@@ -173,7 +173,8 @@ the next tick.
 
 Free monthly credits for calls with an API key. No vendor tells a balance, so this is our own count. When
 `~/.config/tokenlayer/api-credits.json` exists on the M4, the job's companion (`src/usage/api-credits-m4.ts`) adds `api`:
-the typed credits that run (with an ended one they shared a key with), each key's end date, and the M4's requests from
+the typed credits that run (with an ended one they shared a key with), each key's end date (`key-dates.json`; with `state`:
+`ended` for the list's word `expired`, `missing` for `not made yet`, and nothing for any other word), and the M4's requests from
 `~/.local/state/golems/api-spend/` added up per stretch of time, key file and purpose. Names, dates and dollars only; an
 account is its short name. Without that file there is no `api`. What cannot be read leaves the block of before with its own
 `observed_at`. The block also goes to the M1 with the newest vendor snapshot of each minute, never in the outbox. A snapshot too large for the M1 goes without the block, and a file

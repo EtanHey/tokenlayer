@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { creditsSource } from "../../src/dashboard/credits-source";
+import { keyEnds } from "../../src/usage/api-credits";
 import { limitsDashboard } from "./fixtures/limits";
 
 const H = 3_600_000, DAY = 24 * H, now = Date.now(), iso = (ms: number) => new Date(ms).toISOString();
@@ -63,6 +64,44 @@ test("a key's end goes along only when it matters", async () => {
   expect((await at(null)).ends).toBeNull();
 });
 
+test("a credit with two key files, one of them ended, is not said to have ended: the other one still pays", async () => {
+  const ends = async (...own: [string, string][]) => (await macs(block({ credits: [credit({ files: ["a.env", "b.env"] })], ends: own.map(([file, expires]) => ({ file, expires })) })).source(now))!.credits[0]!;
+  expect("ends" in await ends(["a.env", iso(now - DAY)])).toBe(false);
+  expect((await ends(["a.env", iso(now - DAY)], ["b.env", iso(now + 5 * DAY)])).ends).toBe(iso(now + 5 * DAY));
+  expect((await ends(["a.env", iso(now - DAY)], ["b.env", iso(now - 2 * DAY)])).ends).toBe(iso(now - DAY));
+});
+
+test("a credit of which no key works says so, with the date only when it is known; any other word of the keys' list says nothing", async () => {
+  const list = (...keys: object[]) => keyEnds(JSON.stringify({ keys }), new Set(["a.env", "b.env"]));
+  const said = async (files: string[], ...keys: object[]) => {
+    const { ends, state } = (await macs(block({ credits: [credit({ files, expires: iso(now + 30 * DAY) })], ends: list(...keys) })).source(now))!.credits[0]!;
+    return [ends, state];
+  };
+  const a = (expires: string, state?: unknown) => ({ file: "a.env", expires, state }), b = (expires: string, state?: unknown) => ({ file: "b.env", expires, state });
+  const day = iso(now - DAY), later = iso(now + 5 * DAY);
+  expect(await said(["a.env"], a(day, "expired"))).toEqual([day, "ended"]);
+  expect(await said(["a.env"], a("unknown", "not made yet"))).toEqual([null, "missing"]);
+  expect(await said(["a.env"], a("unknown", "expired"))).toEqual([null, "ended"]);
+  // Ended before its date, or one that would never end: when it ended is not known.
+  expect(await said(["a.env"], a(later, "expired"))).toEqual([null, "ended"]);
+  expect(await said(["a.env"], a("none", "expired"))).toEqual([null, "ended"]);
+  for (const word of [undefined, null, "", "active", "Expired", "ended", "missing", "constructor", 1, { a: 1 }, "someone@example.com"]) {
+    expect(await said(["a.env"], a("unknown", word)), String(word)).toEqual([null, undefined]);
+    expect(await said(["a.env"], a(later, word)), String(word)).toEqual([later, undefined]);
+    expect(JSON.stringify(list(a(later, word)))).toBe(JSON.stringify([{ file: "a.env", expires: later }]));
+  }
+  // Two files: only when none works.
+  const both = ["a.env", "b.env"];
+  expect(await said(both, a("unknown", "expired"))).toEqual([undefined, undefined]);
+  expect(await said(both, a("unknown", "expired"), b(later))).toEqual([later, undefined]);
+  expect(await said(both, a("unknown", "expired"), b("unknown"))).toEqual([null, undefined]);
+  expect(await said(both, a("unknown", "expired"), b("unknown", "not made yet"))).toEqual([null, "ended"]);
+  // Nobody knows when the last one stopped: no date, in either order. One that never was made does not count there.
+  expect(await said(both, a("unknown", "expired"), b(day))).toEqual([null, "ended"]);
+  expect(await said(both, a(day, "expired"), b(later, "expired"))).toEqual([null, "ended"]);
+  expect(await said(both, a(day, "expired"), b("unknown", "not made yet"))).toEqual([day, "ended"]);
+});
+
 test("a key that ends before its credit goes along however far away it is", async () => {
   const far = async (expires: number) => (await macs(block({ credits: [credit({ expires: iso(now + 30 * DAY) })], ends: [{ file: "a.env", expires: iso(expires) }] })).source(now))!.credits[0]!;
   expect((await far(now + 15 * DAY)).ends).toBe(iso(now + 15 * DAY));
@@ -71,21 +110,26 @@ test("a key that ends before its credit goes along however far away it is", asyn
 });
 
 test("a new block is never shown with the sums of the one before: both change when both were read", async () => {
-  const m = macs(block()), spend = join(dirs.at(-1)!, "spend"), month = join(spend, `api-${iso(now - 1000).slice(0, 7)}.jsonl`);
+  const m = macs(block()), dir = dirs.at(-1)!, name = `api-${iso(now - 1000).slice(0, 7)}.jsonl`;
   m.own(5);
-  const source = creditsSource(m.path, spend, 200), cold = creditsSource(m.path, spend, 200);
+  // A pipe for each of the two: of two readers that wait on one pipe, macOS may wake only one, and the other waits for good.
+  const spends = [join(dir, "spend"), join(dir, "spend-cold")], months = spends.map(s => join(s, name));
+  mkdirSync(spends[1]!);
+  const source = creditsSource(m.path, spends[0], 200), cold = creditsSource(m.path, spends[1], 200);
   expect((await source(now))!.credits.map(c => [c.id, c.left])).toEqual([["a", 175]]);
   m.sent(block({ observed_at: iso(now), credits: [credit(), credit({ id: "b", files: ["b.env"] })] }));
-  rmSync(month);
-  expect(Bun.spawnSync(["/usr/bin/mkfifo", month]).exitCode).toBe(0);
+  rmSync(months[0]!);
+  expect(Bun.spawnSync(["/usr/bin/mkfifo", ...months]).exitCode).toBe(0);
   try {
     // The new credit would look full: its requests on this Mac are not known yet.
     expect(await source(now)).toMatchObject({ old: true, at: iso(now - 30_000), credits: [{ id: "a", left: 175 }] });
     expect((await source(now))!.credits).toHaveLength(1);
     expect(await cold(now)).toBeUndefined();
-  } finally { await Bun.spawn(["/bin/sh", "-c", 'echo > "$0"', month]).exited; }
-  rmSync(month);
-  writeFileSync(month, JSON.stringify({ time: iso(now - 1000), key_file: "b.env", purpose: "tests", usd: 30 }) + "\n");
+  } finally { await Bun.spawn(["/bin/sh", "-c", 'for pipe; do echo > "$pipe"; done', "sh", ...months]).exited; }
+  for (const month of months) {
+    rmSync(month);
+    writeFileSync(month, JSON.stringify({ time: iso(now - 1000), key_file: "b.env", purpose: "tests", usd: 30 }) + "\n");
+  }
   await Bun.sleep(50);
   for (const ask of [source, cold]) expect(await ask(now)).toMatchObject({ old: false, at: iso(now), credits: [{ id: "a", left: 180 }, { id: "b", left: 170 }] });
 });

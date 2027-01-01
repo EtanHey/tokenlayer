@@ -15,8 +15,10 @@ export type Credit = {id:string; service:string; account:string|null; files:stri
   /** Known to be spent before our count of it began, at `at`. */ before?:{usd:number; at:string}};
 /** What was spent with one key file from one boundary to the next. `loose`: the vendor sent no usage, so `usd` is the highest it can be. */
 export type Spent = {from:string; file:string; purpose:string; usd:number; loose?:true};
+/** Why a key cannot pay, whatever its date says: it ended, or nobody has made it yet. */
+export type KeyState = 'ended'|'missing';
 /** When a key ends; null: nobody knows. */
-export type KeyEnd = {file:string; expires:string|null};
+export type KeyEnd = {file:string; expires:string|null; state?:KeyState};
 export type Count = {/** When the Mac's count began: its first line. */ first:string|null; spent:Spent[]};
 export type ApiBlock = Count & {observed_at:string; credits:Credit[]; ends:KeyEnd[]};
 
@@ -39,17 +41,20 @@ function credit(c: any, files: unknown, before: any): Credit {
 const once = (credits: Credit[]) => new Set(credits.map(c => c.id)).size === credits.length ? credits : bad('two with one id');
 /** The typed file. One unusable entry makes the whole file unusable: a credit never goes missing in silence. */
 export const typedCredits = (text: string) => once(list(JSON.parse(text)?.credits, 'list').map(c => credit(c, c.key_files, c.spent_before)));
-/** The keys' end dates, for these files only. A key that never ends needs no word. */
+/** The two words of the keys' list that say a key cannot pay. Any other one says nothing, and no word of the list goes further than here. */
+const STATES = new Map<unknown, KeyState>([['expired', 'ended'], ['not made yet', 'missing']]);
+const stateOf = (v: unknown): {state?:KeyState} => v === 'ended' || v === 'missing' ? {state:v} : {};
+/** The keys' end dates, for these files only, and which of them cannot pay. A key that never ends needs no word. */
 export function keyEnds(text: string, files: Set<string>): KeyEnd[] {
-  return list(JSON.parse(text)?.keys, 'keys').filter(k => files.has(k?.file) && k.expires !== 'none')
-    .map(k => ({file:k.file, expires:k.expires === 'unknown' ? null : time(k.expires, 'key date')}));
+  return list(JSON.parse(text)?.keys, 'keys').filter(k => files.has(k?.file) && (k.expires !== 'none' || STATES.has(k.state)))
+    .map(k => ({file:k.file, expires:k.expires === 'unknown' || k.expires === 'none' ? null : time(k.expires, 'key date'), ...stateOf(STATES.get(k.state))}));
 }
 /** A block that crossed a file or the network, read anew. Null when it is not one. */
 export function blockOf(v: any): ApiBlock | null {
   try {
     return {observed_at:time(v.observed_at, 'time'), first:v.first === null ? null : time(v.first, 'first'),
       credits:once(list(v.credits, 'list').map(c => credit(c, c.files, c.before))),
-      ends:list(v.ends, 'ends').map(k => ({file:words(k.file, 'file'), expires:k.expires === null ? null : time(k.expires, 'key date')})),
+      ends:list(v.ends, 'ends').map(k => ({file:words(k.file, 'file'), expires:k.expires === null ? null : time(k.expires, 'key date'), ...stateOf(k.state)})),
       spent:list(v.spent, 'spent').map(s => ({from:time(s.from, 'from'), file:words(s.file, 'file'), purpose:s.purpose === '' ? '' : words(s.purpose, 'purpose'),
         usd:dollars(s.usd, 'usd'), ...(s.loose === true ? {loose:true as const} : {})}))};
   } catch { return null; }
@@ -171,10 +176,24 @@ export function split(credits: Credit[], {first, spent}: Count): CreditState[] {
 /** Both Macs' requests together. */
 export const together = (a: Count, b: Count): Count => ({first:earliest(a.first, b.first), spent:[...a.spent, ...b.spent]});
 
-/** The key of a credit that somebody has to look at: one that has ended, else the next to end, else one whose end nobody knows.
- * An end counts when it comes before the credit's, or within 14 days; with `within` only inside that time. */
+/** The key of a credit that pays longest, where its end is worth a word. Null: one of them never ends. One with an unknown end is
+ * the answer unless another is known to last as long as the credit. Only when none can pay: the last one that ended, its date
+ * null unless it is known of each that ended, or else one that is not made yet.
+ * An end counts when it comes before the credit's, or within 14 days; with `within` only inside that time, and by its date alone. */
 export function keyOf(c: Credit, ends: KeyEnd[], now: number, within?: number): KeyEnd | null {
   const counts = (end: number) => end - now < (within ?? 14 * DAY) || (within === undefined && end < ms(c.expires));
-  const own = ends.filter(k => c.files.includes(k.file)), dated = own.filter(k => k.expires !== null).sort((a, b) => ms(a.expires!) - ms(b.expires!));
-  return dated[0] && counts(ms(dated[0].expires!)) ? dated[0] : own.find(k => k.expires === null) ?? null;
+  let own = ends.filter(k => c.files.includes(k.file));
+  if (!own.length || !c.files.every(file => own.some(k => k.file === file))) return null;
+  if (within === undefined) {
+    const past = (k: KeyEnd) => k.expires !== null && ms(k.expires) <= now, pays = own.filter(k => !k.state && !past(k));
+    if (!pays.length) {
+      // When the last one ended is only known when it is known of each; a date still to come is not when one ended.
+      const ended = own.filter(k => k.state !== 'missing'), undated = ended.find(k => !past(k));
+      return undated || !ended.length ? {...(undated ?? own[0]!), expires:null} : ended.sort((a, b) => ms(b.expires!) - ms(a.expires!))[0]!;
+    }
+    own = pays;
+  }
+  const last = own.filter(k => k.expires !== null).sort((a, b) => ms(a.expires!) - ms(b.expires!)).at(-1), unknown = own.find(k => k.expires === null);
+  if (unknown && !(last && ms(last.expires!) >= ms(c.expires))) return unknown;
+  return last && counts(ms(last.expires!)) ? last : null;
 }

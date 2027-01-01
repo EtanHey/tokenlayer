@@ -36,6 +36,8 @@ export const SCENES = {
     codex: { ...meter(35, 70, -60), way: 0.2 }, gemini: { ...meter(30, 60, -40), way: 0.2 }, other: { ...meter(45, 80, -50), way: 0.2 }, grok: { ...meter(85, 480, 60), every: 720 } },
   /** Claude b and Antigravity were never read, Grok names no reset. */
   unknown: { ...usual, grok: meter(74, null) },
+  // Two accounts as ever, and a third one that is switched on and was never read.
+  third: usual,
 } satisfies Record<string, Scene>;
 export type SceneName = keyof typeof SCENES;
 
@@ -48,7 +50,7 @@ export const SATURDAY = (() => {
   return t;
 })();
 
-export const EMAILS = { a: "north@harbor.example", b: "south@lantern.example", codex: "north@harbor.example", cursor: "west@quarry.example" };
+export const EMAILS = { a: "north@harbor.example", b: "south@lantern.example", c: "east@mill.example", codex: "north@harbor.example", cursor: "west@quarry.example" };
 /** The week's use, heavier by day than by night, as a share of the use between two times. */
 const used = (from: number, at: number) => { const f = (t: number) => t + 3 * H * Math.sin((t % (24 * H)) / (24 * H) * 2 * Math.PI); return f(at) - f(from); };
 export function readings(m: Meter, now: number, every = 20 * MIN, week = (m.every ?? 168) * H, depth = WEEK) {
@@ -82,7 +84,7 @@ export function limitsDashboard(o: Options = {}) {
   const state = { scene: o.scene ?? "usual" as SceneName, collected: 0, unread: false, codexShort: false, emails: { ...EMAILS } as Record<keyof typeof EMAILS, string> };
   const iso = (t: number) => new Date(t).toISOString();
   const scene = () => SCENES[state.scene] as Scene;
-  const missing = (id: string) => state.scene === "unknown" && (id === "b" || id.startsWith("antigravity"));
+  const missing = (id: string) => id === "c" || state.scene === "unknown" && (id === "b" || id.startsWith("antigravity"));
   const claude = (now: number, days?: number) => Object.entries({ a: ["a", "b"], fable: ["fableA", "fableB"] } as const).flatMap(([m, keys]) => keys.flatMap((key, i) =>
     missing("ab"[i]!) ? [] : readings(scene()[key], now, undefined, undefined, days && days * 24 * H).map((r) => ({ credential: labelHash("ab"[i]!), meter: m === "fable" ? m : "weekly", at: r.at,
       u: (100 - r.left) / 100, reset: r.reset, available: r.at }))));
@@ -91,8 +93,8 @@ export function limitsDashboard(o: Options = {}) {
     : readings(scene()[key], now, ...(window === "5h" ? [20 * MIN, 5 * H] as const
       : [undefined, undefined, back ? DEPTH[vendor.startsWith("antigravity") ? "antigravity" : "vendor"] * 24 * H : undefined] as const)).filter((r) => window !== "5h" || r.at > now - 3 * H)
       .map((r) => ({ vendor, window: vendor === "codex" && state.codexShort && r.at > now - 3 * H ? "5h" : window, at: r.at, pct: 100 - r.left, reset: r.reset })));
-  const hub = { ...fakeHub(), observations: async () => o.silent?.() ? Promise.reject(Error("Hub unavailable")) : (["a", "b"] as const).map((id) => {
-    const now = clock(), m = scene()[id], f = scene()[id === "a" ? "fableA" : "fableB"], base = observed(id);
+  const hub = { ...fakeHub(), observations: async () => o.silent?.() ? Promise.reject(Error("Hub unavailable")) : ([...["a", "b"] as const, ...(state.scene === "third" ? ["c"] as const : [])]).map((id) => {
+    const now = clock(), m = scene()[id === "a" ? "a" : "b"], f = scene()[id === "a" ? "fableA" : "fableB"], base = observed(id);
     const quota = missing(id) ? undefined : { observed_at: iso(now - 40_000), signals: {
       "Anthropic-Ratelimit-Unified-7d-Utilization": String(1 - m.left / 100), "Anthropic-Ratelimit-Unified-7d-Status": m.left ? "allowed" : "rejected",
       "Anthropic-Ratelimit-Unified-7d-Reset": String((now + m.reset! * H) / 1000),

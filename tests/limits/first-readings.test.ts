@@ -7,7 +7,7 @@ import { DAY, H, WEEK } from "../../src/limits/project";
 const now = 500_000 * H, old = now - 3 * WEEK;
 afterEach(() => setSystemTime());
 
-function fixture(hours: number, weekly = now - hours * H, earliest = weekly) {
+function fixture(hours: number, weekly = now - hours * H, earliest = weekly, third = false) {
   setSystemTime(now);
   const gate = Promise.withResolvers<void>();
   const ids = ["a", "b"];
@@ -26,7 +26,7 @@ function fixture(hours: number, weekly = now - hours * H, earliest = weekly) {
         ...(hours && earliest !== Infinity ? [{ id: labelHash("b"), at: earliest, weekly_at: weekly }] : [])] as T[];
     }
     return (sql.includes("proxy_usage") ? rows : []) as T[];
-  } }, { observations: async () => ids.map(id => ({ id, auth_index: id })), state: defaults,
+  } }, { observations: async () => [...ids, ...(third ? ["c"] : [])].map(id => ({ id, auth_index: id })), state: defaults,
     ranks: () => new Map(), model: "fixture",
     quota: () => ({ utilization: null, status: "allowed", observed_at: null, reset: null }) }, false, false);
   async function next() {
@@ -43,14 +43,21 @@ const starts = (answer: Answer) => answer.cards[0].limits.map(l => {
   return at === undefined ? null : (at - now) / H;
 });
 
-test("an unread account keeps the entire opening answer, with no partial pool balance", async () => {
-  const f = fixture(0);
-  const opening = await f.read();
-  for (const l of opening.cards[0].limits)
-    expect([l.left, l.burn, l.future, l.past]).toEqual([null, null, [], []]);
-  f.gate.resolve();
-  expect(JSON.stringify(await f.next()) === JSON.stringify(opening)).toBe(true);
-});
+for (const [name, hours, third, last] of [["the other one", 0, false, 77.2], ["the two others", 48, true, 162.8]] as const)
+  test(`an account that was never read leaves the line of ${name} on the card, and the sum unknown`, async () => {
+    const f = fixture(hours, hours ? old : undefined, undefined, third);
+    const opening = await f.read();
+    // Nobody knows yet whether it was ever read.
+    for (const l of opening.cards[0].limits) expect([l.left, l.burn, l.future, l.past, "unread" in l]).toEqual([null, null, [], [], false]);
+    f.gate.resolve();
+    const answer = await f.next();
+    for (const l of answer.cards[0].limits) {
+      expect([l.left, l.burn, l.future, l.average, l.unread]).toEqual([null, null, [], null, 1]);
+      const { pts } = l.past.at(-1)!;
+      expect(pts.at(-1)![0]).toBe(now - H);
+      expect(pts.at(-1)![1]).toBeCloseTo(last, 5);
+    }
+  });
 
 test("a slow lookup preserves opening, then restores 90 hours after a recent join", async () => {
   const f = fixture(48);

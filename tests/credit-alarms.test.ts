@@ -67,6 +67,14 @@ test("a key that ends within seven days or has ended, once for both its credits;
   expect(await mac([{ files: ["a.env", "b.env"] }], [], [...at(now - DAY), { file: "b.env", expires: iso(now + DAY) }]).run()).toHaveLength(2);
 });
 
+test("the alarm goes by the key's date alone, whatever the list says of its state", async () => {
+  for (const expires of [iso(now - DAY), iso(now + 3 * DAY), iso(now + 8 * DAY), null]) {
+    const posts = (state?: string) => mac([{}], [spend(150)], [{ file: "a.env", expires, state }]).run(), plain = await posts();
+    expect(plain).toHaveLength(expires && Date.parse(expires) < now + 7 * DAY ? 1 : 0);
+    for (const state of ["ended", "missing"]) expect(await posts(state)).toEqual(plain);
+  }
+});
+
 test("this Mac's clock put back before the count: nothing is posted", async () => {
   const m = mac([{ expires: iso(now + DAY) }]);
   expect(await m.run(now - 60_001)).toEqual([]);
