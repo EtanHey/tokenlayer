@@ -1,5 +1,5 @@
 import { authBlocked } from "../lib/credential-serving";
-import { limitsAnswer, type Who } from "../limits/answer";
+import { fiveHourUntil, limitsAnswer, type Who } from "../limits/answer";
 import { isBefore } from "../limits/earlier";
 import { agentsAnswer } from "../agents/answer";
 import { routingAnswer, type HubAccount, type HubRead } from "../routing/answer";
@@ -680,7 +680,7 @@ export function createHandler(o: {
     const [catalogs, orders] = await Promise.all([Promise.all(all.map(c => o.hub.catalog(c.id))), resetOrders(before, all)]);
     const ranks = selectorRanks(all), who = claudeWho(all), ledger = readResets(before.resets, now), known = (v: unknown) => Number.isFinite(toMs(v)) ? toMs(v) : null;
     const accounts = all.map((c, i): HubAccount => {
-      const key = labelHash(c.auth_index) || "account-" + i, order = orders[i]!, own = ledger?.[c.email ?? c.id], five = quota(currentQuota(before, c, now).quota, "5h"), end = toMs(five.reset);
+      const key = labelHash(c.auth_index) || "account-" + i, order = orders[i]!, own = ledger?.[c.email ?? c.id];
       const retry = toMs(c.next_retry_after), count = own?.confirmedByEtan === true || own?.left === null && own.confirmedZero === true;
       const until = own?.expiresAt ? known(own.expiresAt) : null;
       return { key, name: who[key]?.name ?? "unnamed account", handle: who[key]?.handle ?? null, ids: [c.id, c.name, c.email, c.auth_index].filter((x): x is string => !!x),
@@ -690,7 +690,7 @@ export function createHandler(o: {
           const at = toMs(x.retry_at), left = Number(x.remaining_seconds) || 0, wide = x.scope === "credential" || !x.scope && !x.model_key;
           return at > now || left > 0 ? [{ model: wide ? null : x.model_key ?? null, until: at > now ? at : now + left * 1000 }] : [];
         }), ...(c.quota_blocked || retry > now ? [{ model: null, until: retry > now ? retry : null }] : [])],
-        five: end > now && (five.status === "rejected" || Number(five.utilization) >= 1) ? end : null,
+        five: fiveHourUntil(quota(currentQuota(before, c, now).quota, "5h"), now),
         saved: { left: !count ? null : own!.confirmedZero && own!.left === null ? 0 : own!.left, kind: own?.kind === "fable" || own?.kind === "weekly" ? own.kind : null,
           until: until !== null && until > now ? until : null, used: known(own?.lastUsedAt), checked: known(own?.checkedAt) } };
     });
