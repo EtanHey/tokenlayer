@@ -19,6 +19,7 @@ export type DrainOptions = {
   stopping?: boolean;
   nowMs?: () => number;
   insertTimeoutMs?: number;
+  onPoll?: () => void;
   onInsertError?: (err: unknown) => void;
 };
 
@@ -115,6 +116,7 @@ export async function drainOnce(opts: DrainOptions): Promise<DrainResult> {
     // Match appendLine's open before the destructive GET. Space can still run out later.
     fs.closeSync(fs.openSync(spool.file, "a+", 0o600));
     const items = await fetchPage(opts, pageSize);
+    opts.onPoll?.();
     result.drained += items.length;
     const rows: unknown[] = [];
     const rejects: UsageReject[] = [];
