@@ -5,7 +5,6 @@ import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { overviewSource } from "../../src/dashboard/overview-source";
 import { viewFor } from "../../src/dashboard/page";
-import { page } from "./fixtures/old-usage-page"; // the pickers overview.js reads; the page of today has none
 
 const source = (name: string) => readFileSync(`src/dashboard/${name}`, "utf8");
 
@@ -35,9 +34,10 @@ function open(link: string, opts: { storage?: () => Pick<Storage, "getItem" | "s
   const html = element(), rail = element(), ready: (() => void)[] = [], moves: string[] = [], reads: string[] = [];
   const view = viewFor(url.pathname);
   // The two pickers' buttons, as the old Usage limits page had them.
-  const seg = (id: string, key: string) => [...page("t").matchAll(new RegExp(`<button type="button" data-${key}="([^"]+)"`, "g"))]
-    .map((m) => ({ id, el: element({ [key]: m[1]! }) }));
-  const segments = [...seg("forecast-view", "view"), ...seg("burn-window", "window")];
+  const segments = [
+    ...["usual", "pace"].map(view => ({ id: "forecast-view", el: element({ view }) })),
+    ...["1h", "3h", "6h", "24h", "7d"].map(window => ({ id: "burn-window", el: element({ window }) })),
+  ];
   const elements = new Map<string, ReturnType<typeof element>>();
   const document: Record<string, unknown> = {
     documentElement: html,
