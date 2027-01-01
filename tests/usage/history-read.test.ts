@@ -4,6 +4,31 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { labelHash } from '../../src/lib/hash';
 
+test('failed read preserves a damaged snapshot through an outage and heals on success', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'usage-outage-'));
+  try {
+    const dir = join(home, '.config/tokenlayer'), preload = join(home, 'hub.ts');
+    await mkdir(dir, {recursive:true});
+    const path = join(dir, 'usage.json');
+    const run = async (exit:number) => {
+      await writeFile(preload, `Bun.spawn = () => ({stdout:Response.json({files:[]}).body, exited:Promise.resolve(${exit})});`);
+      const child = Bun.spawn([process.execPath, '--preload', preload, resolve('src/usage/main.ts')],
+        {env:{HOME:home}, stdout:'pipe', stderr:'pipe'});
+      expect(await child.exited).toBe(0);
+      return new Response(child.stderr).text();
+    };
+    for (const seed of ['{', '{}']) {
+      await writeFile(path, seed);
+      const log = await run(1);
+      expect(await readFile(path,'utf8')).toBe(seed);
+      expect(log.match(/usage.json/g)).toHaveLength(1);
+      expect(log).toContain('Vendor transfer unavailable');
+    }
+    await run(0);
+    expect(JSON.parse(await readFile(path,'utf8')).stale).toBe(false);
+  } finally { await rm(home,{recursive:true,force:true}); }
+});
+
 for (const failure of ['EIO', 'ENOENT']) {
   test(`usage writer publishes fresh numbers on ${failure} and only initializes missing history`, async () => {
     const home = await mkdtemp(join(tmpdir(), 'usage-read-'));

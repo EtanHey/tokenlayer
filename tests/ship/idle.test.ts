@@ -28,6 +28,26 @@ function fixture() {
   return { dir, opts, add, rows, tick: () => time += 600_000 };
 }
 
+test("failed read delays only the affected Kiro session by one pass", async () => {
+  const { dir, opts, add, rows } = fixture();
+  const root = join(dir, "kiro"), logs: string[] = [];
+  opts.log = line => logs.push(line);
+  opts.roots = [{kind:"kiro", dir:root}];
+  const messages = (id:string) => join(root, "project", id, "messages.jsonl");
+  const meta = (id:string) => join(dirname(messages(id)), "session.json");
+  for (const id of ["waiting","broken","absent"]) add(messages(id));
+  fs.writeFileSync(meta("waiting"), "{");
+  fs.mkdirSync(meta("broken"));
+  await shipOnce(opts);
+  expect(rows).toMatchObject([{session_id:"absent"}]);
+  expect(loadState(opts.statePath).files[messages("waiting")]).toBeUndefined();
+  fs.writeFileSync(meta("waiting"), JSON.stringify({workspacePaths:["/project"],modelId:"fixture"}));
+  await shipOnce({...opts,cache:{}});
+  expect(rows).toContainEqual(expect.objectContaining({session_id:"waiting",cwd:"/project",model:"fixture"}));
+  expect(rows).toContainEqual(expect.objectContaining({session_id:"broken",cwd:"",model:""}));
+  expect(logs.filter(line => line.includes("session.json"))).toHaveLength(2);
+});
+
 test("a missing registry costs one check and both sources recover next pass", async () => {
   const { dir, opts, add, rows } = fixture();
   add(join(dir, "cursor/repo/agent-transcripts/c/c.jsonl"));

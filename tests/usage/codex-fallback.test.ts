@@ -1,8 +1,36 @@
 import { expect, test } from 'bun:test';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { codexLimits } from '../../src/usage/codex-limits';
+
+for (const damaged of [false,true]) test(`failed read respects Codex cooldown, damaged=${damaged}`, async () => {
+  const home = await mkdtemp(join(tmpdir(),'limits-'));
+  try {
+    const path = join(home,'codex-limits.json'), calls = join(home,'calls');
+    await mkdir(join(home,'.local/bin'),{recursive:true});
+    await writeFile(join(home,'.local/bin/codex'), `#!/bin/sh
+echo called >> "${calls}"
+exit 1
+`, {mode:0o700});
+    const seed = damaged ? '{' : JSON.stringify({asked:Date.now(),usageLimits:{
+      checkedAt:new Date(),windows:[{id:'primary',usedPercent:42,windowDurationMins:300}]}});
+    await writeFile(path,seed,{mode:damaged ? 0o600 : 0});
+    await codexLimits(home,home);
+    await chmod(path,0o600);
+    expect(await readFile(path,'utf8')).toBe(seed);
+    expect(await Bun.file(calls).exists()).toBe(false);
+    if (!damaged) expect(await codexLimits(home,home)).toMatchObject({pct:42});
+    else {
+      const old = new Date(Date.now()-301000);
+      await utimes(path,old,old);
+      await codexLimits(home,home);
+      await codexLimits(home,home);
+      expect(await readFile(calls,'utf8')).toBe('called\n');
+      expect(JSON.parse(await readFile(path,'utf8')).asked).toBeGreaterThan(+old);
+    }
+  } finally { await rm(home,{recursive:true,force:true}); }
+});
 
 for (const exit of [true,false]) {
   test(`helper holds stdout after Codex ${exit ? 'exits' : 'hangs'}`, async () => {
