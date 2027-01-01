@@ -108,10 +108,22 @@ test('a key\'s end is said from 14 days before it on, and when nobody knows it',
   const [credit] = credits(typed({key_files:['a.env', 'b.env']}));
   const ends = (a: string, b = 'none') => keyEnds(JSON.stringify({checked:iso(now).slice(0, 10), keys:[{file:'a.env', expires:a}, {file:'b.env', expires:b}, {file:'c.env', expires:iso(now)}]}), new Set(['a.env', 'b.env']));
   expect(ends('none')).toEqual([]);
-  expect(keyOf(credit!, ends(iso(now + 14 * DAY)), now)).toBeNull();
-  expect(keyOf(credit!, ends(iso(now + 14 * DAY - 1)), now)).toEqual({file:'a.env', expires:iso(now + 14 * DAY - 1)});
-  expect(keyOf(credit!, ends(iso(now + DAY), iso(now - DAY)), now)!.file).toBe('b.env');
-  expect(keyOf(credit!, ends('unknown', iso(now + 20 * DAY)), now)).toEqual({file:'a.env', expires:null});
+  const one = {...credit!, files:['a.env']};
+  expect(keyOf(one, ends(iso(now + 14 * DAY)), now)).toBeNull();
+  expect(keyOf(one, ends(iso(now + 14 * DAY - 1)), now)).toEqual({file:'a.env', expires:iso(now + 14 * DAY - 1)});
+  expect(keyOf(one, ends('unknown'), now)).toEqual({file:'a.env', expires:null});
+});
+
+test('of a credit with two keys the one that pays last is said: an ended one says nothing while the other can pay', () => {
+  const [credit] = credits(typed({key_files:['a.env', 'b.env'], expires:iso(now + 10 * DAY)}));
+  const end = (v: number|string) => typeof v === 'string' ? v : iso(now + v * DAY);
+  const said = (a: number|string, b: number|string) => keyOf(credit!, keyEnds(JSON.stringify({keys:[{file:'a.env', expires:end(a)}, {file:'b.env', expires:end(b)}]}), new Set(credit!.files)), now);
+  expect(said(-1, 'none')).toBeNull();
+  expect(said(-1, 5)).toEqual({file:'b.env', expires:end(5)});
+  expect(said(-1, 20)).toBeNull(); // the credit ends first
+  expect(said(-1, -2)).toEqual({file:'a.env', expires:end(-1)}); // none can pay any more
+  expect(said(-1, 'unknown')).toEqual({file:'b.env', expires:null});
+  expect(said('unknown', 20)).toBeNull(); // the other one lasts as long as the credit
 });
 
 function m4(files: object[] | string = [typed()]) {

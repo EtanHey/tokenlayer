@@ -171,10 +171,14 @@ export function split(credits: Credit[], {first, spent}: Count): CreditState[] {
 /** Both Macs' requests together. */
 export const together = (a: Count, b: Count): Count => ({first:earliest(a.first, b.first), spent:[...a.spent, ...b.spent]});
 
-/** The key of a credit that somebody has to look at: one that has ended, else the next to end, else one whose end nobody knows.
+/** The key of a credit that pays longest, where its end is worth a word: an ended one only when none can pay any more. Null: one
+ * of them never ends. One with an unknown end is the answer unless another is known to last as long as the credit.
  * An end counts when it comes before the credit's, or within 14 days; with `within` only inside that time. */
 export function keyOf(c: Credit, ends: KeyEnd[], now: number, within?: number): KeyEnd | null {
   const counts = (end: number) => end - now < (within ?? 14 * DAY) || (within === undefined && end < ms(c.expires));
-  const own = ends.filter(k => c.files.includes(k.file)), dated = own.filter(k => k.expires !== null).sort((a, b) => ms(a.expires!) - ms(b.expires!));
-  return dated[0] && counts(ms(dated[0].expires!)) ? dated[0] : own.find(k => k.expires === null) ?? null;
+  const own = ends.filter(k => c.files.includes(k.file));
+  if (!c.files.every(file => own.some(k => k.file === file))) return null;
+  const last = own.filter(k => k.expires !== null).sort((a, b) => ms(a.expires!) - ms(b.expires!)).at(-1), unknown = own.find(k => k.expires === null);
+  if (unknown && !(last && ms(last.expires!) >= ms(c.expires))) return unknown;
+  return last && counts(ms(last.expires!)) ? last : null;
 }

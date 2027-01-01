@@ -63,6 +63,13 @@ test("a key's end goes along only when it matters", async () => {
   expect((await at(null)).ends).toBeNull();
 });
 
+test("a credit with two key files, one of them ended, is not said to have ended: the other one still pays", async () => {
+  const ends = async (...own: [string, string][]) => (await macs(block({ credits: [credit({ files: ["a.env", "b.env"] })], ends: own.map(([file, expires]) => ({ file, expires })) })).source(now))!.credits[0]!;
+  expect("ends" in await ends(["a.env", iso(now - DAY)])).toBe(false);
+  expect((await ends(["a.env", iso(now - DAY)], ["b.env", iso(now + 5 * DAY)])).ends).toBe(iso(now + 5 * DAY));
+  expect((await ends(["a.env", iso(now - DAY)], ["b.env", iso(now - 2 * DAY)])).ends).toBe(iso(now - DAY));
+});
+
 test("a key that ends before its credit goes along however far away it is", async () => {
   const far = async (expires: number) => (await macs(block({ credits: [credit({ expires: iso(now + 30 * DAY) })], ends: [{ file: "a.env", expires: iso(expires) }] })).source(now))!.credits[0]!;
   expect((await far(now + 15 * DAY)).ends).toBe(iso(now + 15 * DAY));
