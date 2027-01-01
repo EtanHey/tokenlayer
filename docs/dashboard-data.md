@@ -35,6 +35,11 @@ on the line, and when the forecast is above 0 again ("Back"); it rounds what it 
   the answer, and no name holds an `@`. They come from the reading the card is made of: a kept card keeps its own.
   `vendor_usage` names no account, so a vendor's handle and `extra` go with a card only when a snapshot showed the very
   reading it stands on (the same `observed_at`). Otherwise, for example just after a change of account, they are left out.
+- `api`, only while a free API credit runs (`src/dashboard/credits-source.ts`): what is left of each, from the M4's block in
+  `vendors-m4.json` and the M1's own request files, read at each request and added up again only when a file changed. Of two
+  credits for one key the one that ends first pays first; of two keys in the same stretch, the one with fewer credits pays
+  first, since their true order is not kept. `loose` means "at least" that much is left; `ends` is a key's end
+  when it comes before the credit's or within 14 days, `null` when nobody knows it. `old` marks a count from the M4 that is over ten minutes old.
 - The browser keeps the last answer (`localStorage`, `tokenlayer.limits.1`), only the fields the page draws, and draws it
   before it asks. One older than four days is thrown away. A revealed address is never kept: it goes when its panel closes
   or the page is hidden.
@@ -601,7 +606,8 @@ The hub moves traffic between the two accounts by itself. The rule is the state'
   model is refused there, only that model moves. While no reset time is known for either account, the controller runs the
   fixed split below, and the page says so.
 - `fable-on-a`, set by hand with `tokenlayer fable partition --fable-on-a`: Fable goes to the Fable account first and
-  everything else to the other account first, and when one runs out the other takes over.
+  everything else to the other account first, and when one runs out the other takes over. It applies even with known
+  resets.
 
 The controller watches resets by itself. The Fable split card asks for confirmation and sends
 `POST /api/fable-split` with `{"mode":"off"}` or `{"mode":"partition"}`. Both modes use
@@ -719,10 +725,11 @@ When present, `skippedEvents` on `/api/state` or `/api/fable-split` counts malfo
 
 ## Automatic routing and reset inventory
 
-The controller prefers heyman.net for Fable and etanface for other models.
-An exhausted or unavailable preferred lane spills to the other account. When
-both routes are capped, hub cooldown and retry decide whether a request can
-run. Unknown or stale readings leave the configured preference in place.
+By default (`reset-first`) the controller prefers the account whose week resets
+first for every model, Fable included. When that account is exhausted or
+unavailable, the other takes over. When both are capped, hub cooldown and retry
+decide whether a request can run. The fixed split (`fable-on-a`) applies while no
+reset time is known for either account, or when it is chosen by hand, even with known resets.
 
 `GET /api/state` exposes `state.resets[account]` with `left` (number or null),
 `kind` (`fable`, `weekly`, or `unknown`), `confirmedByEtan` and optional
