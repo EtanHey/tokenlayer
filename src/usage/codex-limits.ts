@@ -65,7 +65,7 @@ export async function codexLimits(home: string, dir: string, timeout = 15000) {
     }));
     // The serial writer saves before asking. A damaged record's write time
     // bounds its last attempt, even across restarts.
-    const asked = typeof prior.asked === 'number' ? prior.asked : (await stat(path)).mtimeMs;
+    const asked = typeof prior.asked === 'number' ? prior.asked : Math.floor((await stat(path)).mtimeMs);
     const now = Date.now();
     let limits = prior.usageLimits;
     if (asked > now || now - asked >= 300000) {
