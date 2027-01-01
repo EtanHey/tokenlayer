@@ -9,6 +9,7 @@ import { sanitizeNaming, writeOut } from "../lib/egress";
 import { flockLock } from "../lib/flock";
 import { claude } from "../usage/recovery-transfer";
 import { accountLabel, isOff, modelHold, storedReadings, troubles, valid, type Account, type Trouble } from "./accounts";
+import { creditAlarms } from "./api-credits";
 import { dailyCodexLong, readLive } from "./codex-long";
 
 const repo = "pingdotgg/t3code";
@@ -69,11 +70,12 @@ type Options = {
   get: (url: string, headers: HeadersInit) => Promise<Response>;
 };
 
-/** Holds use the day they end so a single hold crossing midnight still posts just once. */
-function alarm(o: Pick<Options, "inbox" | "state" | "now">, kind: string, entries: Pick<Trouble, "id" | "title" | "details">[],
-  emails: string[] = [], recordDay = o.now) {
+/** Holds use the day they end so a single hold crossing midnight still posts just once. A name in place of the day is a record
+ * for good: what stands there is never posted again. */
+export function alarm(o: Pick<Options, "inbox" | "state" | "now">, kind: string, entries: Pick<Trouble, "id" | "title" | "details">[],
+  emails: string[] = [], record: Date | string = o.now) {
   const zone = { timeZone: "Asia/Jerusalem" };
-  const day = recordDay.toLocaleDateString("sv-SE", zone);
+  const day = typeof record === "string" ? record : record.toLocaleDateString("sv-SE", zone);
   const time = o.now.toLocaleTimeString("en-GB", { ...zone, hour: "2-digit", minute: "2-digit" });
   mkdirSync(o.state, { recursive: true });
   const file = o.state + "/" + day;
@@ -81,9 +83,16 @@ function alarm(o: Pick<Options, "inbox" | "state" | "now">, kind: string, entrie
   const fresh = entries.filter(e => !seen.includes(e.id));
   if (!fresh.length) return;
   const heading = "### hub-modelcheck -> @orc @t3code-lead (" + time + " IST) " + kind + fresh.map(e => e.title).join(", ");
-  appendFileSync(o.inbox, sanitizeNaming(["", heading, ...fresh.flatMap(e => e.details), ""].join("\n"), emails));
-  appendFileSync(file, fresh.map(e => e.id + "\n").join(""));
+  const post = () => appendFileSync(o.inbox, sanitizeNaming(["", heading, ...fresh.flatMap(e => e.details), ""].join("\n"), emails));
+  const mark = () => appendFileSync(file, fresh.map(e => e.id + "\n").join(""));
+  if (typeof record !== "string") { post(); mark(); return; }
+  // No new day clears this record, so a post that could not be marked would come every run: it is marked first.
+  mark();
+  try { post(); } catch (error) { writeFileSync(file, seen.join("\n")); throw error; }
 }
+/** The free API credits, each alarm once for good. */
+export const creditPost = (o: Pick<Options, "inbox" | "state" | "now">) => (id: string, title: string) =>
+  alarm(o, "API CREDIT: ", [{ id, title, details: [] }], [], "api-credits-posted");
 
 const sources = ["latest", "installed"] as const;
 /** Which of the two T3 sources the last run could not read. Undefined when that is not known: then one miss must be enough. */
@@ -326,5 +335,7 @@ if (import.meta.main) {
   });
   // Its own job on the same schedule: it handles its own failures and never changes the exit code above.
   await dailyCodexLong({ inbox, state, now, log: writeOut, read: readLive });
+  // So does this one.
+  await creditAlarms({ state, now, log: writeOut, post: creditPost({ inbox, state, now }) });
   lock?.();
 }
