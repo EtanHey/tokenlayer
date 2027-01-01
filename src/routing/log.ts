@@ -1,6 +1,5 @@
 // The Claude routing page's "Changes": the controller's event log, one line for each change, newest first, with its steps.
-// The rules are those of logEntries() and offBands() in src/dashboard/routing.js; the words speak of "this order", as the
-// page does, and an address in the log never goes out: accounts have their short names.
+// Only confirmed changes bound the intervals when the order was off. Account names stay short and omit addresses.
 import { shortLabel, toMs } from "../dashboard/overview";
 
 export type LogEvent = Record<string, any>;
