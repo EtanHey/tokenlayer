@@ -130,10 +130,13 @@ The writer still publishes every minute. It refreshes counted use for both provi
 in one query about every five minutes. It reuses both blocks unchanged while their
 shared `observed_at` is less than 290 seconds old, allowing ten seconds of timer
 jitter. If the query fails, the writer records the same error and attempt time
-for both providers. It tries again after an hour, with the same ten seconds of
-leeway (3,590 seconds). A success returns to the five-minute schedule.
+for both providers. If the store refuses the query for exceeding its byte or row
+limit (exception header 307 or 158), the writer retries after 24 hours. Other
+failures retry after one hour. Both allow ten seconds of timer jitter.
+A success returns to the five-minute schedule.
 The writer asks again immediately if the previous file is missing or unreadable,
-the blocks disagree, or either timestamp is missing, invalid or in the future.
+the blocks disagree, the failure reason is unknown, or either timestamp is missing,
+invalid or in the future.
 Use `use.observed_at` to check the age of counts independently of quota readings.
 
 Counted use complements vendor quota readings: `vendors.{antigravity,codex}.use` counts
@@ -160,7 +163,8 @@ Vendor roots are `/.gemini/antigravity-cli/brain/`, `/.t3/userdata/providers/ant
 and `/.codex/sessions/` (including T3-run Codex sessions). Similar words elsewhere in a path
 do not select a vendor. A replayed line counts once, at its latest value. `vendors.cursor` is Grok Build, whose sessions are not shipped, so it has no `use`.
 [Cursor's own transcripts](cursor.md) are shipped, but not counted here. A failed
-query produces `{observed_at: null, source, last_error: "store unavailable", failed_at}`.
+query produces `{observed_at: null, source, last_error, failed_at}`.
+`last_error` is `"too much to read"` for a byte or row limit and `"store unavailable"` otherwise.
 `failed_at` is the UTC time the attempt began. Without a store address the writer
 sends nothing and omits `failed_at`, so it can use a newly configured address on
 the next tick.
