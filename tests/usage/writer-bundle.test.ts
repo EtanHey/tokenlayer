@@ -14,7 +14,8 @@ test('deployed usage bundle contains quota evaluation and no steering display di
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-test('the actual standalone deployment bundle publishes bound account handles with no new runtime module',async()=>{
+for(const credits of [false,true])test(credits?'with its companion and typed API credits, usage.json and the newest snapshot for the M1 also have the count'
+  :'the actual standalone deployment bundle publishes bound account handles with no new runtime module',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'usage-bundle-'));
   try{
     const now=Date.now(),at=new Date(now).toISOString();
@@ -27,6 +28,15 @@ test('the actual standalone deployment bundle publishes bound account handles wi
       quota:{observed_at:at,signals:{'anthropic-ratelimit-unified-7d-utilization':'0.4','anthropic-ratelimit-unified-7d-reset':reset}}}))};
     const build=await Bun.build({entrypoints:[resolve('src/usage/main.ts')],target:'bun',outdir:join(dir,'bin')});
     expect(build.success).toBe(true);expect(build.outputs).toHaveLength(1);
+    if(credits){
+      const companion=await Bun.build({entrypoints:[resolve('src/usage/m4-main.ts')],target:'bun'});
+      writeFileSync(join(dir,'bin/threads-m4.js'),await companion.outputs[0]!.text());
+      const spend=join(dir,'.local/state/golems/api-spend');
+      mkdirSync(spend,{recursive:true});mkdirSync(join(dir,'.config/tokenlayer'),{recursive:true});
+      writeFileSync(join(dir,'.config/tokenlayer/api-credits.json'),JSON.stringify({credits:[{id:'a',service:'OpenAI',key_files:['a.env'],
+        usd:200,granted:new Date(now-86_400_000).toISOString(),expires:new Date(now+86_400_000).toISOString()}]}));
+      writeFileSync(join(spend,`api-${at.slice(0,7)}.jsonl`),JSON.stringify({time:at,key_file:'a.env',purpose:'tests',usd:7})+'\n');
+    }
     const preload=join(dir,'offline.ts');
     writeFileSync(preload,`const os=require('node:os');os.homedir=()=>${JSON.stringify(dir)};
 Bun.spawn=(argv,options)=>{const transfer=String(argv.at(-1)).includes('vendors-m4.json');
@@ -39,7 +49,10 @@ globalThis.fetch=()=>{throw Error('network forbidden in deployment fixture');};`
     const usage=JSON.parse(readFileSync(join(dir,'.config/tokenlayer/usage.json'),'utf8'));
     expect(usage.accounts.map((a:any)=>({status:a.status,active:a.active,weekly_pct:a.weekly_pct}))).toEqual([
       {status:'allowed',active:true,weekly_pct:40},{status:'rejected',active:false,weekly_pct:40}]);
-    const sent=JSON.parse(readFileSync(join(dir,'sent.json'),'utf8'));
+    const sent=JSON.parse(readFileSync(join(dir,'sent.json'),'utf8').split('\n')[0]!);
+    expect('api' in usage).toBe(credits);
+    expect(sent.api).toEqual(usage.api);
+    if(credits)expect(usage.api.spent).toEqual([{from:usage.api.credits[0].granted,file:'a.env',purpose:'tests',usd:7}]);
     for(const driver of ['codex','cursor']){
       expect(sent.vendors[driver].account_handle).toMatch(/^[0-9a-f]{32}$/);
       expect(sent.vendors[driver].account_handle).toBe(usage.vendors[driver].account_handle);

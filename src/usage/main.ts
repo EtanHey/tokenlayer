@@ -42,14 +42,15 @@ async function writerVendors() {
 const [vendors, use] = await Promise.all([writerVendors(), publishedUse(target)]);
 // Counted use joins only the providers that still have a quota slot (Kiro's session history stays in the store).
 for (const v in vendors) vendors[v]!.use = use[v];
-const snapshot = {...value, vendors};
+// The installer places the M4 companion beside this standalone writer.
+const companion: Partial<typeof import('./m4-main')> | null =
+  await import(new URL('./threads-m4.js', import.meta.url).href).catch(() => null);
+const api = await companion?.apiCredits?.();
+const snapshot = {...value, vendors, ...(api && {api})};
 await publish(snapshot, () => writeAtomic(target, serialize(snapshot), 0o644), async (vendors, at) => {
-  // The installer places the M4 publishers beside this standalone writer.
-  const companion: Partial<typeof import('./m4-main')> | null =
-    await import(new URL('./threads-m4.js', import.meta.url).href).catch(() => null);
   try {
     const transfer = envelope(vendors, at);
-    if (companion?.transferVendors) await companion.transferVendors(transfer, at);
+    if (companion?.transferVendors) await companion.transferVendors(transfer, at, api);
     else await sendSnapshot('vendors', JSON.stringify(transfer) + '\n');
   } finally {
     await companion?.publishThreads?.();

@@ -20,8 +20,9 @@ async function readBounded(path: string, limit: number) {
   } finally { await file.close(); }
 }
 
-/** Save observations before attempting SSH. Empty reports still update the latest snapshot and drain the backlog. */
-export async function queueVendorTransfer(config: string, snapshot: VendorEnvelope, now: number, send = sendVendorBatch) {
+/** Save observations before attempting SSH. Empty reports still update the latest snapshot and drain the backlog.
+ * `api`, the count of the API credits, goes with the latest snapshot only: an old count is of no use later. */
+export async function queueVendorTransfer(config: string, snapshot: VendorEnvelope, now: number, send = sendVendorBatch, api?: unknown) {
   const dir = join(config, 'vendor-outbox');
   const latest = JSON.stringify(snapshot);
   const hasObservation = Object.values(snapshot.vendors).some(row =>
@@ -42,7 +43,7 @@ export async function queueVendorTransfer(config: string, snapshot: VendorEnvelo
   await Promise.all(expired.map(name => rm(join(dir, name), {force:true})));
   const pending = names.filter(name => name !== file && Number(name.slice(0, 13)) > oldest).slice(0, BATCH);
   const saved = await Promise.all(pending.map(name => Bun.file(join(dir, name)).text().catch(() => null)));
-  await send([latest, ...saved.filter(s => s !== null)].join('\n') + '\n');
+  await send([api ? JSON.stringify({...snapshot, api}) : latest, ...saved.filter(s => s !== null)].join('\n') + '\n');
   const delivered = pending.filter((_, i) => saved[i] !== null);
   if (file) delivered.push(file);
   await Promise.all(delivered.map(name => rm(join(dir, name), {force:true})));
