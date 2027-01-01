@@ -23,6 +23,27 @@ function fileRead(call: ts.CallExpression) {
     && ts.isCallExpression(method.expression) && method.expression.expression.getText() === 'Bun.file';
 }
 
+function handlesError(node: ts.Node): boolean {
+  if (ts.isThrowStatement(node)) return true;
+  if (ts.isStringLiteralLike(node) && node.text === 'ENOENT' &&
+      (ts.isBinaryExpression(node.parent) || ts.isCaseClause(node.parent))) return true;
+  return !ts.isFunctionLike(node) && !!ts.forEachChild(node, handlesError);
+}
+
+// Walk only the nodes spanning this line. Strings containing a directive are not comments.
+function hasReason(tree: ts.SourceFile, line: number, rule: string) {
+  const start = tree.getLineStarts()[line];
+  const end = tree.getLineEndOfPosition(start);
+  const directive = new RegExp('^//\\s*' + rule + ':\\s*\\S');
+  function matches(node: ts.Node): boolean {
+    if (node.end < start || node.pos > end) return false;
+    if (node.end <= end && ts.getTrailingCommentRanges(tree.text, node.end)?.some(
+      c => directive.test(tree.text.slice(c.pos, c.end)))) return true;
+    return node.getChildren(tree).some(matches);
+  }
+  return matches(tree);
+}
+
 function launchesBun(call: ts.CallExpression) {
   const method = name(call.expression);
   if (!/^(spawn|execFile|exec)(Sync)?$/.test(method)) return false;
@@ -45,15 +66,17 @@ export function checkFast(files: DateSource[], exemptions: DateExemption[], acce
     const src = path.startsWith('src/');
     if (!/\b(spawn|execFile|exec)(Sync)?\b/.test(text) && !(src && /\bcatch\b/.test(text))) continue;
     const tree = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
-    const lines = text.split('\n');
+    const reported = new Set<ts.Node>();
     function report(node: ts.Node, rule: string, advice: string) {
+      if (reported.has(node)) return;
+      reported.add(node);
       const { line } = tree.getLineAndCharacterOfPosition(node.getStart());
-      if (!new RegExp('//\\s*' + rule + ':\\s*\\S').test(lines[line])) {
+      if (!hasReason(tree, line, rule)) {
         errors.push(path + ':' + (line + 1) + ': ' + advice + ' or explain with // ' + rule + ': <why>');
       }
     }
     function swallowed(read: ts.CallExpression, handler: ts.Node, at: ts.Node) {
-      if (/\b(ENOENT|throw)\b/.test(handler.getText())) return;
+      if (handlesError(handler)) return;
       for (const entry of remaining) {
         if (entry.path === path && entry.read === read.getText() && entry.reason.trim()) {
           remaining.delete(entry);
@@ -77,7 +100,7 @@ export function checkFast(files: DateSource[], exemptions: DateExemption[], acce
           if (ts.isPropertyAccessExpression(access) && access.name.text === 'catch' && ts.isCallExpression(access.parent)) {
             const handler = access.parent.arguments[0];
             if (handler && (ts.isArrowFunction(handler) || ts.isFunctionExpression(handler)))
-              swallowed(node, handler, access.name);
+              swallowed(node, handler.body, access.name);
           } else if (catcher) swallowed(node, catcher.block, catcher);
         }
       }
