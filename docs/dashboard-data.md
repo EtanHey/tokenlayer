@@ -719,10 +719,11 @@ When present, `skippedEvents` on `/api/state` or `/api/fable-split` counts malfo
 
 ## Automatic routing and reset inventory
 
-The controller prefers heyman.net for Fable and etanface for other models.
-An exhausted or unavailable preferred lane spills to the other account. When
-both routes are capped, hub cooldown and retry decide whether a request can
-run. Unknown or stale readings leave the configured preference in place.
+By default (`reset-first`) the controller prefers the account whose week resets
+first for every model, Fable included. When that account is exhausted or
+unavailable, the other takes over. When both are capped, hub cooldown and retry
+decide whether a request can run. While no reset time is known for either
+account, the fixed split (`fable-on-a`) applies.
 
 `GET /api/state` exposes `state.resets[account]` with `left` (number or null),
 `kind` (`fable`, `weekly`, or `unknown`), `confirmedByEtan` and optional

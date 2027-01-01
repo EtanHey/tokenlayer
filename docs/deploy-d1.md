@@ -69,8 +69,9 @@ ship and drain jobs and written its config. So both Macs are pinned before anyth
    symlinks and foreign ownership are refused. Never paste or echo the password.
 
 5. Install the sidecars and import the history. Each line begins with the check for `zstd` and stops when it prints no
-   path. If the chosen history has compressed Codex files and `zstd` is missing, `backfill.sh` stops before it sends
-   anything and writes the number of those files to `backfill.err.log`. Install it and run `backfill.sh` again.
+   path. If the Codex folder has any compressed file without a plain copy, even one older than the chosen days, and
+   `zstd` is missing, `backfill.sh` stops before it sends anything and writes the number of those files to
+   `backfill.err.log`. Install it and run `backfill.sh` again.
    First on M1 (this also installs drain, with the existing `hub.env`):
 
    ```sh
@@ -130,8 +131,8 @@ password hashing and signal forwarding. Quote these executable paths when invoki
 
 macOS shows an unsigned agent under its executable's name
 ([Apple's rules](https://developer.apple.com/documentation/servicemanagement/updating-helper-executables-from-earlier-versions-of-macos)).
-Expect **tokenlayer database**, **tokenlayer usage recorder** and **tokenlayer session uploader**, each marked as from an
-unidentified developer. Old cached entries may remain.
+Expect **tokenlayer session uploader** on each Mac, and **tokenlayer database** and **tokenlayer usage recorder** on the M1
+only, each marked as from an unidentified developer. Old cached entries may remain.
 
 - **Reload a job whose template changed:** with `setup.sh` ([which command for which job](pinned-installs.md#every-job-from-the-repo-and-drift)).
 - **Never `bootout` a job by hand for that:** it can cut off a drain pass.
