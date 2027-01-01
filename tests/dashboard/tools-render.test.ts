@@ -6462,12 +6462,20 @@ for (const [scene, font, back] of [["usual", ""], ["empty", ""], ["never", ""], 
           if (all.some((r) => r.right > box.right || r.left < box.left || r.bottom > box.bottom || r.top < box.top)) out.push(c.id + " words outside the card" + when + " " + all.filter((r) => r.right > box.right || r.left < box.left || r.bottom > box.bottom || r.top < box.top).map((r) => [r.left - box.left, box.right - r.right, r.top - box.top, box.bottom - r.bottom].map(Math.round)).join("/"));
           if (words.some((a, i) => words.slice(i + 1).some((b) => meet(a, b)))) out.push(c.id + " labels meet");
           const today = c.querySelector(".today").getBoundingClientRect().left, svg = c.querySelector("svg.lab-mark ~ svg, .plot svg").getBoundingClientRect();
-          for (const t of c.querySelectorAll(".plot text:not(.y)")) {
+          const labels = c.querySelectorAll(".plot text:not(.y)");
+          const lines = labels.length ? [...c.querySelectorAll(".plot .line")].map((p) => {
+            const points = [];
+            for (let q = 0, far = p.getTotalLength(); q <= far; q += 2) {
+              const { x, y } = p.getPointAtLength(q);
+              points.push({ x: x + svg.left, y: y + svg.top });
+            }
+            return points;
+          }) : [];
+          for (const t of labels) {
             const b = t.getBoundingClientRect();
             if (b.left < today && b.right > today && b.top < c.querySelector(".today").getBoundingClientRect().bottom) out.push(c.id + " words on the Now line: " + t.textContent);
-            for (const p of c.querySelectorAll(".plot .line")) for (let q = 0, far = p.getTotalLength(); q <= far; q += 2) {
-              const { x, y } = p.getPointAtLength(q);
-              if (x + svg.left > b.left && x + svg.left < b.right && y + svg.top > b.top + 3 && y + svg.top < b.bottom - 3) { out.push(c.id + " words on the line: " + t.textContent); break; }
+            for (const points of lines) {
+              if (points.some(({ x, y }) => x > b.left && x < b.right && y > b.top + 3 && y < b.bottom - 3)) out.push(c.id + " words on the line: " + t.textContent);
             }
           }
           if (facts.some((a) => words.some((b) => meet(a, b)))) out.push(c.id + " a fact meets a label " + facts.filter((a) => words.some((b) => meet(a, b))).map((a) => Math.round(a.right - a.left)));
