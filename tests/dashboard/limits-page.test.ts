@@ -183,6 +183,23 @@ test("one account of two unread: the pool is not read, and the line's last known
   expect(TL.noteOf({}, { ...l, past: [{ kind: "read", pts: [[now - 26 * H, 61.4]] }] }, now).words).toBe("61% left at Fri 15:00");
 });
 
+test("accounts that were never read: the note counts them, and quotes no sum that leaves them out", async () => {
+  const words = (unread: number) => TL.noteOf({ accounts: 3 }, { left: null, unread, past: [{ kind: "read", pts: [[now - H, 66]] }] }, now).words;
+  expect([words(1), words(2)]).toEqual(["2 of 3 accounts read", "1 of 3 accounts read"]);
+  const d = limitsDashboard({ scene: "third", averageWeek: false });
+  await d.ask("/api/limits");
+  await settle();
+  await d.ask("/api/limits", again);
+  await settle();
+  const a = TL.usable(await (await d.ask("/api/limits")).json()), l = a.cards[0].limits[0];
+  expect([a.cards[0].accounts, l.left, l.unread, l.past.length > 0]).toEqual([3, null, 1, true]);
+  expect(TL.usable(plain(a)).cards[0].limits[0].unread).toBe(1); // also from the browser's store
+  const kept = plain(a); // an answer from before there was such a count
+  for (const l of kept.cards[0].limits) delete l.unread;
+  expect(TL.noteOf(TL.usable(kept).cards[0], TL.usable(kept).cards[0].limits[0], now).words).toMatch(/^\d+% left at /);
+  for (const wrong of [0, 1.5, "1"]) { const b = plain(a); b.cards[0].limits[0].unread = wrong; expect(TL.usable(b)).toBeNull(); }
+});
+
 test("both accounts empty: 0% is a reading, it is empty now, and Back names the first reset", () => {
   const dry = (id: string, h: number) => ({ account: id, rows: [{ at: now - 9 * H, left: 30, reset: now + h * H }, { at: now - 3 * H, left: 0, reset: now + h * H }] });
   const l = limit("weekly", "All models", [dry("a", 11), dry("b", 59)], now);

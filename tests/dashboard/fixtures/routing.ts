@@ -55,6 +55,8 @@ export const SCENES = {
   paused: { accounts: { a: { ...north, pause: 3 }, b: { ...south, serves: [...OTHER, [-30, -27], [-0.2, 0]] } } },
   /** The five-hour limit of north is used up. */
   five: { accounts: { a: { ...north, five: 2.5 }, b: { ...south, serves: [...OTHER, [-30, -27], [-0.2, 0]] } } },
+  /** north is empty for the week, and the five-hour limit of south is used up: nobody serves for two hours and a half. */
+  emptyFive: { accounts: { a: { ...north, left: 0, serves: [...LONG, [-78, -53], [-47.5, -30], [-27, -5]] }, b: { ...south, five: 2.5, serves: [...OTHER, [-30, -27], [-5, -0.2]] } } },
   /** north has no Fable left, so Fable goes to south and the rest stays. */
   fable: { accounts: { a: { ...north, fable: 0 }, b: { ...south, serves: [...OTHER, [-30, -27], [-8, 0]] } } },
   signedOut: { accounts: { a: north, b: { ...south, off: "signed-out" } } },

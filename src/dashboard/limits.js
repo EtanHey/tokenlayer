@@ -72,6 +72,8 @@
   /** The card's line under its number: what stands between him and that number, else the burn. */
   function noteOf(c, l, now) {
     const last = lastRead(l);
+    // A sum without the accounts that were never read would be wrong: the note says whose the line is.
+    if (l.left === null && l.unread) return { icon: "", words: `${c.accounts - l.unread} of ${c.accounts} accounts read` };
     if (l.left === null) return { icon: "", words: last ? `${pct(last[1])} left at ${when(last[0], now)}` : "" };
     if (typeof l.left !== "number") return { icon: "", words: "" };
     if (c.stale_since) return { icon: "clock", words: readWords(l, now) };
@@ -145,7 +147,7 @@
     resets: list(l.resets, (r) => ({ account: word(r.account), t: time(r.t), gain: num(r.gain) })), empty_at: orNull(l.empty_at, time),
     unused_at_reset: orNull(l.unused_at_reset, (u) => ({ t: time(u.t), left: num(u.left) })), hold: orNull(l.hold, (h) => ({ until: time(h.until) })),
     each: list(l.each, (e) => ({ account: word(e.account), left: orNull(e.left, num), reset: orNull(e.reset, time), serving: flag(e.serving), blocked_by: blocker(e.blocked_by) })),
-    ...meterOf(l),
+    ...meterOf(l), ...(l.unread === undefined ? {} : { unread: Number.isInteger(l.unread) && l.unread > 0 ? l.unread : bad() }),
     // An answer kept from before there was an average week has none.
     average: orNull(l.average ?? null, (a) => ({ weeks: num(a.weeks), per_h: num(a.per_h), empty_at: orNull(a.empty_at, time), future: line(a.future) })) });
   /** A copy of the answer with only the fields this page draws, its cards in the page's order; null when any of them is
@@ -459,15 +461,20 @@
       row.push(d);
     }
     box.replaceChildren(...row, $("at"));
-    // A day that would touch "Now" gives way to it, but a day on which a card says "Empty", "Back" or "Resets" moves aside.
+    // No name stands nearer to "Now" than 8 px: a day gives way to it. One on which a card says "Empty", "Back" or "Resets"
+    // moves aside, and the day after it gives way then. Today's only moves where there is room: "Now" stands for it.
     const said = new Set(answer.cards.map(shownOf).flatMap((l) => [...moments(l, now).map((m) => m.t), ...[l.empty_at, averageOf(l) && l.average.empty_at].filter((t) => t > now).map((t) => about(t, now))]).map((t) => ymd(t)));
-    const reach = today ? row[0].offsetWidth / 2 + 3 : -Infinity;
+    const GAP = 8, halfOf = (d) => d.getBoundingClientRect().width / 2, mid = (d) => parseFloat(d.style.left), reach = today ? halfOf(row[0]) + GAP : -Infinity;
+    const after = row.filter((d) => d.at && mid(d) > nx);
+    for (const d of row) if (d.at && mid(d) <= nx && mid(d) + halfOf(d) > nx - reach) d.remove();
     let edge = nx + reach;
-    for (const d of row.slice(today ? 1 : 0)) {
-      const px = parseFloat(d.style.left), own = d.offsetWidth / 2;
-      if (px <= nx ? px + own > nx - reach : px - own < edge && !said.has(d.dataset.day)) d.remove();
-      else if (px > nx) { const x = Math.max(px, edge + own); d.style.left = x + "px"; edge = x + own + 2; }
-    }
+    after.forEach((d, i) => {
+      const own = halfOf(d), x = Math.max(mid(d), edge + own), moved = x > mid(d), next = after[i + 1];
+      const room = d.dataset.day !== ymd(now) || !next || x + own + GAP <= mid(next) - halfOf(next);
+      if (moved && !(edge === nx + reach && said.has(d.dataset.day) && room)) return d.remove();
+      d.style.left = x + "px";
+      edge = x + own + (moved ? GAP : 2);
+    });
     if (weeks) root.TLMonths(row, today ? [nx - reach, nx + reach] : [Infinity, Infinity], small);
     $("now-line").hidden = !today;
     $("now-line").style.transform = `translateX(${box.offsetLeft + Math.round(nx)}px)`;
