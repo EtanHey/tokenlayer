@@ -7674,6 +7674,7 @@ const ROUTE_STATES: Partial<Record<RouteScene, object>> = {
   split: { order: { name: "Fable split", state: "On", since: "since Thu 18:01, Fable goes to north.example" }, cards: [{ note: "Serving Fable now",soft: ["No plan while both serve"] }, { note: "Serving Opus, Sonnet now", on: true }] },
   paused: { cards: [{ note: "Paused until 20:37", on: false, words: ["Takes over 20:37", "Hands over Sun 19:00"] }, { note: "Serving now the other is paused" }] },
   empty: { cards: [{ left: "0% left", note: "Empty now back Sun 04:37" }, { left: "0% left", note: "Empty now back Tue 04:37", words: ["Takes over Wed 23:00", "Hands over Sun 3, 17:00"], soft: ["Back Tue 04:37"] }], shut: "No Claude until Sun 04:37" },
+  emptyFive: { cards: [{ left: "0% left", note: "Empty now back Mon 00:55" }, { left: "96% left", note: "Paused until 20:07 5-hour limit" }], shut: "No Claude until 20:07" },
   unread: { cards: [{ left: "24% left", soft: ["No plan: one account has no reading"] }, { left: "No reading", now: null, fable: "" }] },
   soon: { shut: "No Claude until 18:14" },
   ending: { shut: "No Claude until 17:57" },

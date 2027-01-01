@@ -192,6 +192,18 @@ test("while nobody can serve now, the time of the first return is said however n
   expect(gaps.every(([from, until]) => from > NOW && until - from > H)).toBe(true);
 });
 
+test("one account empty for the week, the other held by its five-hour limit: the line, the card and the chart say one time", async () => {
+  const a = await answer("emptyFive"), [north, south] = a.accounts, back = R.shutUntil(a, NOW);
+  expect(R.clock(back, NOW)).toBe("20:07");
+  expect(plain(R.status(a, south, NOW))).toEqual({ strong: "Paused until 20:07", rest: "5-hour limit", on: false });
+  expect(south.plan[0][0]).toBe(back);
+  // The pool is not empty, yet nobody serves: the grey stretch on the chart ends at that time too.
+  expect(a.empty_at).toBeNull();
+  expect(plain(R.nobody(a, NOW + 240 * H))).toEqual([[NOW, back]]);
+  // The next one is the reset of an account that is empty, unless the plan knows an earlier one.
+  expect(north.plan[0][0]).toBeGreaterThan(back);
+});
+
 test("a list of this week or last week is that only until Monday 00:00; the others say when they were read", () => {
   let monday = Math.ceil(NOW / H) * H;
   while (R.clock(monday, NOW) !== "Mon 00:00") monday += H;

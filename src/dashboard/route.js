@@ -147,11 +147,12 @@
   const backs = (c) => c.line.filter((p, i) => i && c.line[i - 1][0] === p[0] && p[1] > c.line[i - 1][1]).map(([t]) => t);
   /** The times the readout stops at. */
   const stops = (c, now) => [...new Set([now, ...c.plan.flat(), ...backs(c), ...c.back.map((r) => r.t)])].sort((x, y) => x - y);
-  /** Stretches ahead in which nobody can serve, from the forecast's own "empty" on. */
+  /** Stretches ahead in which nobody can serve, from the plan's start on: also while an account with something left is paused.
+   * Without a stretch to serve in, the forecast's own "empty" is where it starts. */
   function nobody(a, end) {
-    if (a.empty_at === null) return [];
-    const spans = a.accounts.flatMap((c) => c.plan).filter(([, b]) => b > a.empty_at).sort((x, y) => x[0] - y[0]), out = [];
-    let t = a.empty_at;
+    const spans = a.accounts.flatMap((c) => c.plan).sort((x, y) => x[0] - y[0]), out = [];
+    let t = spans.length ? a.plan_at : a.empty_at;
+    if (t === null) return [];
     for (const [x, y] of spans) { if (x - t > H) out.push([t, x]); t = Math.max(t, y); }
     if (end - t > H) out.push([t, end]);
     return out;
