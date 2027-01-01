@@ -5723,14 +5723,15 @@ limitsTest("nothing runs out", async (s) => {
 limitsTest("an unknown number says No reading, never 0, in the card, the switch and the readout", async (s) => {
   await shared.goto(s.url);
   const m = await limitsView((v) => v.codex.left !== "");
-  for (const id of ["claude", "antigravity"] as const) expect(m[id]).toMatchObject({ left: "No reading", note: "", words: [] });
+  // One of Claude's two accounts was never read: the other one's line stays, and the note says why there is no sum.
+  for (const [id, note] of [["claude", "1 account not read yet"], ["antigravity", ""]] as const) expect(m[id]).toMatchObject({ left: "No reading", note, words: [] });
   expect(m.claude.seg).toEqual(["All models –*", "Fable –"]);
   expect(m.grok.words).toEqual(["Reset not known"]);
   const box = JSON.parse(await shared.evaluate(`JSON.stringify(document.querySelector("#codex .plot").getBoundingClientRect())`));
-  for (const [share, words, grok] of [[0.1, "No reading", /^8\d%$/], [0.9, "Not known", /^Not known$/]] as const) {
+  for (const [share, words, claude, grok] of [[0.1, "No reading", /^\d\d%$/, /^8\d%$/], [0.9, "Not known", /^Not known$/, /^Not known$/]] as const) {
     await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 60 + (box.width - 60) * share, y: box.y + 40 });
-    const r = await limitsView((v) => v.claude.val === words);
-    expect(r.claude.val).toBe(words);
+    const r = await limitsView((v) => v.antigravity.val === words);
+    expect(r.claude.val).toMatch(claude);
     expect(r.grok.val).toMatch(grok);
   }
 }, { scene: "unknown" });

@@ -462,7 +462,7 @@
     }
     box.replaceChildren(...row, $("at"));
     // No name stands nearer to "Now" than 8 px: a day gives way to it. One on which a card says "Empty", "Back" or "Resets"
-    // moves aside, as far as the next day leaves it room. A later day, not today's, takes that room from one nobody speaks of.
+    // moves aside, and the day after it gives way then. Today's only moves where there is room: "Now" stands for it.
     const said = new Set(answer.cards.map(shownOf).flatMap((l) => [...moments(l, now).map((m) => m.t), ...[l.empty_at, averageOf(l) && l.average.empty_at].filter((t) => t > now).map((t) => about(t, now))]).map((t) => ymd(t)));
     const GAP = 8, halfOf = (d) => d.getBoundingClientRect().width / 2, mid = (d) => parseFloat(d.style.left), reach = today ? halfOf(row[0]) + GAP : -Infinity;
     const after = row.filter((d) => d.at && mid(d) > nx);
@@ -470,8 +470,8 @@
     let edge = nx + reach;
     after.forEach((d, i) => {
       const own = halfOf(d), x = Math.max(mid(d), edge + own), moved = x > mid(d), next = after[i + 1];
-      const room = !next || x + own + GAP <= mid(next) - halfOf(next) || d.dataset.day !== ymd(now) && !said.has(next.dataset.day);
-      if (moved && !(said.has(d.dataset.day) && room)) return d.remove();
+      const room = d.dataset.day !== ymd(now) || !next || x + own + GAP <= mid(next) - halfOf(next);
+      if (moved && !(edge === nx + reach && said.has(d.dataset.day) && room)) return d.remove();
       d.style.left = x + "px";
       edge = x + own + (moved ? GAP : 2);
     });
