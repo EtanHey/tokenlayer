@@ -1,16 +1,15 @@
 import { overviewSource } from "../../src/dashboard/overview-source";
 // Dashboard v3 B, the pages' side: spans from the address (unknown → the view's default), the Routing bars drawn on the
 // page's clock by the same rule as the server's, the Agents and Spend words per span, and honest reading gaps on the lab
-// cards. routing.js and overview.js run in a vm with no DOM. All times are relative to now (date audit).
+// cards. route.js and overview.js run in a vm with no DOM. All times are relative to now (date audit).
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { AGENT_SPANS, TOKEN_SPANS, spanBuckets } from "../../src/dashboard/overview";
 
 const rt: any = createContext({ Intl, Date, Math, Number, String, Array, Set, Map, JSON, Object, isNaN, URLSearchParams });
-runInContext(readFileSync("src/dashboard/model-families.js", "utf8"), rt);
-runInContext(readFileSync("src/dashboard/routing.js", "utf8"), rt);
-const RT = rt.RT;
+runInContext(readFileSync("src/dashboard/route.js", "utf8"), rt);
+const RT = rt.TLRoute;
 const tl: any = createContext({ Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, isFinite, Promise, Error, setTimeout,
   clearTimeout, URLSearchParams });
 runInContext(overviewSource(readFileSync("src/dashboard/overview.js", "utf8")), tl);
@@ -21,9 +20,6 @@ const iso = (t: number) => new Date(t).toISOString();
 const hm = (t: number) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(t);
 
 test("a span in the address is kept; a missing or unknown one is the view's default", () => {
-  expect(RT.spanFromURL("?span=7d", RT.TOKEN_SPANS, "48h")).toBe("7d");
-  for (const q of ["", "?span=90d", "?span=", "?span=__proto__", "?span=toString", "?other=1"])
-    expect(RT.spanFromURL(q, RT.TOKEN_SPANS, "48h")).toBe("48h");
   expect(TL.spanFromURL("?span=30d", TL.AGENT_SPANS, "7d")).toBe("30d");
   expect(TL.spanFromURL("?span=lastweek", TL.AGENT_SPANS, "7d")).toBe("7d");
   expect(TL.spanFromURL("?span=lastweek", TL.SPEND_SPANS, "week")).toBe("lastweek");
@@ -31,8 +27,6 @@ test("a span in the address is kept; a missing or unknown one is the view's defa
   expect(TL.spanFromURL("?span=30d&macs=both", TL.MAC_VIEWS, "each", "macs")).toBe("both");
   expect(TL.spanFromURL("?macs=all", TL.MAC_VIEWS, "each", "macs")).toBe("each");
   // The default drops out of the address, so the plain URL stays the default view; other parameters stay.
-  expect(RT.spanQuery("?span=7d", "48h", "48h")).toBe("");
-  expect(RT.spanQuery("", "30d", "48h")).toBe("?span=30d");
   expect(TL.spanQuery("?span=30d&macs=both", "span", "7d", "7d")).toBe("?macs=both");
 });
 
@@ -42,33 +36,21 @@ test("the page's bars match the server's buckets for every span, across both clo
   const changes: number[] = [];
   for (let k = 1; k < 400; k++) if (offset(now - k * D) !== offset(now - (k - 1) * D)) changes.push(now - (k - 1) * D);
   for (const at of [Date.now(), now, now - 1, ...changes.flatMap(c => [c + 2 * D + 17 * MIN, c + 13 * H])])
-    for (const spec of Object.values(TOKEN_SPANS))
-      expect(RT.spanBars(spec.bucketHours, spec.hours / spec.bucketHours, at)).toEqual(spanBuckets(spec, at));
+    for (const [span, spec] of Object.entries(TOKEN_SPANS))
+      expect(RT.grid(span, at).slice(0, -1)).toEqual(spanBuckets(spec, at));
 });
 
-test("7 d folds rows into six-hour bars; bars before the hub's first record are 'none', not zeros", () => {
-  const bars = spanBuckets(TOKEN_SPANS["7d"], Date.now());
-  const row = (t: number, tokens: number) => ({ account: "a", model: "claude-opus-5-5", hour: iso(t), requests: 1, tokens, errors429: 0 });
-  const [a] = RT.foldTraffic([row(bars[27]!, 5), row(bars[27]! + 3 * H, 6), row(bars[3]!, 7), row(bars[0]! - 6 * H, 100)],
-    [{ email: "a", label: "alpha" }], bars, iso(bars[2]! + H));
-  expect(a.hours).toHaveLength(28);
-  expect(a.hours[27].opus).toBe(11); // two rows inside the last six hours
-  expect(a.hours[3].opus).toBe(7);
-  expect(a.total).toBe(18); // the row before the window is left out
-  expect(a.hours.map((h: any) => h.none).slice(0, 4)).toEqual([true, true, false, false]);
+test("six-hour bars before the first record are distinct from known zero use", () => {
+  const starts = spanBuckets(TOKEN_SPANS["7d"], now);
+  const v = RT.bars({ bars: { "7d": { starts, first: starts[2]! + H, by: {} } }, accounts: [], failed: [] }, "7d", now, false);
+  expect(v.gap.slice(0, 4)).toEqual(["none", "none", "", ""]);
 });
 
-test("bar words and the axis follow the span", () => {
-  const t = spanBuckets(TOKEN_SPANS["7d"], Date.now())[0]!;
-  expect(RT.barWords(t, 6, t + 20 * H)).toMatch(/^[A-Z][a-z]{2,3} (00|06|12|18):00 to (06|12|18|00):00$/);
-  expect(RT.barWords(t, 6, t + 2 * H)).toMatch(/ to /); // a bar never claims time after now
-  const day = spanBuckets(TOKEN_SPANS["30d"], Date.now()).at(-1)!;
-  expect(RT.barWords(day, 24, Date.now())).toMatch(/^[A-Z][a-z]{2,3} \d{1,2} [A-Z][a-z]{2,3}, so far$/);
-  const start = spanBuckets(TOKEN_SPANS["30d"], Date.now())[0]!;
-  const { ticks } = RT.axisTicks(start, start + 30 * D, 120);
-  expect(ticks.length).toBeGreaterThanOrEqual(5);
-  expect(ticks.length).toBeLessThanOrEqual(7);
-  for (const k of ticks) expect(k.day).toMatch(/^\d{1,2} [A-Z][a-z]{2,3}$/); // the date under each midnight tick
+test("the range ends at now for an open bar and at the next boundary for a closed one", () => {
+  const t = RT.grid("7d", now);
+  expect(RT.range({ t }, "7d", 5)).toEndWith(hm(t[5]) + " to " + hm(t[6]));
+  expect(RT.range({ t }, "7d", 27)).toEndWith(hm(t[27]) + " to now");
+  expect(RT.range({ t: RT.grid("30d", now) }, "30d", 29)).toEndWith(" so far");
 });
 
 test("Agents and Spend words name their span; Spend says it is Claude through the hub, scope first", () => {
@@ -98,9 +80,10 @@ test("Agents bars and Routing bar ends follow the Israel clock across both clock
     const bars = spanBuckets(AGENT_SPANS["30d"], c + 10 * D); // 120 six-hour bars, one clock change inside
     // the span's first bar, then every bar's start from it, as the page computes them for the tooltip and the peak
     bars.forEach((b: number, i: number) => expect(TL.agentBarStart(bars[0], i, 6)).toBe(b));
-    for (let i = 0; i < bars.length - 1; i++) expect(RT.barEnd(bars[i], 6)).toBe(bars[i + 1]);
-    const days = spanBuckets(TOKEN_SPANS["30d"], c + 10 * D);
-    for (let i = 0; i < days.length - 1; i++) expect(RT.barEnd(days[i], 24)).toBe(days[i + 1]);
+    for (const span of ["7d", "30d"] as const) {
+      const at = c + 2 * D, grid = RT.grid(span, at);
+      expect(grid.slice(1)).toEqual(spanBuckets(TOKEN_SPANS[span], grid.at(-1)));
+    }
   }
 });
 test("the Spend week starts on Monday at every hour around both clock changes", () => {
