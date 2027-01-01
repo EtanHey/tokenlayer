@@ -3777,12 +3777,12 @@ async function mouseOn(selector: string, press = true, x = 0.5, y = 0.5) {
   await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...p });
   if (press) for (const type of ["mousePressed", "mouseReleased"]) await shared.send("Input.dispatchMouseEvent", { type, ...p, button: "left", clickCount: 1 });
 }
-function routeTest(name: string, body: (s: ReturnType<typeof serveRoute>) => Promise<void>, o: { scene?: RouteScene; width?: number; ms?: number } = {}) {
+function routeTest(name: string, body: (s: ReturnType<typeof serveRoute>) => Promise<void>, o: { scene?: RouteScene; width?: number; ms?: number; manualClock?: boolean } = {}) {
   test.skipIf(!chrome)("Claude routing: " + name, async () => {
     setSystemTime(ROUTE_NOW); // first: the scene's log is written at this time
     const s = serveRoute(o.scene), width = o.width ?? 1440;
     const { identifier } = await shared.send("Page.addScriptToEvaluateOnNewDocument", { source: `window.clock = ${ROUTE_NOW}; Date.now = () => window.clock;
-      { const every = setInterval; window.setInterval = (f, ms) => { if (ms === 30e3) window.minute = f; return every(f, ms); }; }` });
+      { const every = setInterval; window.setInterval = (f, ms) => { if (ms === 30e3) { window.minute = f; if (${!!o.manualClock}) return 0; } return every(f, ms); }; }` });
     try {
       await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
       await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
@@ -3796,6 +3796,61 @@ function routeTest(name: string, body: (s: ReturnType<typeof serveRoute>) => Pro
     }
   }, o.ms ?? 30_000);
 }
+
+// Step the page's own interval. As in the old refresh clock, one event-loop turn lets each
+// in-memory answer finish drawing before the next tick, even over four hours.
+async function advanceRoute(steps: number, lateBars = false) {
+  const r = await shared.send("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `(async () => {
+    const a = window.fixtureAnswer ??= await (await fetch("/api/routing-page")).json(), start = window.clock;
+    const channel = new MessageChannel();
+    let reads = 0;
+    window.fetch = async () => {
+      reads++;
+      a.at = a.plan_at = a.order.at = window.clock;
+      const threads = a.threads["3h"];
+      threads.at = window.clock;
+      threads.rows[0].title = "Reading " + reads;
+      a.failed = ${lateBars} ? ["7d"] : [];
+      if (!${lateBars}) a.bars["7d"].at = window.clock;
+      return { ok: true, headers: new Headers(), json: async () => a };
+    };
+    try {
+      for (let i = 1; i <= ${steps}; i++) {
+        window.clock = start + i * 30e3;
+        window.minute();
+        await new Promise(done => { channel.port1.onmessage = done; channel.port2.postMessage(0); });
+        const title = document.querySelector("#list .name")?.firstChild?.textContent;
+        if (!${lateBars} && title !== "Reading " + i) return { tick: i, title };
+      }
+      return reads;
+    } finally { channel.port1.close(); channel.port2.close(); }
+  })()` });
+  if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+  expect(r.result.value).toBe(steps);
+}
+
+routeTest("four hours in view keep the top threads current on every read", async (s) => {
+  await shared.goto(s.url);
+  await routeView(first24);
+  await advanceRoute(480);
+  expect((await routeRead()).rows[0]).toContain("Reading 480");
+}, { manualClock: true });
+
+routeTest("a late traffic read says up to when until the next good read", async (s) => {
+  await shared.goto(s.url);
+  await routeView(first24);
+  await press('#span [data-value="7d"]');
+  const fresh = await routeRead();
+  expect(fresh.cards[0]!.bars).toBeGreaterThan(0);
+  await advanceRoute(20, true);
+  const late = await routeRead();
+  expect([late.updated, late.stale]).toEqual(["Updated 17:37", true]);
+  for (const c of late.cards) expect(c.key).toContain("Read 17:37");
+  await advanceRoute(2);
+  const renewed = await routeRead();
+  expect([renewed.updated, renewed.stale]).toEqual(["Updated 17:48", false]);
+  for (const c of renewed.cards) expect(c.key).not.toContain("Read ");
+}, { manualClock: true });
 
 routeTest("who serves, why, and what comes next, from one answer of its own", async (s) => {
   await loadWithoutCachedScripts(s.url);
