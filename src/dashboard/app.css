@@ -1474,7 +1474,7 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
   .limits .weeks .btn { height: 44px; padding: 0 14px; background: none; box-shadow: none; color: var(--ink); font-size: 13.5px; }
 }
 /* The free API credits (credits.js), under the cards and on their two columns: a small number beside a level, as the big one beside its line. */
-.credits { display: grid; grid-template-columns: 268px minmax(0, 1fr); align-items: start; margin-top: 10px; padding: 12px 24px; font-variant-numeric: tabular-nums; }
+.credits { display: grid; grid-template-columns: 316px minmax(0, 1fr); align-items: start; margin-top: 10px; padding: 12px 24px; font-variant-numeric: tabular-nums; }
 .credits > .caption { padding: 10px 0; }
 .credits h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; letter-spacing: -0.01em; }
 .credits .age { margin: 2px 0 0; display: flex; align-items: center; gap: 7px; color: var(--ink-2); font-size: 13.5px; }
@@ -1482,13 +1482,14 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .credits .age svg { width: 13px; height: 13px; flex: none; }
 .credits ul { list-style: none; margin: 0; padding: 0; }
 .credits > ul { position: relative; z-index: 6; container-type: inline-size; }
-.credits > ul > li { position: relative; padding-left: 36px; }
 .credits li[data-lab="codex"] { --accent: var(--codex); }
 .credits li[data-lab="claude"] { --accent: var(--claude); }
 .credits li[data-lab="antigravity"] { --accent: var(--antigravity); }
 .credits li[data-lab="cursor"] { --accent: var(--cursor); }
-.credits .credit { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) 192px 158px; align-items: center; column-gap: 24px; width: calc(100% + 24px); min-height: 44px; margin: 0 -12px; padding: 4px 12px;
-  border: 0; border-radius: 10px; background: none; text-align: left; font-size: 13.5px; line-height: 18px; cursor: default; }
+.credits .credit { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr) 176px 184px; align-items: center; column-gap: 24px; width: calc(100% + 24px); min-height: 44px; margin: 0 -12px; padding: 4px 12px;
+  border: 0; border-radius: 10px; background: none; text-align: left; font-size: 13.5px; line-height: 18px; cursor: pointer; position: relative; transition: transform 160ms var(--ease-out); }
+.credits .credit:active { transform: scale(0.99); }
+.credits .credit[aria-expanded="true"] { background: var(--raise); }
 .credits .name { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .credits .lab-mark { width: 15px; height: 15px; flex: none; color: var(--accent, var(--ink-2)); }
 .credits .service { flex: none; font-size: 14px; font-weight: 500; }
@@ -1497,16 +1498,18 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .credits .level i { display: block; height: 100%; border-radius: 2px; background: var(--accent, var(--ink-2)); }
 .credits .left { text-align: right; white-space: nowrap; color: var(--ink-3); }
 .credits .left b { font-size: 22px; line-height: 26px; font-weight: 600; letter-spacing: -0.03em; margin-right: 2px; color: var(--ink); }
-.credits .end { color: var(--ink-2); white-space: nowrap; }
-.credits .end > * { display: block; }
-.credits .end strong { font-weight: 600; color: var(--ink); }
-.credits .end strong:empty { display: none; }
-.credits .end .act { color: var(--warning); }
-.credits .pop { position: absolute; z-index: 5; left: 24px; bottom: calc(100% - 2px); width: 276px; padding: 14px 14px 12px; border-radius: 12px; background: #1c1c1c;
-  box-shadow: 0 0 0 1px var(--hair-strong), 0 14px 36px rgba(0, 0, 0, 0.55); font-size: 13.5px; visibility: hidden; opacity: 0; transform: scale(0.97); transform-origin: 40px 100%;
+/* As wide as the longest one of all rows, so the figures before it end in one column. */
+.credits .of { display: inline-grid; text-align: left; }
+.credits .of::after { content: attr(data-longest); height: 0; visibility: hidden; }
+.credits .end { text-align: right; color: var(--ink-2); white-space: nowrap; }
+.credits .end.act { color: var(--warning); }
+/* Nothing can spend it any more. */
+.credits .gone .left b { color: var(--ink-3); }
+.credits .gone .level i { background: var(--ink-3); }
+.credits .pop { position: absolute; z-index: 5; left: -330px; bottom: 0; width: 276px; padding: 14px 14px 12px; border-radius: 12px; background: #1c1c1c;
+  box-shadow: 0 0 0 1px var(--hair-strong), 0 14px 36px rgba(0, 0, 0, 0.55); font-size: 13.5px; visibility: hidden; opacity: 0; transform: scale(0.97); transform-origin: 100% 30px;
   transition: opacity 110ms var(--ease-out), transform 110ms var(--ease-out), visibility 0s 110ms; }
 .credits .pop.on { visibility: visible; opacity: 1; transform: none; transition: opacity 150ms var(--ease-out), transform 150ms var(--ease-out); }
-.credits .pop.down { bottom: auto; top: calc(100% - 2px); transform-origin: 40px 0; }
 .credits .pop.at-once { transition: none; }
 .credits .pop ul { display: grid; gap: 7px; }
 .credits .pop ul:empty { display: none; }
@@ -1519,15 +1522,15 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 @media (max-width: 1100px) {
   .credits { grid-template-columns: minmax(0, 1fr); padding: 15px 16px 8px; }
   .credits > .caption { padding: 0 0 4px; }
-  .credits > ul > li { padding-left: 0; }
-  .credits .pop { left: 0; }
+  /* No column beside the rows: the readout is the lower part of its row. */
+  .credits .pop { position: static; display: none; width: auto; max-width: 340px; padding: 8px 0 14px 24px; background: none; box-shadow: none; transform: none; }
+  .credits .pop.on { display: block; }
+  @starting-style { .credits .pop.on { opacity: 0; } }
 }
 @container (max-width: 660px) {
   .credits .credit { grid-template-columns: minmax(0, 1fr) auto; gap: 1px 16px; align-items: start; padding: 9px 12px 11px; }
   .credits .credit .name { flex-wrap: wrap; row-gap: 3px; padding-top: 4px; grid-row: 1 / 3; }
   .credits .account { flex-basis: 100%; margin-left: 24px; }
-  .credits .end { text-align: right; }
   .credits .level { grid-row: 3; grid-column: 1 / -1; margin-top: 8px; }
 }
-@media (max-width: 560px) { .credits .pop { right: 0; width: auto; } }
-@media (prefers-reduced-motion: reduce) { .pool .pop, .credits .pop, .pool .accts:active, .limits .weeks button:active { transform: none; } .pool .wait { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .pool .pop, .credits .pop, .credits .credit:active, .pool .accts:active, .limits .weeks button:active { transform: none; } .pool .wait { animation: none; } }

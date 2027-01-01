@@ -7938,8 +7938,8 @@ routeTest("by keyboard nothing moves, by pointer the new span fades in, with red
 const creditDay = 24 * 3_600_000, creditAt = (days: number) => new Date(LIMITS_NOW + days * creditDay).toISOString();
 const apiCredit = (o: object = {}) => ({ id: "a", service: "OpenAI", account: "harbor.example", usd: 200, left: 153.4, loose: false, expires: creditAt(20), since: creditAt(-9), before: 0, spent: [{ purpose: "skill tests", usd: 46.6 }], ...o });
 type CreditsView = { rows: { text: string; level: number; amber: string[]; open: string | null }[]; age: string; focus: string | null; wide: number } | null;
-const CREDITS = `(() => { const part = document.getElementById("credits"), flat = (e) => e.innerText.replace(/\\s+/g, " ").trim(); return JSON.stringify(!part ? null : {
-  rows: [...part.querySelectorAll(".credit")].map((b) => ({ text: flat(b), level: Math.round(b.querySelector(".level i").offsetWidth / b.querySelector(".level").offsetWidth * 100),
+const CREDITS = `(() => { const part = document.getElementById("credits"), flat = (e) => { const c = e.cloneNode(true); c.querySelectorAll(".sr-only").forEach((x) => x.remove()); return c.textContent.replace(/\\s+/g, " ").trim(); }; return JSON.stringify(!part ? null : {
+  rows: [...part.querySelectorAll(".credit")].map((b) => ({ text: flat(b), level: Math.round(b.querySelector(".level i").getBoundingClientRect().width / b.querySelector(".level").getBoundingClientRect().width * 100),
     amber: [...b.querySelectorAll(".act")].map(flat), open: getComputedStyle(b.nextElementSibling).visibility === "visible" ? b.nextElementSibling.innerText.replace(/\\n+/g, " | ") : null })),
   age: flat(part.querySelector(".age")), focus: document.activeElement.closest("#credits li")?.dataset.id ?? null, wide: document.documentElement.scrollWidth - innerWidth }); })()`;
 const creditsView = (ok: (v: NonNullable<CreditsView>) => boolean) => until(shared, CREDITS, (v) => !!v && ok(v)) as Promise<NonNullable<CreditsView>>;
@@ -7990,16 +7990,117 @@ limitsTest("the M4 has no credits any more: the part goes with the next answer, 
   expect("api" in await keptAnswer()).toBe(false);
 });
 
-limitsTest("a key that ends soon, has ended or is unknown stands in its credit's row; an unmeasured request says at least", async (s) => {
-  withCredits(s, [apiCredit({ id: "a", ends: creditAt(5), loose: true }), apiCredit({ id: "b", ends: creditAt(-1), expires: creditAt(21) }), apiCredit({ id: "c", ends: null, expires: creditAt(22) }), apiCredit({ id: "d", expires: creditAt(23) })]);
+limitsTest("one date per row: the key's end when it comes before the credit's; the other one is in the readout", async (s) => {
+  withCredits(s, [apiCredit({ id: "late key", ends: creditAt(25) }), apiCredit({ id: "key", ends: creditAt(7), expires: creditAt(21) }), apiCredit({ id: "soon", ends: creditAt(1.5), expires: creditAt(22) }),
+    apiCredit({ id: "ended", ends: creditAt(-1), expires: creditAt(23) }), apiCredit({ id: "unknown", ends: null, expires: creditAt(24) }), apiCredit({ id: "no key", expires: creditAt(25) })]);
   await shared.goto(s.url);
-  const { rows } = await creditsView((m) => m.rows.length === 4);
-  expect(rows.map((r) => r.text)).toEqual([
-    `OpenAI harbor.example at least $153 left of $200 until ${creditDate(20)} Key ends ${creditDate(5)}`,
-    `OpenAI harbor.example $153 left of $200 until ${creditDate(21)} Key ended ${creditDate(-1)}`,
-    `OpenAI harbor.example $153 left of $200 until ${creditDate(22)} Key end unknown`,
-    `OpenAI harbor.example $153 left of $200 until ${creditDate(23)}`]);
-  expect(rows.map((r) => r.amber)).toEqual([[], [`Key ended ${creditDate(-1)}`], [], []]);
+  const { rows } = await creditsView((m) => m.rows.length === 6), head = "OpenAI harbor.example $153 left of $200 ";
+  expect(rows.map((r) => [r.text, r.amber])).toEqual([
+    [`${head}Key ended ${creditDate(-1)}`, [`Key ended ${creditDate(-1)}`]],
+    [`${head}until ${creditDate(1.5)}, 05:00, key`, [`until ${creditDate(1.5)}, 05:00, key`]],
+    [`${head}until ${creditDate(7)}, key`, []],
+    [`${head}until ${creditDate(20)}`, []],
+    [`${head}until ${creditDate(24)}`, []],
+    [`${head}until ${creditDate(25)}`, []]]);
+  const readouts = JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll(".credits .pop p")].map((p) => p.textContent.split("\\n")[0]))`));
+  expect(readouts).toEqual([`Credit ends ${creditDate(23)}`, `Credit ends ${creditDate(22)}`, `Credit ends ${creditDate(21)}`, `Key ends ${creditDate(25)}`, "Key end unknown", `Counted since ${creditDate(-9)}`]);
+  // All dates have one weight, and only what an ended key leaves behind is dimmed to the third ink.
+  const looks = JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll(".credit")].map((b) => { const css = (q) => getComputedStyle(b.querySelector(q)); return [css(".end").fontWeight, css(".left b").color === css(".account").color]; }))`));
+  expect(looks).toEqual([["400", true], ["400", false], ["400", false], ["400", false], ["400", false], ["400", false]]);
+});
+
+for (const width of [1440, 390]) limitsTest(`the dollar figures stand in one column at ${width} px, and an unmeasured request is a small sign before its figure`, async (s) => {
+  withCredits(s, [apiCredit({ loose: true }), apiCredit({ id: "b", usd: 1_200, left: 1_153, expires: creditAt(21) }), apiCredit({ id: "c", usd: 50, left: 0.4, expires: creditAt(22) })]);
+  await shared.goto(s.url);
+  const { rows } = await creditsView((m) => m.rows.length === 3);
+  expect(rows[0]!.text).toBe(`OpenAI harbor.example ≥ $153 left of $200 until ${creditDate(20)}`);
+  const ends = JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll(".credit .left b")].map((b) => b.getBoundingClientRect().right))`)) as number[];
+  expect(Math.max(...ends) - Math.min(...ends)).toBeLessThan(0.1);
+  const { nodes } = await shared.send("Accessibility.getFullAXTree") as { nodes: { role?: { value: string }; name?: { value: string } }[] };
+  const names = nodes.filter((n) => n.role?.value === "button" && n.name?.value.includes("harbor.example")).map((n) => n.name!.value.replace(/\s+/g, " "));
+  expect(names[0]).toBe(`OpenAI harbor.example at least $153 left of $200 until ${creditDate(20)}`);
+}, { width });
+
+limitsTest("at 1440 px the vendor mark starts where the cards' days start, and the dates end where they end", async (s) => {
+  withCredits(s, [apiCredit({ ends: creditAt(3.5) }), apiCredit({ id: "b" })]);
+  await shared.goto(s.url);
+  await creditsView((m) => m.rows.length === 2);
+  const [marks, dates, from, to] = JSON.parse(await shared.evaluate(`(() => { const days = document.querySelector(".limits .days").getBoundingClientRect(), all = (q, f) => [...document.querySelectorAll(q)].map(f);
+    return JSON.stringify([all(".credit .lab-mark", (e) => e.getBoundingClientRect().left), all(".credit .end", (e) => { const r = document.createRange(); r.selectNodeContents(e); return r.getBoundingClientRect().right; }), days.left, days.right]); })()`)) as [number[], number[], number, number];
+  for (const x of marks) expect(Math.abs(x - from)).toBeLessThan(0.6);
+  for (const x of dates) expect(Math.abs(x - to)).toBeLessThan(0.6);
+}, { width: 1440 });
+
+const fiveCredits = () => [1.5, 5, 9, 14, 20].map((days, i) => apiCredit({ id: "r" + i, expires: creditAt(days), before: 12, loose: true, spent: ["skill tests", "reviews", "probe", "Other"].map((purpose) => ({ purpose, usd: 8 })) }));
+// How many rows an open readout covers, whether a part of it is off the page, and where everything stands.
+const COVERS = `(() => { const box = (e) => e.getBoundingClientRect(), p = document.querySelector(".credits .pop.on"), r = p && box(p);
+  return JSON.stringify({ open: !!p, covered: !p ? 0 : [...document.querySelectorAll(".credit")].filter((b) => { const c = box(b); return Math.min(c.right, r.right) - Math.max(c.left, r.left) > 0 && Math.min(c.bottom, r.bottom) - Math.max(c.top, r.top) > 0; }).length,
+    cut: !!p && (r.top + scrollY < 0 || r.bottom + scrollY > document.documentElement.scrollHeight || r.left < 0 || r.right > innerWidth), tall: document.documentElement.scrollHeight, tops: [...document.querySelectorAll(".pool, .credit")].map((e) => Math.round(box(e).top + scrollY)) }); })()`;
+type Covers = { open: boolean; covered: number; cut: boolean; tall: number; tops: number[] };
+const covers = (open: boolean) => until(shared, COVERS, (v) => v.open === open) as Promise<Covers>;
+
+for (const width of [1440, 1180]) limitsTest(`at ${width} px no readout covers a credit's row, and the page keeps its height and its places`, async (s) => {
+  withCredits(s, fiveCredits());
+  await shared.goto(s.url);
+  await creditsView((m) => m.rows.length === 5);
+  const shut = await covers(false);
+  for (const i of [0, 2, 4]) {
+    await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...await creditPoint(i) });
+    await creditsView((m) => m.rows[i]!.open !== null);
+    expect(await covers(true)).toEqual({ ...shut, open: true });
+    // The title is free or all covered, never cut through.
+    await until(shared, `(() => { const t = document.getElementById("h-credits").getBoundingClientRect(), p = document.querySelector(".credits .pop.on").getBoundingClientRect(); return JSON.stringify(p.top >= t.bottom || (p.top <= t.top && p.bottom >= t.bottom)); })()`, (ok) => ok === true);
+    await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+    await covers(false);
+  }
+}, { width });
+
+limitsTest("on a phone the readout opens inside its row: a tap alone does it, and the row stays under the finger", async (s) => {
+  withCredits(s, fiveCredits());
+  await shared.goto(s.url);
+  await creditsView((m) => m.rows.length === 5);
+  let shut = await covers(false);
+  const at = await creditPoint(1);
+  // Neither the pointer nor the focus moves the page.
+  await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at });
+  await shared.evaluate(`document.querySelectorAll(".credit")[1].focus({ preventScroll: true }); true`);
+  await Bun.sleep(250);
+  expect(await covers(false)).toEqual(shut);
+  await shared.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  try {
+    shut = await covers(false); // some buttons of the cards are taller on a touch screen
+    const tap = async (i: number) => { const p = await creditPoint(i); await shared.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [p] }); await shared.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }); };
+    await tap(1);
+    await creditsView((m) => m.rows[1]!.open !== null);
+    const one = await covers(true);
+    expect([one.covered, one.cut, one.tops.slice(0, -3)]).toEqual([0, false, shut.tops.slice(0, -3)]);
+    expect(one.tall).toBeGreaterThan(shut.tall);
+    // Opening the next one closes nothing above it, which would pull the page from under the finger.
+    await tap(3);
+    const two = await creditsView((m) => m.rows[3]!.open !== null);
+    expect(two.rows.map((r) => r.open !== null)).toEqual([false, true, false, true, false]);
+    expect((await covers(true)).tops.slice(0, -1)).toEqual(one.tops.slice(0, -1));
+    await tap(1); await tap(3);
+    expect(await covers(false)).toEqual(shut);
+  } finally { await shared.send("Emulation.setTouchEmulationEnabled", { enabled: false }); }
+}, { width: 390 });
+
+limitsTest("a mouse click keeps the readout that the pointer opened, a second one closes it, and the row gives under the press", async (s) => {
+  withCredits(s, [apiCredit()]);
+  await shared.goto(s.url);
+  await creditsView((m) => m.rows.length === 1);
+  const at = await creditPoint(0), mouse = (type: string) => shared.send("Input.dispatchMouseEvent", { type, ...at, ...(type === "mouseMoved" ? {} : { button: "left", clickCount: 1 }) });
+  const scale = (ok: (v: number) => boolean) => until(shared, `(() => { const t = getComputedStyle(document.querySelector(".credit")).transform; return JSON.stringify(t === "none" ? 1 : new DOMMatrix(t).a); })()`, ok);
+  await mouse("mouseMoved");
+  await creditsView((m) => m.rows[0]!.open !== null);
+  await mouse("mousePressed"); await scale((v) => v === 0.99); await mouse("mouseReleased");
+  await scale((v) => v === 1);
+  expect((await creditsView(() => true)).rows[0]!.open).not.toBeNull();
+  await mouse("mousePressed"); await mouse("mouseReleased");
+  await creditsView((m) => m.rows[0]!.open === null);
+  expect(await shared.evaluate(`getComputedStyle(document.querySelector(".credit")).cursor`)).toBe("pointer");
+  await shared.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  try { await mouse("mousePressed"); await scale((v) => v === 1); await mouse("mouseReleased"); } finally { await shared.send("Emulation.setEmulatedMedia", { features: [] }); }
 });
 
 limitsTest("an old count keeps its numbers under the page's mark for old readings; the kept one is there before any answer", async (s) => {
@@ -8026,12 +8127,12 @@ limitsTest("the readout: by pointer, from row to row, by keyboard with Escape, a
   withCredits(s, two);
   await shared.goto(s.url);
   await creditsView((m) => m.rows.length === 2);
-  const first = `skill tests | $47 | Before the count | $30 | Counted since ${creditDate(-9)} | Some requests were not measured and count at their highest price`, second = `Nothing spent | Counted since ${creditDate(-9)}`;
+  const first = `skill tests | $47 | Before the count | $30 | Counted since ${creditDate(-9)} | At least $153 is left: some requests were not measured and count at their highest price`, second = `Nothing spent | Counted since ${creditDate(-9)}`;
   const open = (text: string | null, i: number) => creditsView((m) => m.rows.every((r, k) => r.open === (k === i ? text : null)));
   await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...await creditPoint(0) });
   await open(first, 0);
-  // All of it is in sight, and it hides no row.
-  expect(JSON.parse(await shared.evaluate(`(() => { const p = document.querySelector(".credits .pop.on").getBoundingClientRect(), b = document.querySelector(".credit").getBoundingClientRect(); return JSON.stringify([p.top >= 0, p.bottom <= b.top + 3]); })()`))).toEqual([true, true]);
+  // All of it is in sight.
+  expect(JSON.parse(await shared.evaluate(`(() => { const p = document.querySelector(".credits .pop.on").getBoundingClientRect(); return JSON.stringify([p.top >= 0, p.bottom <= innerHeight]); })()`))).toEqual([true, true]);
   await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...await creditPoint(1) });
   await open(second, 1);
   expect(await shared.evaluate(`document.querySelector(".credits .pop.on").classList.contains("at-once")`)).toBe(true);
@@ -8043,7 +8144,7 @@ limitsTest("the readout: by pointer, from row to row, by keyboard with Escape, a
   withCredits(s, [apiCredit({ id: "new", expires: creditAt(2.5) }), { ...two[0], left: 150, spent: [{ purpose: "skill tests", usd: 50 }] }, two[1]!]);
   await shared.evaluate(minuteLater);
   const grown = await creditsView((m) => m.rows.length === 3);
-  expect([grown.focus, grown.rows[1]!.open]).toEqual(["a", first.replace("$47", "$50")]);
+  expect([grown.focus, grown.rows[1]!.open]).toEqual(["a", first.replace("$47", "$50").replace("$153", "$150")]);
   await pressKey("Escape");
   expect((await open(null, -1)).focus).toBe("a");
   await pressKey("Enter");

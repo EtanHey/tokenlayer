@@ -1,4 +1,4 @@
-// The free API credits under the cards of Usage limits: one row per running credit, soonest end first. It comes with
+// The free API credits under the cards of Usage limits: one row per running credit, soonest date first. It comes with
 // GET /api/limits and is kept with it, but is checked on its own: a part that is not sound is left out and the cards stay.
 // Bundled in front of limits.js (overview-source.ts), which calls `show` whenever it draws.
 (function tokenlayerCredits(root) {
@@ -23,13 +23,15 @@
   }
   /** "Sun 31 Jan" for one that ends at that midnight; in its last days the hour counts too. */
   const until = (t, now) => day(t - 1) + (t - now < 6 * DAY && hm(t) !== "00:00" ? ", " + hm(t) : "");
-  /** What a key's end says, and whether it is to be acted on within two days. */
-  function keyWords(c, now) {
-    if (!("ends" in c)) return null;
-    if (c.ends === null) return { words: "Key end unknown", act: false };
-    return { words: `Key ${c.ends <= now ? "ended" : "ends"} ${day(c.ends)}`, act: c.ends - now < SOON };
+  // A row has one date: the credit's end, or the end of its key when that comes first. The other one is for the readout.
+  const last = (c) => (typeof c.ends === "number" && c.ends < c.expires ? c.ends : c.expires);
+  function dates(c, now) {
+    const byKey = last(c) < c.expires, gone = byKey && c.ends <= now;
+    return { gone, act: gone || (c.left > 0 && last(c) - now < SOON),
+      words: gone ? "Key ended " + day(c.ends) : "until " + until(last(c), now) + (byKey ? ", key" : ""),
+      other: !("ends" in c) ? "" : c.ends === null ? "Key end unknown" : byKey ? "Credit ends " + until(c.expires, now) : "Key ends " + until(c.ends, now) };
   }
-  root.TLCredits = { usable, until, keyWords, money, show: () => {} };
+  root.TLCredits = { usable, show: () => {} };
   if (typeof document === "undefined" || !document.body || document.body.dataset.page !== "usage") return;
 
   // ---------- the page ----------
@@ -37,6 +39,7 @@
   const labOf = (service) => (LABS.find(([name]) => name.test(service)) || ["", "other"])[1];
   const put = (node, words) => { if (node.textContent !== words) node.textContent = words; };
   const el = (tag, name, html) => { const e = document.createElement(tag); e.className = name; e.innerHTML = html; return e; };
+  const inRow = matchMedia("(max-width: 1100px)"); // as in app.css: there the readout is a part of its row
   let part = null, seq = 0, shut = () => {}, shutAt = -Infinity; // closes the readout that is open; when the last one closed
 
   function build() {
@@ -49,55 +52,71 @@
     const id = "credit-" + ++seq, lab = labOf(c.service);
     const li = el("li", "", `<button type="button" class="credit" aria-expanded="false" aria-controls="${id}">` +
       `<span class="name">${root.TLMarks.markSvg(lab)}<span class="service"></span> <span class="account"></span></span> ` +
-      '<span class="level" aria-hidden="true"><i></i></span> <span class="left"><span></span><b></b><span></span></span> ' +
-      `<span class="end"><span></span> <strong></strong></span></button><div class="pop" id="${id}" role="group"><ul></ul><p></p></div>`);
+      '<span class="level" aria-hidden="true"><i></i></span> ' +
+      '<span class="left"><span class="sign" aria-hidden="true"></span><span class="least sr-only"></span><b></b> <span class="of"></span></span> ' +
+      `<span class="end"></span></button><div class="pop" id="${id}" role="group"><ul></ul><p></p></div>`);
     li.dataset.id = c.id;
     li.dataset.lab = lab;
     wire(li);
     return li;
   }
   function fill(li, c, now) {
-    const q = (s) => li.querySelector(s), [least, big, of] = q(".left").children, [end, key] = q(".end").children, k = keyWords(c, now);
+    const q = (s) => li.querySelector(s), d = dates(c, now);
     put(q(".service"), c.service);
     put(q(".account"), c.account || "");
     q(".level i").style.width = Math.min(100, c.left / c.usd * 100) + "%";
-    put(least, c.loose ? "at least " : "");
-    put(big, money(c.left));
-    put(of, ` left of ${money(c.usd)}`);
-    put(end, "until " + until(c.expires, now));
-    end.className = c.left > 0 && c.expires - now < SOON ? "act" : "";
-    put(key, k ? k.words : "");
-    key.className = k && k.act ? "act" : "";
+    put(q(".sign"), c.loose ? "≥ " : "");
+    put(q(".least"), c.loose ? "at least " : "");
+    put(q(".left b"), money(c.left));
+    put(q(".of"), "left of " + money(c.usd));
+    put(q(".end"), d.words);
+    q(".end").classList.toggle("act", d.act);
+    li.classList.toggle("gone", d.gone);
     q(".pop").setAttribute("aria-label", [c.service, c.account, "spent"].filter(Boolean).join(" "));
     const spent = [...c.spent, ...(c.before > 0 ? [{ purpose: "Before the count", usd: c.before }] : [])];
     q(".pop ul").innerHTML = spent.map((s) => `<li><span class="name">${esc(s.purpose)}</span><span class="amount">${money(s.usd)}</span></li>`).join("");
-    put(q(".pop p"), `${c.spent.length ? "" : "Nothing spent\n"}Counted since ${day(c.since)}` + (c.loose ? "\nSome requests were not measured and count at their highest price" : ""));
+    put(q(".pop p"), [d.other, c.spent.length ? "" : "Nothing spent", "Counted since " + day(c.since),
+      c.loose ? `At least ${money(c.left)} is left: some requests were not measured and count at their highest price` : ""].filter(Boolean).join("\n"));
   }
 
-  /** As the accounts of a card: a rest of the pointer, focus or a tap opens it, and the keyboard gets it at once. */
+  /** In the free column left of the rows, so that it covers none of them: under the title, or where the window ends first, over all of it. */
+  function place(pop) {
+    const rows = part.querySelector("ul").getBoundingClientRect(), h = pop.offsetHeight;
+    const under = part.querySelector(".caption").getBoundingClientRect().bottom - 2, lowest = innerHeight - 8 - h;
+    const top = under <= lowest ? under : Math.min(part.getBoundingClientRect().top + 6, lowest);
+    pop.style.bottom = rows.bottom - top - h + "px";
+  }
+  /** As the accounts of a card: a rest of the pointer, focus or a tap opens it, and the keyboard gets it at once.
+      Inside its row it makes the page longer, so there only a tap, a click or Enter opens and closes it. */
   function wire(li) {
     const btn = li.firstElementChild, pop = li.lastElementChild;
-    let timer = 0, pressed = "", quiet = false;
+    let timer = 0, pressed = "", quiet = false, kept = false;
     const isOpen = () => pop.classList.contains("on");
     const show = (on, atOnce) => {
       clearTimeout(timer);
       if (on === isOpen()) return;
+      kept = false;
       // From one row to the next there is no second wait and no second movement.
-      if (on) { shut(); atOnce = atOnce || performance.now() - shutAt < 300; shut = () => show(false, true); } else { shut = () => {}; shutAt = performance.now(); }
-      // It lies above its row, where the cards are: below is the end of the page.
-      if (on) pop.classList.toggle("down", li.getBoundingClientRect().top < pop.offsetHeight + 8);
+      if (inRow.matches) shut = () => {};
+      else if (on) { shut(); atOnce = atOnce || performance.now() - shutAt < 300; shut = () => show(false, true); place(pop); }
+      else { shut = () => {}; shutAt = performance.now(); }
       pop.classList.toggle("at-once", !!atOnce);
       pop.classList.toggle("on", on);
       btn.setAttribute("aria-expanded", String(on));
     };
-    const mouse = (fn) => (e) => { if (e.pointerType === "mouse") { clearTimeout(timer); fn(); } };
+    const mouse = (fn) => (e) => { if (e.pointerType === "mouse" && !inRow.matches) { clearTimeout(timer); fn(); } };
     li.addEventListener("pointerenter", mouse(() => { timer = setTimeout(() => show(true), performance.now() - shutAt < 300 || part.querySelector(".pop.on") ? 0 : 120); }));
     li.addEventListener("pointerleave", mouse(() => { timer = setTimeout(() => show(false), 160); }));
     btn.addEventListener("pointerdown", (e) => { pressed = e.pointerType; });
-    btn.addEventListener("click", (e) => show(e.detail > 0 && pressed === "mouse" ? true : !isOpen(), e.detail === 0));
-    btn.addEventListener("focus", () => { if (!quiet && btn.matches(":focus-visible")) show(true, true); });
+    btn.addEventListener("click", (e) => {
+      // What the resting pointer opened, the first click keeps and the second one closes.
+      const on = !isOpen() || (!inRow.matches && e.detail > 0 && pressed === "mouse" && !kept);
+      show(on, e.detail === 0);
+      kept = on;
+    });
+    btn.addEventListener("focus", () => { if (!quiet && !inRow.matches && btn.matches(":focus-visible")) show(true, true); });
     // The browser window going to the back keeps the focus where it was, so it closes nothing.
-    btn.addEventListener("blur", () => { if (document.activeElement !== btn) show(false, true); });
+    btn.addEventListener("blur", () => { if (!inRow.matches && document.activeElement !== btn) show(false, true); });
     li.addEventListener("keydown", (e) => {
       if (e.key !== "Escape" || !isOpen()) return;
       quiet = true;
@@ -107,10 +126,14 @@
     });
   }
   document.addEventListener("pointerdown", (e) => { if (!e.target.closest(".credits li")) shut(); });
+  inRow.addEventListener("change", () => {
+    shut = () => {};
+    for (const pop of document.querySelectorAll(".credits .pop.on")) { pop.classList.remove("on"); pop.previousElementSibling.setAttribute("aria-expanded", "false"); }
+  });
 
   /** Draws the part, or takes it away. A credit keeps its row, so an open readout and the focus outlive a new answer. */
   root.TLCredits.show = (a, now, icon) => {
-    const running = a ? a.credits.filter((c) => c.expires > now).sort((x, y) => x.expires - y.expires) : [];
+    const running = a ? a.credits.filter((c) => c.expires > now).sort((x, y) => last(x) - last(y) || x.expires - y.expires) : [];
     if (!running.length) { shut(); if (part) part.remove(); part = null; return; }
     if (!part) build();
     const rows = part.querySelector("ul"), had = new Map([...rows.children].map((li) => [li.dataset.id, li]));
@@ -120,6 +143,9 @@
       fill(li, c, now);
       return li;
     });
+    // Every row keeps room for the longest of these words, so the amounts before them end in one column.
+    const of = next.map((li) => li.querySelector(".of")), longest = of.map((e) => e.textContent).sort((x, y) => y.length - x.length)[0];
+    for (const e of of) e.dataset.longest = longest;
     for (const li of had.values()) { if (li.querySelector(".pop.on")) shut(); li.remove(); }
     next.forEach((li, i) => { if (rows.children[i] !== li) rows.insertBefore(li, rows.children[i] || null); });
     part.querySelector(".age").innerHTML = a.old ? icon + esc("Read " + root.TLLimits.clock(a.at, now)) : "";
