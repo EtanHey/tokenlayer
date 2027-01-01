@@ -16,20 +16,24 @@ test.skipIf(!chrome)('render harness owns Chrome scratch through process exit', 
   mkdirSync(scratch);
   try {
     // Model the observed Linux Chrome leftover while still launching real Chrome.
-    // Two renders cover every harness scratch kind (Chrome profile c-, serveRouting dash-rt-,
-    // overviewHandler dash-ov-) and the shared launch/afterAll lifecycle; the full tools-render
-    // suite runs separately. Repeating it here made serial CI exceed its 220 s budget.
+    // The Chrome profile (c-) exercises harnessDir and afterAll, also used by legacy dash-rt-.
+    // The four-page case closes dash-route-. The credit cases own credits-row- and credits-dead-.
+    const renders = [
+      "DB1: every page shares one title row and its current range controls, at 390 px",
+      "Usage limits: from the M4's file to the row: a key that ends in 15 days sets the date and the place of a credit that ends in 30",
+      "Usage limits: from the keys' list to the row: a credit of which no key works is dimmed, with amber words and a date only when it is known",
+    ];
     const wrapper = join(root, 'chrome');
     const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
     writeFileSync(wrapper, '#!/bin/sh\nmkdir "$TMPDIR/chrome-leftover"\nexec ' + quote(chrome!) + ' "$@"\n', { mode: 0o700 });
     const child = Bun.spawnSync([process.execPath, 'test', 'tests/dashboard/tools-render.test.ts',
-      '--test-name-pattern=^(the harness reads an old anchor link only once its own page has loaded, and names CDP errors|a selected account card shows its own Fable forecast and dated error)$'], {
+      `--test-name-pattern=^(${renders.join('|')})$`], {
       env: { ...process.env, CHROME_BIN: wrapper, TMPDIR: scratch, TMP: scratch, TEMP: scratch },
       stdout: 'pipe', stderr: 'pipe', timeout: 120000,
     });
     expect(child.exitCode, child.stderr.toString()).toBe(0);
     // Fail closed if a selected real render is renamed, skipped, or no longer runs.
-    expect(child.stderr.toString()).toMatch(/\b2 pass\b/);
+    expect(child.stderr.toString()).toMatch(/\b3 pass\b/);
     expect(readdirSync(scratch)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 130000);
