@@ -111,8 +111,9 @@ exports a snapshot; it does not install provider history, resume an agent, or mo
 
 ## How it runs
 
-The deploy scripts put ClickHouse and the usage recorder on the M1 Pro, alongside
-the hub. Each Mac runs a session uploader that sends logs to that database.
+The deploy scripts put ClickHouse and the usage recorder (`src/drain`) on the M1 Pro, alongside
+the hub. The writer of `usage.json` (`src/usage`) is a separate job on the M4.
+Each Mac runs a session uploader that sends logs to that database.
 The hub and database are reachable only through the tailnet, a private Tailscale
 network shared by these Macs.
 
