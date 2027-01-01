@@ -363,3 +363,22 @@ test("over many states, the order and cards all match the plan", async () => {
     }
   expect(seen).toBe(6 * 13 * 13);
 }, 60_000);
+
+test("a low balance keeps serving until a pause or refusal, with Fable limited separately", async () => {
+  for (const [condition, serves] of [
+    ["allowed", ["all", "none"]],
+    ["cooldown", ["none", "all"]],
+    ["Fable refused", [["Opus", "Sonnet"], ["Fable"]]],
+  ] as const) {
+    const r = await read({ set: (a, b) => {
+      a.week(24); b.week(48);
+      a.used(0.96, "allowed_warning");
+      for (const q of [a.c.quota!, a.c.model_quotas![FABLE]!]) {
+        q.signals![prefix + "7d_oi-Utilization"] = "0.995";
+        q.signals![prefix + "7d_oi-Status"] = condition === "Fable refused" ? "rejected" : "allowed";
+      }
+      if (condition === "cooldown") a.cool(null, 1);
+    } });
+    expect([condition, r.serves]).toEqual([condition, serves]);
+  }
+});
