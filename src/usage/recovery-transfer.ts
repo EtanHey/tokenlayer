@@ -38,6 +38,7 @@ export function routingEnvelope(state: any, files: any[]) {
   return {mode,applied,ranks:Object.fromEntries(ranked.map((c,i)=>[labelHash(c.auth_index || c.id),i]).filter(([hash])=>hash))};
 }
 // Self-contained remote program. Reduce each effective catalog to a boolean on the hub.
+// read-failure: Unreadable switch state omits recovery meters and reports unknown routing without writing state.
 const program = `const {createHash}=require('node:crypto');
 const sha256Hex=v=>createHash('sha256').update(v).digest('hex');
 const labelHash=v=>{v=(v??'').trim();return v?sha256Hex('tokenlayer:v1:'+v).slice(0,16):'';};

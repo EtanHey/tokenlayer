@@ -391,7 +391,7 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     const remote = other?.back && Math.abs(d.now() - ms(other.back.at)) < STALE_MS ? other.back : undefined;
     // Gone again before it was told: then the next return is the one to tell.
     if (next && (!serving || serving.outages.some(o => o.since === next.since && serving.models[o.model]?.serves))) {
-      if (!mine) try { mine = existsSync(path("back")) ? parseBack(readFileSync(path("back"), "utf8")) : undefined; } catch { /* Then the line says so. */ }
+      if (!mine) try { mine = existsSync(path("back")) ? parseBack(readFileSync(path("back"), "utf8")) : undefined; } catch { /* Then the line says so. */ } // read-failure: The notification marks unavailable counts as unknown.
       const looked = (b?: Back) => b && b.since !== null && ms(b.since) >= ms(next.since) ? b : undefined;
       // Counts that are not from now would be told as if they were.
       const M4 = looked(mine), M1 = looked(remote);

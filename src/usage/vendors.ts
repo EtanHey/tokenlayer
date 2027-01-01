@@ -50,7 +50,7 @@ export function vendorReading(cache: unknown, now: number): VendorReading {
 // Per driver: a reading with numbers first, then the default instance (codex.json), then the freshest.
 export async function readVendors(dir: string, now = Date.now(), keyDir?: string, proofKey?: string) {
   const found: { driver: unknown; rank: number; r: VendorReading }[] = [];
-  for (const file of (await readdir(dir).catch(() => [])).filter(f => f.endsWith('.json'))) {
+  for (const file of (await readdir(dir).catch(() => [])).filter(f => f.endsWith('.json'))) { // read-failure: Missing readings are marked stale and the cache is scanned again.
     try {
       // The driver is inside the file, so it is read; a retired or unknown driver (Kiro) is never normalized.
       const handle = await open(join(dir, file), 'r');
@@ -74,7 +74,7 @@ export async function readVendors(dir: string, now = Date.now(), keyDir?: string
         if (proof) r.account_proof = proof;
       }
       found.push({ driver: c.driver, rank: 2 * +(r.pct !== null) + +isDefault, r });
-    } catch {}
+    } catch {} // read-failure: Skip unverified readings without modifying the cache.
   }
   found.sort((a, b) => b.rank - a.rank || at(b.r.observed_at) - at(a.r.observed_at));
   return Object.fromEntries(VENDOR_IDS.map(d => [d, found.find(x => x.driver === d)?.r ?? empty('t3-cache', 'no T3 usage cache', null)])) as Record<string, VendorReading>;

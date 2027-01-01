@@ -9,6 +9,7 @@ Plan: `~/Gits/orchestrator/docs.local/plans/2026-10-28-cliproxy-telemetry/PLAN.m
 - `src/ship/` — tail Claude/Codex/T3 session JSONL on each Mac into ClickHouse `session_events`.
 
 Rules:
+- Run `bun run check:fast` before every push.
 - Never print, log, commit or paste access keys, the management key, OAuth auth files, or ClickHouse passwords.
   Secrets live in 1Password and in `~/.config/tokenlayer/*.env` (mode 600) on the machine — never in this repo.
 - Claude subscriptions are used only by Claude Code. Never enable CLIProxyAPI cloak/fingerprint modes.

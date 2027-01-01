@@ -372,7 +372,7 @@ export async function aggregateLocalRoots(opts: AggregateOptions): Promise<Aggre
         const st = statSync(physical);
         if (st.size === 0) continue;
         mtimeMs = st.mtimeMs;
-      } catch {
+      } catch { // read-failure: Record the failed path before skipping it.
         fail(root.kind, physical, "stat failed");
         continue;
       }

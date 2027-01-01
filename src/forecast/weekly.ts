@@ -113,7 +113,7 @@ export async function weeklyRun(o: { ch: Query; dir?: string; now?: number }): P
     stage = "receipt";
     appendFileSync(runsFile(dir), JSON.stringify({ at: file.scored_at, ok: true, series: keys.length }) + "\n", { mode: 0o600 });
     return { ok: true, series: keys.length };
-  } catch {
+  } catch { // read-failure: A failed backup read aborts publication before replacement.
     // Put the last valid result back before saying anything else.
     if (previous !== undefined) try {
       if (previous === null) rmSync(path, { force: true }); else writeAtomic(path, previous);

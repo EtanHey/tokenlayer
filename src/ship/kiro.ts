@@ -28,7 +28,7 @@ export function kiroSession(root: string, path: string): string {
 
 export function kiroMetadata(path: string, previous = { cwd: "", model: "" }) {
   let o: Obj = {};
-  try { o = obj(JSON.parse(readFileSync(join(dirname(path), "session.json"), "utf8"))); } catch {}
+  try { o = obj(JSON.parse(readFileSync(join(dirname(path), "session.json"), "utf8"))); } catch {} // read-failure: see collab
   const paths = Array.isArray(o.workspacePaths) ? o.workspacePaths : [];
   return { cwd: str(paths[0]) || previous.cwd, model: str(o.modelId) || previous.model };
 }
