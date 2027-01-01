@@ -37,7 +37,8 @@ on the line, and when the forecast is above 0 again ("Back"); it rounds what it 
   reading it stands on (the same `observed_at`). Otherwise, for example just after a change of account, they are left out.
 - `api`, only while a free API credit runs (`src/dashboard/credits-source.ts`): what is left of each, from the M4's block in
   `vendors-m4.json` and the M1's own request files, read at each request and added up again only when a file changed. Of two
-  credits for one key the one that ends first pays first. `loose` means "at least" that much is left; `ends` is a key's end
+  credits for one key the one that ends first pays first; of two keys in the same stretch, the one with fewer credits pays
+  first, since their true order is not kept. `loose` means "at least" that much is left; `ends` is a key's end
   within 14 days or passed, `null` when nobody knows it. `old` marks a count from the M4 that is over ten minutes old.
 - The browser keeps the last answer (`localStorage`, `tokenlayer.limits.1`), only the fields the page draws, and draws it
   before it asks. One older than four days is thrown away. A revealed address is never kept: it goes when its panel closes
