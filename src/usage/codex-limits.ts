@@ -63,12 +63,12 @@ export async function codexLimits(home: string, dir: string, timeout = 15000) {
       if (error?.code === 'ENOENT') return {asked:0};
       if (!(error instanceof SyntaxError)) throw error;
     }));
-    const now = Date.now();
     // The serial writer saves before asking. A damaged record's write time
     // bounds its last attempt, even across restarts.
-    if (typeof prior.asked !== 'number' && now - (await stat(path)).mtimeMs < 300000) return;
+    const asked = typeof prior.asked === 'number' ? prior.asked : (await stat(path)).mtimeMs;
+    const now = Date.now();
     let limits = prior.usageLimits;
-    if (typeof prior.asked !== 'number' || prior.asked > now || now - prior.asked >= 300000) {
+    if (asked > now || now - asked >= 300000) {
       const save = () => writeAtomic(path, JSON.stringify({asked:now, usageLimits:limits}), 0o600);
       await save();
       const answer = await ask(join(home, '.local/bin/codex'), timeout).catch(() => null);

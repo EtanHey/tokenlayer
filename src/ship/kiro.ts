@@ -26,14 +26,14 @@ export function kiroSession(root: string, path: string): string {
   return /^[^/]+\/([^/]+)\/messages\.jsonl$/.exec(relative(root, path))?.[1] ?? "";
 }
 
-export function kiroMetadata(path: string, previous = { cwd: "", model: "" }) {
+export function kiroMetadata(path: string, previous?: { cwd: string; model: string }) {
   let o: Obj = {};
   try { o = obj(JSON.parse(readFileSync(join(dirname(path), "session.json"), "utf8"))); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+    if (!previous && (error as NodeJS.ErrnoException).code !== "ENOENT") return;
   }
   const paths = Array.isArray(o.workspacePaths) ? o.workspacePaths : [];
-  return { cwd: str(paths[0]) || previous.cwd, model: str(o.modelId) || previous.model };
+  return { cwd: str(paths[0]) || previous?.cwd || "", model: str(o.modelId) || previous?.model || "" };
 }
 
 /** The observed usage_summary is per turn; context usage percentages are not billing usage. */
