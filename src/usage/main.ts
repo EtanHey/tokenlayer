@@ -1,5 +1,5 @@
 import { usageRemote } from './recovery-transfer';
-import { installErrorHandlers } from '../lib/egress';
+import { installErrorHandlers, writeErr } from '../lib/egress';
 installErrorHandlers();
 import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -14,6 +14,7 @@ import { writeAtomic } from '../lib/atomic-write';
 
 const dir = join(homedir(), '.config/tokenlayer');
 const target = join(dir, 'usage.json');
+let preserve = false;
 await mkdir(dir, { recursive: true });
 let value: typeof emptySnapshot | Omit<ReturnType<typeof enrich>, 'history'> | ReturnType<typeof staleSnapshot> = emptySnapshot;
 try {
@@ -30,8 +31,15 @@ try {
   value = published;
 } catch {
   try {
-    value = staleSnapshot(await Bun.file(target).json());
-  } catch {} // read-failure: see collab
+    const previous = await Bun.file(target).json();
+    try { value = staleSnapshot(previous); }
+    catch { /* Replace rejected data with the empty snapshot to drop private fields. */ }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      preserve = true;
+      writeErr('Cannot read usage.json during outage, leaving it unchanged');
+    }
+  }
 }
 // Read quotas every run, hub or no hub. Counted use has its own observation time.
 async function writerVendors() {
@@ -47,7 +55,9 @@ const companion: Partial<typeof import('./m4-main')> | null =
   await import(new URL('./threads-m4.js', import.meta.url).href).catch(() => null);
 const api = await companion?.apiCredits?.();
 const snapshot = {...value, vendors, ...(api && {api})};
-await publish(snapshot, () => writeAtomic(target, serialize(snapshot), 0o644), async (vendors, at) => {
+await publish(snapshot, async () => {
+  if (!preserve) await writeAtomic(target, serialize(snapshot), 0o644);
+}, async (vendors, at) => {
   try {
     const transfer = envelope(vendors, at);
     if (companion?.transferVendors) await companion.transferVendors(transfer, at, api);

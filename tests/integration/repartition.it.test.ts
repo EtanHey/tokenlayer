@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { applySchema } from "../../src/lib/schema";
+import { fillSessionFolders } from "../../src/lib/session-folders";
 import * as repartition from "../../src/lib/session-repartition";
 import type { ClickHouse } from "../../src/lib/clickhouse";
 import { traceFileTiming } from "../support/file-timing";
@@ -72,10 +73,22 @@ describe.skipIf(!clickhouseBinary())("monthly → daily repartition → real loc
     }, timeout);
   };
 
+  // Replay the migrated definitions into a fresh database. Functions survive the
+  // database reset, but the folder fill marker belongs to the new view's UUID.
+  let monthlySchema: { ddl: string }[] | undefined;
   async function seedMonthly() {
     await ch.client.exec("CREATE DATABASE tokenlayer");
-    await ch.client.exec(legacyMonthlyDDL());
-    await applySchema(ch.client);
+    if (!monthlySchema) {
+      await ch.client.exec(legacyMonthlyDDL());
+      await applySchema(ch.client);
+      // Base tables first, then the context view before the views that read it.
+      monthlySchema = await ch.client.queryJSON<{ ddl: string }>(
+        `SELECT create_table_query AS ddl FROM system.tables WHERE database = 'tokenlayer'
+         ORDER BY engine IN ('View', 'MaterializedView'), name != 'v_session_events_context', name`);
+    } else {
+      for (const { ddl } of monthlySchema) await ch.client.exec(ddl);
+      await fillSessionFolders(ch.client);
+    }
     await ch.client.exec("SYSTEM STOP MERGES tokenlayer.session_events"); // keep both versions of recent-a on disk
     await insert(ch, "session_events", [
       row("recent-a", "claude", "now64(3, 'UTC') - INTERVAL 2 DAY", "now64(3, 'UTC') - INTERVAL 2 HOUR"),
@@ -737,7 +750,7 @@ describe.skipIf(!clickhouseBinary())("monthly → daily repartition → real loc
   }, 60_000);
 
   repartitionCase("S7: a kill that cannot be confirmed stops the run loudly", async () => {
-    const { outcome, kills } = await watchCopy(Infinity, async () => 0, 1500);
+    const { outcome, kills } = await watchCopy(Infinity, async () => 0, 300);
     expect(outcome).toEqual({ error: expect.stringMatching(/not confirmed.*may still be writing/) });
     expect(kills.intercepted).toBeGreaterThan(0);
     expect(kills.forwarded).toBe(0);

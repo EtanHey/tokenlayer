@@ -328,6 +328,8 @@ async function until(what: string, done: () => boolean) {
 const STARTED = next("15:02");
 const since = (at: number) => new Date(at).toLocaleDateString("en-GB", { timeZone: "Asia/Jerusalem", day: "numeric", month: "short" }) + ", " + clock(at) + " IST";
 const BUSY = "another run of the model check is at work: this one checked and posted nothing\n";
+const skipRecheckDelay = "Bun.sleepSync = () => {};";
+
 /** The post of a run that waits at `at` for a run that is stuck since STARTED. */
 const stuckPost = (at: number, pid: number) => "\n### hub-modelcheck -> @orc @t3code-lead (" + clock(at) + " IST) STUCK: the model check\n"
   + "The model check has been stuck since " + since(STARTED) + ", and nothing was checked since: neither the models nor the hub's accounts.\n"
@@ -342,7 +344,7 @@ test("a run that is stuck for more than 30 minutes is posted once a day by the r
   try {
     expect(await j.read(entered, first)).toBe("in\n");
     first.run.kill("SIGSTOP");
-    const note = readFileSync(j.lock, "utf8"), wait = (minutes: number) => j.startAt(STARTED + minutes * MIN, "exit 128").done;
+    const note = readFileSync(j.lock, "utf8"), wait = (minutes: number) => j.startAt(STARTED + minutes * MIN, "exit 128", skipRecheckDelay).done;
     expect(await wait(30)).toEqual({ code: 2, log: BUSY });
     expect(j.post()).toBe("");
     expect(await wait(31)).toEqual({ code: 2, log: BUSY + "it has been at work since " + since(STARTED) + ", so it is stuck: posted once a day\n" });
@@ -364,7 +366,7 @@ test("a run that is stuck for more than 30 minutes is posted once a day by the r
 test("a lock file that does not say who holds it and since when raises no alarm and does not stop the waiting run", async () => {
   using j = jobs();
   const release = flockLock(j.lock)!, long = new Date(STARTED - 600 * MIN).toISOString(), pid = process.pid;
-  const wait = (note: string) => { writeFileSync(j.lock, note); return j.startAt(STARTED, "exit 128").done; };
+  const wait = (note: string) => { writeFileSync(j.lock, note); return j.startAt(STARTED, "exit 128", skipRecheckDelay).done; };
   try {
     const gone = Bun.spawnSync(["/usr/bin/true"]).pid;
     for (const note of ["", '{"pid":' + pid + ',"at":"2026-12-', "null", "7", JSON.stringify({ pid }), JSON.stringify({ at: long }), JSON.stringify({ pid, at: 5 }),
@@ -389,7 +391,7 @@ test("an alarm about a stuck run that cannot be written does not crash the waiti
   const release = flockLock(j.lock)!;
   try {
     writeFileSync(j.lock, JSON.stringify({ pid: process.pid, at: new Date(STARTED - 600 * MIN).toISOString() }));
-    const { code, log } = await j.startAt(STARTED, "exit 128").done;
+    const { code, log } = await j.startAt(STARTED, "exit 128", skipRecheckDelay).done;
     expect(code).toBe(2);
     expect(log).toEndWith("alarm or state write failed\n");
   } finally { release(); }
@@ -401,10 +403,10 @@ test("two runs that wait at the same time post one alarm about the stuck run", a
   expect(Bun.spawnSync(["/usr/bin/mkfifo", j.inbox]).exitCode).toBe(0);
   const release = flockLock(j.lock)!;
   writeFileSync(j.lock, JSON.stringify({ pid: process.pid, at: new Date(STARTED).toISOString() }));
-  const first = j.startAt(STARTED + 31 * MIN, "exit 128"), turn = j.state + "/stuck.lock";
+  const first = j.startAt(STARTED + 31 * MIN, "exit 128", skipRecheckDelay), turn = j.state + "/stuck.lock";
   try {
     await until("the first waiting run takes its turn", () => existsSync(turn) && readFileSync(turn, "utf8") !== "");
-    const second = j.startAt(STARTED + 31 * MIN, "exit 128");
+    const second = j.startAt(STARTED + 31 * MIN, "exit 128", skipRecheckDelay);
     expect((await Promise.race([second.done, Bun.sleep(20_000)]))?.code).toBe(2);
     expect(await j.read(j.inbox, first)).toBe(stuckPost(STARTED + 31 * MIN, process.pid));
     expect((await first.done).code).toBe(2);
