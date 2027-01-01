@@ -50,6 +50,7 @@ test("nothing spent for seven days, at the exact second", async () => {
   const m = mac([{ granted: iso(granted) }]);
   m.send(undefined, undefined, now - 1000);
   expect(await m.run(now - 1000)).toEqual([]);
+  m.send();
   expect(await m.run(now)).toEqual([text]);
   expect(await mac([{ granted: iso(granted) }], [spend(0.01, { from: iso(granted) })]).run()).toEqual([]);
   expect(await mac([{ granted: iso(granted), before: { usd: 3, at: iso(now) } }]).run()).toEqual([]);
@@ -100,4 +101,19 @@ test("no credits typed in, and a broken file: no post and no error", async () =>
   rmSync(m.path);
   expect(await m.run()).toEqual([]);
   expect(m.log).toEqual(["api credits: none typed in", "api credits: failed (unusable data), next run tries again", "api credits: none typed in"]);
+});
+
+test("exactly half left of a thousand small requests is not more than half; a cent more is", async () => {
+  const many = (n: number) => Array.from({ length: n }, () => spend(0.1)), soon = { expires: iso(now + 3 * DAY) };
+  expect(await mac([soon], many(1000)).run()).toEqual([]);
+  expect(await mac([soon], [spend(99.99)]).run()).toHaveLength(1);
+});
+
+test("nothing spent is said only from a fresh count that was made after the seven days", async () => {
+  const granted = now - 7 * DAY - 300_000, m = mac([{ granted: iso(granted) }]);
+  m.send(undefined, undefined, granted + 7 * DAY - 1000);
+  expect(await m.run()).toEqual([]);
+  m.send(undefined, undefined, granted + 7 * DAY);
+  expect(await m.run(granted + 7 * DAY + 600_001)).toEqual([]);
+  expect(await m.run(granted + 7 * DAY + 600_000)).toHaveLength(1);
 });

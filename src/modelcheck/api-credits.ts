@@ -1,8 +1,8 @@
 // One line in the inbox before a free API credit is lost, or one of its keys ends. Each is said once, ever.
 import { M4_FILE, deliveredBlock } from "../dashboard/credits-source";
 import { API_SPEND, OLD_MS, keyOf, live, readSpendKept, split, together } from "../usage/api-credits";
+import { timedOut, within } from "../lib/within";
 
-const READ_LIMIT_MS = 5_000;
 const WEEK = 7 * 86_400_000;
 const zone = { timeZone: "Asia/Jerusalem" } as const;
 const part = (t: number, o: Intl.DateTimeFormatOptions) => new Date(t).toLocaleString("en-GB", { ...zone, ...o });
@@ -17,25 +17,25 @@ type Options = { now: Date; state: string; log: (message: string) => void; path?
  * True when a read never came back: it would keep the process alive, so the caller has to end it. */
 export async function creditAlarms(o: Options): Promise<boolean> {
   const say = (message: string) => o.log("api credits: " + message), now = o.now.getTime();
-  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     // Only the reads can wait, and nothing is posted before they are done: a read given up on posts nothing later.
-    const late = Promise.withResolvers<never>();
-    timer = setTimeout(() => late.reject(Object.assign(Error(), { code: "TIMEOUT" })), o.limitMs ?? READ_LIMIT_MS);
-    const block = await Promise.race([deliveredBlock(o.path ?? M4_FILE), late.promise]);
+    const { block, own } = await within((async () => {
+      const block = await deliveredBlock(o.path ?? M4_FILE);
+      return { block, own: block ? await readSpendKept(o.state + "/api-spend-cache.json", o.dir ?? API_SPEND, block.credits, now) : { first: null, spent: [] } };
+    })(), o.limitMs);
     if (!block) { say("none typed in"); return false; }
     const counted = Date.parse(block.observed_at);
     // This Mac's clock was put back: what it thinks is due may be long past.
     if (counted > now + 60_000) { say("the count is from later than this clock: nothing checked"); return false; }
-    const own = await Promise.race([readSpendKept(o.state + "/api-spend-cache.json", o.dir ?? API_SPEND, block.credits, now), late.promise]);
     const running = split(block.credits, together(block, own)).filter(c => live(c, now));
     const note = now - counted > OLD_MS ? ` The M4's count is from ${when(counted)}.` : "";
     for (const c of running) {
       const who = c.service + (c.account ? ` (${c.account})` : ""), ends = Date.parse(c.expires), left = (c.loose ? "at least " : "") + money(c.left);
-      if (ends - now <= WEEK && c.left > c.usd / 2)
+      if (ends - now <= WEEK && Math.round(c.left * 100) * 2 > Math.round(c.usd * 100))
         o.post("waste " + c.id, `${who} has ${left} of ${money(c.usd)} left, and it is lost on ${when(ends)}.${note}`);
-      if (now - Date.parse(c.granted) >= WEEK && c.left === c.usd && !c.loose)
-        o.post("unspent " + c.id, `${who} has had ${money(c.usd)} since ${when(Date.parse(c.granted))} and nothing was spent from it. It ends ${when(ends)}.${note}`);
+      // "Nothing" needs a count that saw all of the seven days and is not old: the M4 may have spent something since.
+      if (counted - Date.parse(c.granted) >= WEEK && now - counted <= OLD_MS && c.left === c.usd && !c.loose)
+        o.post("unspent " + c.id, `${who} has had ${money(c.usd)} since ${when(Date.parse(c.granted))} and nothing was spent from it. It ends ${when(ends)}.`);
       // Every key of its own: a second one must not wait behind the first.
       for (const file of c.files) {
         const key = keyOf({ ...c, files: [file] }, block.ends, now, WEEK + 1);
@@ -49,6 +49,6 @@ export async function creditAlarms(o: Options): Promise<boolean> {
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
     say(`failed (${typeof code === "string" && /^[A-Z_]{1,30}$/.test(code) ? code : "unusable data"}), next run tries again`);
-    return code === "TIMEOUT";
-  } finally { clearTimeout(timer); }
+    return timedOut(error);
+  }
 }
