@@ -35,6 +35,11 @@ on the line, and when the forecast is above 0 again ("Back"); it rounds what it 
   the answer, and no name holds an `@`. They come from the reading the card is made of: a kept card keeps its own.
   `vendor_usage` names no account, so a vendor's handle and `extra` go with a card only when a snapshot showed the very
   reading it stands on (the same `observed_at`). Otherwise, for example just after a change of account, they are left out.
+- `api`, only while a free API credit runs (`src/dashboard/credits-source.ts`): what is left of each, from the M4's block in
+  `vendors-m4.json` and the M1's own request files, read at each request and added up again only when a file changed. Of two
+  credits for one key the one that ends first pays first; of two keys in the same stretch, the one with fewer credits pays
+  first, since their true order is not kept. `loose` means "at least" that much is left; `ends` is a key's end
+  when it comes before the credit's or within 14 days, `null` when nobody knows it. `old` marks a count from the M4 that is over ten minutes old.
 - The browser keeps the last answer (`localStorage`, `tokenlayer.limits.1`), only the fields the page draws, and draws it
   before it asks. One older than four days is thrown away. A revealed address is never kept: it goes when its panel closes
   or the page is hidden.
