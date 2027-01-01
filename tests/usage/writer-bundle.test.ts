@@ -55,7 +55,7 @@ globalThis.fetch=()=>{throw Error('network forbidden in deployment fixture');};`
       {status:'allowed',active:true,weekly_pct:40},{status:'rejected',active:false,weekly_pct:40}]);
     const sent=JSON.parse(readFileSync(join(dir,'sent.json'),'utf8').split('\n')[0]!);
     expect('api' in usage).toBe(credits===true);
-    expect(sent.api).toEqual(usage.api);
+    expect(sent.api).toEqual(credits==='hung'?null:usage.api);
     if(credits===true)expect(usage.api.spent).toEqual([{from:usage.api.credits[0].granted,file:'a.env',purpose:'tests',usd:7}]);
     for(const driver of ['codex','cursor']){
       expect(sent.vendors[driver].account_handle).toMatch(/^[0-9a-f]{32}$/);

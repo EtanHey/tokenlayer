@@ -177,7 +177,7 @@ the typed credits that run (with an ended one they shared a key with), each key'
 `~/.local/state/golems/api-spend/` added up per stretch of time, key file and purpose. Names, dates and dollars only; an
 account is its short name. Without that file there is no `api`. What cannot be read leaves the block of before with its own
 `observed_at`. The block also goes to the M1 with the newest vendor snapshot of each minute, never in the outbox. A snapshot too large for the M1 goes without the block, and a file
-that does not answer within five seconds leaves the block of before: neither holds the vendors' readings back.
+that does not answer within five seconds leaves the block of before, or sends `null`, which the M1 does not take for no credits: neither holds the vendors' readings back.
 
 ## Private M4 thread titles
 

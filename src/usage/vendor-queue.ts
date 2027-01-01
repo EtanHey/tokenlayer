@@ -44,7 +44,7 @@ export async function queueVendorTransfer(config: string, snapshot: VendorEnvelo
   await Promise.all(expired.map(name => rm(join(dir, name), {force:true})));
   const pending = names.filter(name => name !== file && Number(name.slice(0, 13)) > oldest).slice(0, BATCH);
   const saved = await Promise.all(pending.map(name => Bun.file(join(dir, name)).text().catch(() => null))); // read-failure: Unread files remain queued for retry.
-  let first = api ? JSON.stringify({...snapshot, api}) : latest;
+  let first = api === undefined ? latest : JSON.stringify({...snapshot, api});
   // The M1 takes no larger file, and the provider cards stand on the same one. `null` is not "no credits": it keeps its last count.
   if (api && Buffer.byteLength(first) >= VENDOR_SNAPSHOT_BYTES) {
     log('The API credits are too large to send');

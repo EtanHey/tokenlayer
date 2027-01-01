@@ -3,6 +3,7 @@ import {appendFileSync, chmodSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {blockOf, emptyCache, keyEnds, keyOf, needed, readSpend, split, together, typedCredits, type Count} from '../../src/usage/api-credits';
+import {deliveredBlock} from '../../src/dashboard/credits-source';
 import {creditsBlock} from '../../src/usage/api-credits-m4';
 import {queueVendorTransfer} from '../../src/usage/vendor-queue';
 
@@ -151,8 +152,21 @@ test('what cannot be read keeps the block of before with its old time', async ()
   try { expect(await f.block()).toEqual(before); } finally { chmodSync(f.dir, 0o700); }
   rmSync(join(f.config, 'usage.json'));
   f.type('{');
-  expect(await f.block()).toBeUndefined();
+  expect(await f.block()).toBeNull();
   expect(f.log).toEqual(['The API credits cannot be read', 'The end dates of the API keys cannot be read', 'The API credits cannot be read', 'The API credits cannot be read']);
+});
+
+test('a count that cannot be read, with no block of before, is never told to the M1 as no credits', async () => {
+  const f = m4('{'), sent: string[] = [];
+  const snapshot = {schema_version:1, observed_at:iso(now), vendors:{}} as any;
+  const file = join(f.config, 'vendors-m4.json');
+  await queueVendorTransfer(f.config, snapshot, now, async bytes => { sent.push(bytes.trim()); }, await f.block());
+  writeFileSync(file, sent[0]!);
+  await expect(deliveredBlock(file)).rejects.toThrow('unusable block'); // the M1 keeps its last count and marks it old
+  rmSync(join(f.config, 'api-credits.json'));
+  await queueVendorTransfer(f.config, snapshot, now, async bytes => { sent.push(bytes.trim()); }, await f.block());
+  writeFileSync(file, sent[1]!);
+  expect(await deliveredBlock(file)).toBeNull();
 });
 
 test('the count goes to the M1 with the newest snapshot only, and never waits in the outbox', async () => {
