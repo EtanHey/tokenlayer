@@ -48,7 +48,7 @@ export function creditsSource(path = M4_FILE, dir = API_SPEND, limitMs?: number)
     const rows = split(credits, together(block, own)).filter(c => live(c, now)).map(c => {
       const key = keyOf(c, ends, now);
       return { id: c.id, service: c.service, account: c.account, usd: c.usd, left: c.left, loose: c.loose, expires: c.expires, since: c.since,
-        before: c.before?.usd ?? 0, spent: purposes(c.spent), ...(key && { ends: key.expires }) };
+        before: c.before?.usd ?? 0, spent: purposes(c.spent), ...(key && { ends: key.expires, ...(key.state && { state: key.state }) }) };
     });
     if (rows.length) return { at: observed_at, old: missed || now - Date.parse(observed_at) > OLD_MS, credits: rows };
   };

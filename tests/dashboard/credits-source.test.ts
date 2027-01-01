@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { creditsSource } from "../../src/dashboard/credits-source";
+import { keyEnds } from "../../src/usage/api-credits";
 import { limitsDashboard } from "./fixtures/limits";
 
 const H = 3_600_000, DAY = 24 * H, now = Date.now(), iso = (ms: number) => new Date(ms).toISOString();
@@ -68,6 +69,34 @@ test("a credit with two key files, one of them ended, is not said to have ended:
   expect("ends" in await ends(["a.env", iso(now - DAY)])).toBe(false);
   expect((await ends(["a.env", iso(now - DAY)], ["b.env", iso(now + 5 * DAY)])).ends).toBe(iso(now + 5 * DAY));
   expect((await ends(["a.env", iso(now - DAY)], ["b.env", iso(now - 2 * DAY)])).ends).toBe(iso(now - DAY));
+});
+
+test("a credit of which no key works says so, with the date only when it is known; any other word of the keys' list says nothing", async () => {
+  const list = (...keys: object[]) => keyEnds(JSON.stringify({ keys }), new Set(["a.env", "b.env"]));
+  const said = async (files: string[], ...keys: object[]) => {
+    const { ends, state } = (await macs(block({ credits: [credit({ files, expires: iso(now + 30 * DAY) })], ends: list(...keys) })).source(now))!.credits[0]!;
+    return [ends, state];
+  };
+  const a = (expires: string, state?: unknown) => ({ file: "a.env", expires, state }), b = (expires: string, state?: unknown) => ({ file: "b.env", expires, state });
+  const day = iso(now - DAY), later = iso(now + 5 * DAY);
+  expect(await said(["a.env"], a(day, "expired"))).toEqual([day, "ended"]);
+  expect(await said(["a.env"], a("unknown", "not made yet"))).toEqual([null, "missing"]);
+  expect(await said(["a.env"], a("unknown", "expired"))).toEqual([null, "ended"]);
+  // Ended before its date, or one that would never end: when it ended is not known.
+  expect(await said(["a.env"], a(later, "expired"))).toEqual([null, "ended"]);
+  expect(await said(["a.env"], a("none", "expired"))).toEqual([null, "ended"]);
+  for (const word of [undefined, null, "", "active", "Expired", "ended", "missing", "constructor", 1, { a: 1 }, "someone@example.com"]) {
+    expect(await said(["a.env"], a("unknown", word)), String(word)).toEqual([null, undefined]);
+    expect(await said(["a.env"], a(later, word)), String(word)).toEqual([later, undefined]);
+    expect(JSON.stringify(list(a(later, word)))).toBe(JSON.stringify([{ file: "a.env", expires: later }]));
+  }
+  // Two files: only when none works.
+  const both = ["a.env", "b.env"];
+  expect(await said(both, a("unknown", "expired"))).toEqual([undefined, undefined]);
+  expect(await said(both, a("unknown", "expired"), b(later))).toEqual([later, undefined]);
+  expect(await said(both, a("unknown", "expired"), b("unknown"))).toEqual([null, undefined]);
+  expect(await said(both, a("unknown", "expired"), b("unknown", "not made yet"))).toEqual([null, "ended"]);
+  expect(await said(both, a("unknown", "expired"), b(day))).toEqual([day, undefined]);
 });
 
 test("a key that ends before its credit goes along however far away it is", async () => {

@@ -26,6 +26,7 @@ import { limitsDashboard, SATURDAY, type SceneName } from "./fixtures/limits";
 import { agentsDashboard, type SceneName as AgentScene } from "./fixtures/agents";
 import { routingDashboard, SCENES as ROUTE_SCENES, type SceneName as RouteScene } from "./fixtures/routing";
 import { creditsSource } from "../../src/dashboard/credits-source";
+import { keyEnds } from "../../src/usage/api-credits";
 import { LONG_NAME, spendDashboard, type SceneName as SpendScene } from "./fixtures/spend";
 import { matchedCodexRefresh } from "./fixtures/vendor-mac-refresh";
 import { leavePage, serve, test, until } from "./fixtures/wait";
@@ -8047,6 +8048,23 @@ limitsTest("from the M4's file to the row: a key that ends in 15 days sets the d
     await shared.goto(s.url);
     const { rows } = await creditsView((m) => m.rows.length === 2), head = "OpenAI harbor.example $200 left of $200 until ";
     expect(rows.map((r) => r.text)).toEqual([`${head}${creditDate(15)}, key`, head + creditDate(20)]);
+  } finally { rmSync(dir, { recursive: true }); }
+});
+
+limitsTest("from the keys' list to the row: a credit of which no key works is dimmed, with amber words and a date only when it is known", async (s) => {
+  const dir = mkdtempSync(join(tmpdir(), "credits-dead-")), path = join(dir, "vendors-m4.json");
+  try {
+    const ids = ["a", "b", "c", "d"], credit = (id: string, i: number) => ({ id, service: "OpenAI", account: "harbor.example", files: [id + ".env"], usd: 200, granted: creditAt(-9), expires: creditAt(20 + i) });
+    const ends = keyEnds(JSON.stringify({ keys: [{ file: "a.env", expires: creditAt(-1), state: "expired" }, { file: "b.env", expires: "unknown", state: "not made yet" },
+      { file: "c.env", expires: "unknown", state: "expired" }, { file: "d.env", expires: "unknown", state: "someone@example.com" }] }), new Set(ids.map((id) => id + ".env")));
+    writeFileSync(path, JSON.stringify({ api: { observed_at: creditAt(0), first: null, spent: [], ends, credits: ids.map(credit) } }));
+    withCredits(s, (await creditsSource(path, join(dir, "spend"))(LIMITS_NOW))!.credits);
+    await shared.goto(s.url);
+    const { rows } = await creditsView((m) => m.rows.length === 4), head = "OpenAI harbor.example $200 left of $200 ", said = ["Key ended " + creditDate(-1), "No key yet", "Key ended"];
+    expect(rows.map((r) => [r.text, r.amber])).toEqual([...said.map((words) => [head + words, [words]]), [`${head}until ${creditDate(23)}`, []]]);
+    const looks = JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll(".credit")].map((b) => { const css = (q) => getComputedStyle(b.querySelector(q)), dim = css(".account").color; return [css(".left b").color === dim, css(".level i").backgroundColor === dim, b.nextElementSibling.querySelector("p").textContent.split("\\n")[0]]; }))`));
+    expect(looks).toEqual([...[20, 21, 22].map((days) => [true, true, "Credit ends " + creditDate(days)]), [false, false, "Key end unknown"]]);
+    expect(await shared.evaluate(`document.documentElement.innerHTML.includes("someone@")`)).toBe(false);
   } finally { rmSync(dir, { recursive: true }); }
 });
 

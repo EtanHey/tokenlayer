@@ -137,10 +137,10 @@ function m4(files: object[] | string = [typed()]) {
 test('the M4\'s block has names, dates and dollars: no address, and nothing at all without the typed file', async () => {
   const f = m4();
   write(f.dir, [line(now - 1000, 8)]);
-  writeFileSync(join(f.dir, 'key-dates.json'), JSON.stringify({checked:iso(now).slice(0, 10), keys:[{file:'a.env', service:'OpenAI', account:'name@example.com', expires:iso(now + DAY)}]}));
+  writeFileSync(join(f.dir, 'key-dates.json'), JSON.stringify({checked:iso(now).slice(0, 10), keys:[{file:'a.env', service:'OpenAI', account:'name@example.com', expires:iso(now + DAY), state:'expired'}]}));
   const block = (await f.block())!;
   expect(block).toEqual(blockOf(JSON.parse(JSON.stringify(block)))!);
-  expect(block.ends).toEqual([{file:'a.env', expires:iso(now + DAY)}]);
+  expect(block.ends).toEqual([{file:'a.env', expires:iso(now + DAY), state:'ended'}]);
   expect(split(block.credits, block)[0]!.left).toBe(192);
   expect(JSON.stringify(block)).not.toContain('@');
   expect(block.credits[0]!.account).toBe('example.com'); // as the pages shorten it

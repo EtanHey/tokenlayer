@@ -18,7 +18,8 @@
     try {
       return { at: time(a.at), old: a.old === true, credits: a.credits.map((c) => ({ id: word(c.id), service: word(c.service), account: c.account === null ? null : word(c.account),
         usd: sum(c.usd), left: sum(c.left), loose: c.loose === true, expires: time(c.expires), since: time(c.since), before: sum(c.before),
-        spent: c.spent.map((s) => ({ purpose: word(s.purpose), usd: sum(s.usd) })), ...(c.ends === undefined ? {} : { ends: c.ends === null ? null : time(c.ends) }) })) };
+        spent: c.spent.map((s) => ({ purpose: word(s.purpose), usd: sum(s.usd) })), ...(c.ends === undefined ? {} : { ends: c.ends === null ? null : time(c.ends) }),
+        ...(c.state === "ended" || c.state === "missing" ? { state: c.state } : {}) })) };
     } catch { return null; }
   }
   /** "Sun 31 Jan" for one that ends at that midnight; in its last days the hour counts too. */
@@ -26,10 +27,10 @@
   // A row has one date: the credit's end, or the end of its key when that comes first. The other one is for the readout.
   const last = (c) => (typeof c.ends === "number" && c.ends < c.expires ? c.ends : c.expires);
   function dates(c, now) {
-    const byKey = last(c) < c.expires, gone = byKey && c.ends <= now;
+    const byKey = last(c) < c.expires, gone = !!c.state || (byKey && c.ends <= now); // `state`: no key of it works, whatever is known of a date
     return { gone, act: gone || (c.left > 0 && last(c) - now < SOON),
-      words: gone ? "Key ended " + day(c.ends) : "until " + until(last(c), now) + (byKey ? ", key" : ""),
-      other: !("ends" in c) ? "" : c.ends === null ? "Key end unknown" : byKey ? "Credit ends " + until(c.expires, now) : "Key ends " + until(c.ends, now) };
+      words: c.state === "missing" ? "No key yet" : gone ? "Key ended" + (byKey ? " " + day(c.ends) : "") : "until " + until(last(c), now) + (byKey ? ", key" : ""),
+      other: gone ? "Credit ends " + until(c.expires, now) : !("ends" in c) ? "" : c.ends === null ? "Key end unknown" : byKey ? "Credit ends " + until(c.expires, now) : "Key ends " + until(c.ends, now) };
   }
   root.TLCredits = { usable, show: () => {} };
   if (typeof document === "undefined" || !document.body || document.body.dataset.page !== "usage") return;
