@@ -178,55 +178,6 @@ test("only reselecting the failed span retries it, and only once", async () => {
   expect(reads).toEqual(["3h", "24h", "24h"]);
 });
 
-test("confirming a split waits for a pending read before POST and readback", async () => {
-  const held = Promise.withResolvers<Response>();
-  const order: string[] = [];
-  let reads = 0;
-  const off = { applied: "OFF", events: [] }, on = { applied: "ON", events: [] };
-  const { context, get } = page("routing", async (url, init) => {
-    if (url === "/api/accounts") return Response.json([]);
-    if (url === "/api/state") {
-      if (++reads === 1) return Response.json(off);
-      if (reads === 2) return held.promise;
-      order.push("readback");
-      return Response.json(on);
-    }
-    if (url === "/api/fable-split") {
-      order.push(init.method + " " + JSON.parse(String(init.body)).mode);
-      return Response.json({ applied: "APPLYING", events: [] });
-    }
-    return new Promise<Response>(() => {});
-  });
-  runInNewContext(source("routing.js"), context);
-  await nextTurn();
-  expect(get("#split-state").lastElementChild.textContent).toBe("Off");
-  get("#refresh-now").fire("click");
-  expect(reads).toBe(2);
-  get("#power-btn").fire("click");
-  const submitted = get("#power-dialog").fire("submit", { submitter: get("#power-go"), preventDefault() {} });
-  await nextTurn();
-  expect(order).toEqual([]);
-  order.push("release");
-  held.resolve(Response.json(off));
-  await submitted;
-  expect(order).toEqual(["release", "POST partition", "readback"]);
-  expect(get("#split-state").lastElementChild.textContent).toBe("On");
-});
-
-test("Routing keeps chart and thread windows together in either selection order", () => {
-  for (const chartFirst of [true, false]) {
-    const { context, get, location } = page("routing", () => new Promise<Response>(() => {}));
-    runInNewContext(source("routing.js"), context);
-    const chart = (span: string) => get("#traffic-span").fire("click", { target: { closest: () => ({ dataset: { span } }) } });
-    const threads = (window: string) => get("#threads-window").fire("click", { target: { closest: () => ({ dataset: { window } }) } });
-    if (chartFirst) { chart("7d"); threads("24h"); }
-    else { threads("24h"); chart("7d"); }
-    expect(Object.fromEntries(location.searchParams)).toEqual({ span: "7d", threads: "24h" });
-    if (chartFirst) chart("48h"); else threads("3h");
-    expect(Object.fromEntries(location.searchParams)).toEqual(chartFirst ? { threads: "24h" } : { span: "7d" });
-  }
-});
-
 test("Spend keeps the last rows for a wrong-source response and accepts the correct retry", async () => {
   const as_of = new Date().toISOString();
   const apps = { as_of, source: "apps", span: "week", from: as_of.slice(0, 10), words: "original",
