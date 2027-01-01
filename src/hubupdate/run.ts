@@ -74,7 +74,7 @@ const UPDATE_LIMITS = [120_000];
 const LINK_LIMITS = [120_000];
 
 
-const enabledFile = (path: string) => { try { return readFileSync(path, "utf8").trim() === "enabled"; } catch { return false; } };
+const enabledFile = (path: string) => { try { return readFileSync(path, "utf8").trim() === "enabled"; } catch { return false; } }; // read-failure: An unreadable switch never enables updates.
 const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const newer = (a: string, b: string) => {
   const x = a.split(/[._]/).map(Number), y = b.split(/[._]/).map(Number);
@@ -95,7 +95,7 @@ async function withState(d: Deps, t: Target, base: Result, body: (state: State, 
   let failed = false;
   try {
     const path = join(t.stateDir, "state.json"); let state: State = {};
-    if (existsSync(path)) try { state = JSON.parse(readFileSync(path, "utf8")); } catch { return { ...base, reason: "state_unreadable" }; }
+    if (existsSync(path)) try { state = JSON.parse(readFileSync(path, "utf8")); } catch { return { ...base, reason: "state_unreadable" }; } // read-failure: Stop before saving over unknown state.
     const save = () => writeAtomic(path, JSON.stringify(state) + "\n", 0o600);
     const out = await body(state, save);
     Object.assign(out, { failedVersions: Object.keys(state.failed ?? {}), lastSuccessAt: state.lastSuccessAt, halted: state.halted });
@@ -407,15 +407,15 @@ class Run {
   restoreFiles(j: Journal) {
     for (const [path, name, hash, mode] of [[this.t.configPath, "config", j.configSha, j.configMode], [this.t.plistPath, "plist", j.plistSha, j.plistMode]] as const) {
       if (!hash) throw new HubCheckError("backup_hash_missing");
-      let current: string | undefined; try { current = sha(readFileSync(path)); } catch { /* missing counts as different */ }
-      let currentMode: number | undefined; try { currentMode = statSync(path).mode & 0o7777; } catch { /* idem */ }
+      let current: string | undefined; try { current = sha(readFileSync(path)); } catch { /* missing counts as different */ } // read-failure: An unknown hash forces restoration from the verified backup.
+      let currentMode: number | undefined; try { currentMode = statSync(path).mode & 0o7777; } catch { /* idem */ } // read-failure: Unknown permissions also force restoration.
       if (current === hash && currentMode === mode) continue;
       let bytes: Buffer;
       try { bytes = readFileSync(join(this.backup(j.id), name)); } catch { throw new HubCheckError("backup_unreadable"); }
       if (sha(bytes) !== hash) throw new HubCheckError("backup_corrupt");
       try { writeAtomic(path, bytes, mode ?? 0o644); } catch { throw new HubCheckError("restore_failed"); }
       let verified = false;
-      try { verified = sha(readFileSync(path)) === hash; } catch { /* unreadable is unverified */ }
+      try { verified = sha(readFileSync(path)) === hash; } catch { /* unreadable is unverified */ } // read-failure: A failed verification aborts the restore.
       if (!verified) throw new HubCheckError("restore_unverified");
       this.log("restored", { id: j.id, file: name });
     }

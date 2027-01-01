@@ -89,7 +89,7 @@ export function readScores(dir = forecastDir()): { scores: ScoreFile | null; las
   try {
     const file = scoresFile(dir);
     if (existsSync(file) && statSync(file).size < 4 << 20) scores = parseScores(JSON.parse(readFileSync(file, "utf8")));
-  } catch { scores = null; }
+  } catch { scores = null; } // read-failure: Hide unverified scores without changing the score file.
   try {
     const file = runsFile(dir);
     if (existsSync(file) && statSync(file).size < 4 << 20) {
@@ -97,7 +97,7 @@ export function readScores(dir = forecastDir()): { scores: ScoreFile | null; las
       const parsed = line ? JSON.parse(line) : null;
       if (parsed && typeof parsed.ok === "boolean" && Number.isFinite(Date.parse(parsed.at))) last = parsed;
     }
-  } catch { last = null; }
+  } catch { last = null; } // read-failure: Show no last run when the receipt cannot be verified.
   return { scores, last };
 }
 

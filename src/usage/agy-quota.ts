@@ -249,7 +249,7 @@ export async function readAgyFile(file = agyFile()): Promise<AgyFile | null> {
       if (!st.isFile() || (st.mode & 0o777) !== 0o600 || st.size > 16_384) return null;
       return validAgyFile(JSON.parse(await fd.readFile("utf8")));
     } finally { await fd.close(); }
-  } catch { return null; }
+  } catch { return null; } // read-failure: Only validated private files supply quota readings.
 }
 
 async function writePrivate(file: string, body: string) {
@@ -290,10 +290,10 @@ const LOCK_FRESH_MS = 5_000;
  * so a delayed stale-owner check cannot remove a running reader's marker. */
 export async function withLock<T>(dir: string, run: () => Promise<T>, now: () => number = Date.now): Promise<T> {
   const lock = join(dir, "agy-quota.lock");
-  const seen = await stat(lock).catch(() => null);
+  const seen = await stat(lock).catch(() => null); // read-failure: Exclusive creation still refuses an existing marker.
   if (seen) {
     const age = now() - seen.mtimeMs;
-    const text = (await readFile(lock, "utf8").catch(() => "")).trim();
+    const text = (await readFile(lock, "utf8").catch(() => "")).trim(); // read-failure: The kernel lock still excludes a running reader.
     if (!text && age < LOCK_FRESH_MS) throw new AgyError("busy");
     const pid = Number(text);
     let alive = false;
@@ -304,7 +304,7 @@ export async function withLock<T>(dir: string, run: () => Promise<T>, now: () =>
   if (!release) throw new AgyError("busy");
   try {
     if (seen) {
-      const current = await stat(lock).catch(() => null);
+      const current = await stat(lock).catch(() => null); // read-failure: A missing inode comparison refuses removal.
       if (current?.ino !== seen.ino || current.ctimeMs !== seen.ctimeMs) throw new AgyError("busy");
       await rm(lock);
     }

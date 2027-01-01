@@ -49,7 +49,7 @@ export function readServer(path: string, state: string, now: number, isAlive = a
     return "off";
   }
   let v: unknown;
-  try { v = JSON.parse(readFileSync(path, "utf8")); } catch { /* Refused below. */ }
+  try { v = JSON.parse(readFileSync(path, "utf8")); } catch { /* Refused below. */ } // read-failure: Validation below refuses the unknown server.
   if (!valid(v)) throw Error("T3 server file unreadable");
   return isAlive(v.pid) ? { pid: v.pid, startedAt: v.startedAt } : "off";
 }

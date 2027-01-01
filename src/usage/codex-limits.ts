@@ -58,7 +58,7 @@ async function ask(binary: string, timeout: number) {
 export async function codexLimits(home: string, dir: string, timeout = 15000) {
   const path = join(dir, 'codex-limits.json');
   try {
-    const prior = obj(await Bun.file(path).json().catch(() => null));
+    const prior = obj(await Bun.file(path).json().catch(() => null)); // read-failure: see collab
     const now = Date.now();
     let limits = prior.usageLimits;
     if (typeof prior.asked !== 'number' || prior.asked > now || now - prior.asked >= 300000) {

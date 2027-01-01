@@ -41,7 +41,7 @@ export function localSources(entries: Entry[], probe: (paths: readonly string[])
   let current: { entry: Entry; bytes: Buffer } | null = null;
   const errors: { container: string; reason: string }[] = [];
   const readable = (path: string) => {
-    try { const st = lstatSync(path); return st.isFile() && !st.isSymbolicLink() && !blocked.has(path); } catch { return false; }
+    try { const st = lstatSync(path); return st.isFile() && !st.isSymbolicLink() && !blocked.has(path); } catch { return false; } // read-failure: Reject paths whose file type cannot be verified.
   };
   async function fileHash(path: string) { try { const digest = createHash("sha256"); for await (const chunk of createReadStream(path)) digest.update(chunk); return digest.digest("hex"); } catch { errors.push({ container: path, reason: "container hash read failed" }); return ""; } }
   async function* order() {

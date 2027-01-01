@@ -43,7 +43,7 @@ export async function queueVendorTransfer(config: string, snapshot: VendorEnvelo
   const expired = names.filter(name => Number(name.slice(0, 13)) <= oldest);
   await Promise.all(expired.map(name => rm(join(dir, name), {force:true})));
   const pending = names.filter(name => name !== file && Number(name.slice(0, 13)) > oldest).slice(0, BATCH);
-  const saved = await Promise.all(pending.map(name => Bun.file(join(dir, name)).text().catch(() => null)));
+  const saved = await Promise.all(pending.map(name => Bun.file(join(dir, name)).text().catch(() => null))); // read-failure: Unread files remain queued for retry.
   let first = api ? JSON.stringify({...snapshot, api}) : latest;
   // The M1 takes no larger file, and the provider cards stand on the same one. `null` is not "no credits": it keeps its last count.
   if (api && Buffer.byteLength(first) >= VENDOR_SNAPSHOT_BYTES) {
@@ -68,7 +68,7 @@ function pendingTransfer(line: string, now: number) {
 /** Read a bounded set of delivered files. A collector acknowledges only after ClickHouse confirms the insert. */
 export async function readVendorInbox(config: string, log: (message: string) => void = writeErr, now = Date.now()) {
   const dir = join(config, 'vendor-inbox');
-  const files = (await readdir(dir).catch(() => [])).filter(name => inboxName.test(name)).sort();
+  const files = (await readdir(dir).catch(() => [])).filter(name => inboxName.test(name)).sort(); // read-failure: No files are acknowledged until a later successful scan.
   const readable: string[] = [], snapshots: string[] = [];
   let unreadable = 0;
   for (const name of files) {

@@ -112,7 +112,7 @@ export async function readSpend(dir: string, credits: Credit[], now: number, cac
   if (!credits.length) return {first:null, spent:[]};
   const key = JSON.stringify(credits.map(c => [c.files, c.granted, c.expires, c.before?.at, ms(c.expires) > now]));
   if (cache.key !== key) Object.assign(cache, {key, files:{}});
-  const names = (await readdir(dir).catch(error => missing(error) ? [] : Promise.reject(error)))
+  const names = (await readdir(dir).catch(error => missing(error) ? [] : Promise.reject(error))) // read-failure: Only a missing folder is nothing spent; any other error is passed on.
     .filter(name => /^api-\d{4}-\d\d\.jsonl$/.test(name)).sort();
   // A day early: nobody promises that a month's file turns at midnight UTC.
   const from = `api-${new Date(Math.min(...credits.map(c => ms(c.granted))) - DAY).toISOString().slice(0, 7)}.jsonl`;
@@ -127,7 +127,7 @@ export async function readSpend(dir: string, credits: Credit[], now: number, cac
 }
 /** The same for a job that starts anew each time: the sums wait for it in a file of its own. */
 export async function readSpendKept(path: string, dir: string, credits: Credit[], now: number) {
-  const text = await readFile(path, 'utf8').catch(() => '');
+  const text = await readFile(path, 'utf8').catch(() => ''); // read-failure: The sums are only a cache; the requests are then added up from the start.
   let cache = emptyCache();
   try {
     const kept = JSON.parse(text);

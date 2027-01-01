@@ -15,7 +15,7 @@ export function accountKey(dir: string): Buffer | null {
     if (!stat.isFile() || (stat.mode & 0o077) || stat.size !== 32) return null;
     const key = readFileSync(path);
     return key.length === 32 ? key : null;
-  } catch { return null; }
+  } catch { return null; } // read-failure: Disable identity when the key cannot be validated.
 }
 
 // Self-contained: the dashboard sends this same derivation to the quota source over SSH.
