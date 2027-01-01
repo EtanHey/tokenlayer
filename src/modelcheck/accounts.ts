@@ -108,6 +108,46 @@ export function signinCommand(f: Account, all: Account[]) {
   return SIGNIN + " " + (email && same.length === 1 ? email : shortId(f, all));
 }
 
+function displayName(f: Account, all: Account[], provider: string, email: string | null) {
+  return email ? email + " (" + provider + " " + shortId(f, all) + ")" : provider + " " + accountLabel(f);
+}
+
+/** Every enabled Claude account needs a timer. Quota alone leaves the model listed. */
+export function modelHold(all: Account[], model: string, now: number) {
+  const local = (ms: number) => new Date(ms).toLocaleTimeString("en-GB", {
+    timeZone: "Asia/Jerusalem", hour: "2-digit", minute: "2-digit",
+  });
+  const details: string[] = [], emails: string[] = [];
+  let until = Infinity;
+  let hasNonQuota = false;
+  for (const f of all) {
+    if (!claude(f) || isOff(f)) continue;
+    if (!Array.isArray(f.cooldowns)) return;
+    const email = accountEmail(f.email);
+    if (email) emails.push(email);
+    let end = 0;
+    for (const c of f.cooldowns) {
+      if (c?.scope !== "credential" && !(c?.scope === "model" && c.model_key === model)) continue;
+      const retry = date(c.retry_at);
+      if (!(retry > now)) continue;
+      const code = c.http_status;
+      const quota = c.reason === "quota" || code === 429;
+      if (!quota) hasNonQuota = true;
+      const cause = quota ? "used up"
+        : typeof code === "number" && Number.isInteger(code) && code >= 400 && code <= 599
+          ? "refused with HTTP " + code : "held";
+      details.push(displayName(f, all, "claude", email) + " " + cause + " until " + local(retry) + ".");
+      // Overlapping model and credential timers must both expire before this account can serve.
+      end = Math.max(end, retry);
+    }
+    if (!end) return;
+    until = Math.min(until, end);
+  }
+  if (!hasNonQuota) return;
+  details.push("The hub tries again by itself then.");
+  return { id: "held " + model + " " + until, title: model + " until " + local(until), details, emails, until };
+}
+
 // CLIProxyAPI v8.1.37 sets a 30-minute timer per refused model. Quota headers can come from
 // failed requests too. Only a verified completion after that model's refusal clears the suspicion.
 function refusalDetails(f: Account, now: number) {
@@ -184,7 +224,7 @@ export function troubles(files: unknown[], now: number, full: Set<string>, answe
     const label = accountLabel(f), email = accountEmail(f.email);
     const provider = providers.includes(f.provider) ? f.provider : "other";
     const name = provider + " " + label;
-    const shown = email ? email + " (" + provider + " " + shortId(f, accounts) + ")" : name;
+    const shown = displayName(f, accounts, provider, email);
     const priority = "Hub priority " + rankOf(f) + ".";
     if (needsSignIn(f)) {
       const expiry = date(f.access_token_expires_at);

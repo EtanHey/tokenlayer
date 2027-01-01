@@ -223,6 +223,92 @@ test("a refused account alarms even when an older hub has no sign-in field", asy
   expect(f.alarm()).toContain("ACCOUNT NEEDS SIGN-IN");
 });
 
+const evening = new Date(Date.UTC(new Date().getUTCFullYear(), 11, 31, 15, 37));
+function heldAccounts(now: Date) {
+  return [
+    account("a", now, 1, { email: "someone@example.com", cooldowns: [
+      refusal(now, 403, { retry_at: minutesAgo(now, -29), remaining_seconds: 1740 }),
+    ] }),
+    account("b", now, 1, { cooldowns: [{ scope: "credential", reason: "quota", retry_at: minutesAgo(now, -600) }] }),
+    account("c", now, 1, { disabled: true }),
+    account("d", now, 1, { provider: "codex" }),
+  ];
+}
+
+test("an Opus refusal and a quota hold hide Opus until 18:06, once per hold", async () => {
+  using f = fixture(evening);
+  f.options.accounts = heldAccounts(evening);
+  expect(await check(f.routed)).toBe(1);
+  expect(f.alarm()).toContain("CLAUDE HELD: claude-opus-5-6 until 18:06");
+  expect(f.alarm()).toContain("someone@example.com (claude " + labelHash("a").slice(0, 4) + ") refused with HTTP 403 until 18:06");
+  expect(f.alarm()).toContain("claude " + labelHash("b") + " used up until 03:37");
+  expect(f.alarm()).toContain("The hub tries again by itself then.");
+  expect(f.alarm()).not.toMatch(/MODEL GAP|catalog/);
+  expect(f.lines.join(" ")).not.toContain("someone@example.com");
+  expect(await check(f.routed)).toBe(1);
+  expect(f.alarm().match(/CLAUDE HELD/g)).toHaveLength(1);
+  const later = new Date(minutesAgo(evening, -60));
+  f.options.accounts = heldAccounts(later);
+  expect(await check({ ...f.routed, now: later })).toBe(1);
+  expect(f.alarm()).toContain("CLAUDE HELD: claude-opus-5-6 until 19:06");
+});
+
+test("a hold crossing Jerusalem midnight posts only once", async () => {
+  const before = new Date(minutesAgo(evening, -382));
+  using f = fixture(before);
+  f.options.accounts = heldAccounts(before);
+  expect(await check(f.routed)).toBe(1);
+  expect(await check({ ...f.routed, now: new Date(minutesAgo(before, -2)) })).toBe(1);
+  expect(f.alarm().match(/CLAUDE HELD/g)).toHaveLength(1);
+});
+
+test("a free account leaves the gap post and log unchanged at the retry boundary", async () => {
+  using f = fixture(evening);
+  f.options.accounts = [account("a", evening, 1, { cooldowns: [refusal(evening, 403, { retry_at: evening.toISOString() })] }),
+    heldAccounts(evening)[1]!];
+  expect(await check(f.routed)).toBe(1);
+  const lines = ["latest " + tag, "installed " + older].map(s => s + " missing claude-opus-5-6");
+  expect(f.lines).toEqual(["hub accounts ok", ...lines]);
+  expect(f.alarm()).toBe(["", "### hub-modelcheck -> @orc @t3code-lead (17:37 IST) MODEL GAP: claude-opus-5-6",
+    ...lines, "The hub refuses these models until its catalog lists them.", ""].join("\n"));
+});
+
+test("quota alone on every account leaves the model gap unchanged", async () => {
+  using f = fixture(evening);
+  const timer = { scope: "credential", retry_at: minutesAgo(evening, -60) };
+  f.options.accounts = [
+    account("a", evening, 1, { cooldowns: [{ ...timer, reason: "quota" }] }),
+    account("b", evening, 1, { cooldowns: [{ ...timer, http_status: 429 }] }),
+  ];
+  expect(await check(f.routed)).toBe(1);
+  const lines = ["latest " + tag, "installed " + older].map(s => s + " missing claude-opus-5-6");
+  expect(f.lines).toEqual(["hub accounts ok", ...lines]);
+  expect(f.alarm()).toBe(["", "### hub-modelcheck -> @orc @t3code-lead (17:37 IST) MODEL GAP: claude-opus-5-6",
+    ...lines, "The hub refuses these models until its catalog lists them.", ""].join("\n"));
+  expect(f.alarm()).not.toContain("CLAUDE HELD");
+});
+
+test("a held model stays out of a simultaneous gap and its nightly details", async () => {
+  using f = fixture(evening);
+  f.options.accounts = heldAccounts(evening);
+  f.options.get = async url => Response.json(url.endsWith("/models") ? { data: [] } : manifest);
+  expect(await check(f.routed)).toBe(1);
+  const posts = f.alarm().split("### ");
+  expect(posts.some(p => p.includes("CLAUDE HELD: claude-opus-5-6"))).toBe(true);
+  const gap = posts.find(p => p.includes("MODEL GAP: claude-sonnet-4-5"));
+  expect(gap).toContain("latest " + tag + " missing claude-sonnet-4-5");
+  expect(gap).not.toContain("opus");
+});
+
+test("unreadable accounts leave a qualified model gap", async () => {
+  using f = fixture(evening);
+  const get = f.routed.get;
+  expect(await check({ ...f.routed, get: async (url, headers) =>
+    url.endsWith("/credentials") ? new Response("", { status: 500 }) : get(url, headers) })).toBe(2);
+  expect(f.alarm()).toContain("MODEL GAP: claude-opus-5-6");
+  expect(f.alarm()).toContain("Holds could not be checked.");
+});
+
 function refusal(now: Date, http_status: number, extra = {}) {
   return { scope: "model", model_key: "claude-opus-5-6", reason: "payment_required", http_status,
     retry_at: minutesAgo(now, -25), remaining_seconds: 1500, ...extra };
