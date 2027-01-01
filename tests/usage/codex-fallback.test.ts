@@ -1,5 +1,5 @@
-import { expect, test } from 'bun:test';
-import { chmod, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { expect, spyOn, test } from 'bun:test';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { codexLimits } from '../../src/usage/codex-limits';
@@ -16,7 +16,15 @@ exit 1
     const seed = damaged ? '{' : JSON.stringify({asked:Date.now(),usageLimits:{
       checkedAt:new Date(),windows:[{id:'primary',usedPercent:42,windowDurationMins:300}]}});
     await writeFile(path,seed,{mode:damaged ? 0o600 : 0});
-    await codexLimits(home,home);
+    if (damaged) {
+      const now = Date.now(), seconds = (now + 0.5) / 1000;
+      await utimes(path,seconds,seconds);
+      const {mtimeMs} = await stat(path);
+      expect(mtimeMs).toBeGreaterThan(now);
+      expect(mtimeMs).toBeLessThan(now + 1);
+      const clock = spyOn(Date,'now').mockReturnValue(now);
+      try { await codexLimits(home,home); } finally { clock.mockRestore(); }
+    } else await codexLimits(home,home);
     await chmod(path,0o600);
     expect(await readFile(path,'utf8')).toBe(seed);
     expect(await Bun.file(calls).exists()).toBe(false);
