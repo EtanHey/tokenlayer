@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { labelHash } from '../../src/lib/hash';
@@ -17,9 +17,14 @@ test('failed read preserves a damaged snapshot through an outage and heals on su
       expect(await child.exited).toBe(0);
       return new Response(child.stderr).text();
     };
-    for (const seed of ['{', '{}']) {
+    await writeFile(path, '{"private":true}');
+    expect(await run(1)).toBe('Vendor transfer unavailable\n');
+    expect(JSON.parse(await readFile(path,'utf8'))).toMatchObject({stale:true, accounts:[]});
+    for (const seed of ['{"saved":true}', '{']) {
       await writeFile(path, seed);
+      if (seed !== '{') await chmod(path,0);
       const log = await run(1);
+      await chmod(path,0o600);
       expect(await readFile(path,'utf8')).toBe(seed);
       expect(log.match(/usage.json/g)).toHaveLength(1);
       expect(log).toContain('Vendor transfer unavailable');

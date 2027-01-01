@@ -31,7 +31,9 @@ try {
   value = published;
 } catch {
   try {
-    value = staleSnapshot(await Bun.file(target).json());
+    const previous = await Bun.file(target).json();
+    try { value = staleSnapshot(previous); }
+    catch { /* Replace rejected data with the empty snapshot to drop private fields. */ }
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
       preserve = true;
