@@ -45,3 +45,11 @@ test('a dashboard exception must match exactly one swallowed read', () => {
   expect(scan('')).toHaveLength(1);
   expect(scan(text + text)).toHaveLength(1);
 });
+
+test('only real error handling and reason comments count', () => {
+  expect(check('try { readFileSync(p) } catch { /* ENOENT */ return null }')).toHaveLength(1);
+  expect(check('readFile(p).catch(() => "throw")')).toHaveLength(1);
+  expect(check('spawn("bun", ["// bun-by-name: fixture"])')).toHaveLength(1);
+  expect(check('try { statSync(p); readFileSync(p) } catch {}')).toHaveLength(1);
+  expect(check('try { readFileSync(p) } catch (e) { throw e }')).toEqual([]);
+});
