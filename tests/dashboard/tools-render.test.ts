@@ -8026,7 +8026,7 @@ limitsTest("the readout: by pointer, from row to row, by keyboard with Escape, a
   withCredits(s, two);
   await shared.goto(s.url);
   await creditsView((m) => m.rows.length === 2);
-  const first = `skill tests | $47 | Before the count | $30 | Counted since ${creditDate(-9)} | Some requests were not measured and count at their highest price`, second = `Nothing spent, counted since ${creditDate(-9)}`;
+  const first = `skill tests | $47 | Before the count | $30 | Counted since ${creditDate(-9)} | Some requests were not measured and count at their highest price`, second = `Nothing spent | Counted since ${creditDate(-9)}`;
   const open = (text: string | null, i: number) => creditsView((m) => m.rows.every((r, k) => r.open === (k === i ? text : null)));
   await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...await creditPoint(0) });
   await open(first, 0);

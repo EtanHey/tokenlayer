@@ -71,7 +71,7 @@
     q(".pop").setAttribute("aria-label", [c.service, c.account, "spent"].filter(Boolean).join(" "));
     const spent = [...c.spent, ...(c.before > 0 ? [{ purpose: "Before the count", usd: c.before }] : [])];
     q(".pop ul").innerHTML = spent.map((s) => `<li><span class="name">${esc(s.purpose)}</span><span class="amount">${money(s.usd)}</span></li>`).join("");
-    put(q(".pop p"), `${c.spent.length ? "C" : "Nothing spent, c"}ounted since ${day(c.since)}` + (c.loose ? "\nSome requests were not measured and count at their highest price" : ""));
+    put(q(".pop p"), `${c.spent.length ? "" : "Nothing spent\n"}Counted since ${day(c.since)}` + (c.loose ? "\nSome requests were not measured and count at their highest price" : ""));
   }
 
   /** As the accounts of a card: a rest of the pointer, focus or a tap opens it, and the keyboard gets it at once. */

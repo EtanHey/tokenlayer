@@ -244,6 +244,10 @@ shipping pass in the last 2 hours is named in the post. A failure is logged by i
 the model check's result. The day is marked done before the post; if a failed post cannot be unmarked, the log says so
 and that day has no post. `bun src/modelcheck/codex-long.ts` prints the list without posting it.
 
+The same job posts `API CREDIT` before a free API credit is lost (`src/modelcheck/api-credits.ts`): it ends within 7 days with
+more than half left, nothing was spent in its first 7 days, or one of its keys ends within 7 days or has ended. Each is posted
+once for good; `api-credits-posted` in the state folder holds what was. It reads only files on this Mac.
+
 Replace `<path>` with the outbox file path. Later installs reuse the value from the installed plist.
 
 ```sh
