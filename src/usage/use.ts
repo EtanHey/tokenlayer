@@ -9,6 +9,7 @@ import { codexTotalSql as totalSql } from '../lib/codex-total';
 export type UseWindow = { sessions: number; requests: number; input_tokens: number | null; output_tokens: number | null; credits: number | null };
 export type Use = { observed_at: string | null; source: string; last_error?: string; failed_at?: string; '24h'?: UseWindow; '7d'?: UseWindow };
 const VENDORS = ['antigravity', 'kiro', 'codex'], source = 'clickhouse:session_events';
+const readLimit = 'too much to read';
 
 // Recent replay/revision dedup plus capped history for active Codex paths (both window cuts).
 export const useSql = (now: number) => `WITH fromUnixTimestamp64Milli(${Math.trunc(now)})-INTERVAL 1 DAY AS d,
@@ -61,10 +62,12 @@ export async function publishedUse(path: string, now = Date.now()): Promise<Reco
     const failed = codex.observed_at === null;
     const at = codex.observed_at ?? codex.failed_at ?? '';
     const age = now - Date.parse(at);
-    // Allow ten seconds of timer jitter for either interval.
-    if (age >= 0 && age < (failed ? 3_600_000 : 300_000) - 10_000 && new Date(at).toISOString() === at &&
+    const limited = codex.last_error === readLimit;
+    const interval = !failed ? 300_000 : limited ? 86_400_000 : 3_600_000;
+    // Allow ten seconds of timer jitter.
+    if (age >= 0 && age < interval - 10_000 && new Date(at).toISOString() === at &&
       [codex, antigravity].every(u => u.source === source && Object.keys(u).length === 4 &&
-        (failed ? u.observed_at === null && u.failed_at === at && u.last_error === 'store unavailable'
+        (failed ? u.observed_at === null && u.failed_at === at && u.last_error === (limited ? readLimit : 'store unavailable')
           : u.observed_at === at && consistentWindows(u)))) {
       return { codex, antigravity };
     }
@@ -77,14 +80,18 @@ const files = () => Object.assign({}, ...['ship', 'clickhouse'].map(f => {
 }));
 // Never throws: without the store's address (ship.env), or on any failure, each vendor says so.
 export async function readUse(now = Date.now(), env: Record<string, string> = files()) {
+  let reason = 'store unavailable';
   try {
     if (!env.CLICKHOUSE_URL) return useBlocks([], null);
     const res = await fetch(`${env.CLICKHOUSE_URL}/?wait_end_of_query=1&default_format=JSON`, { method: 'POST', body: useSql(now),
       headers: { 'X-ClickHouse-User': env.CLICKHOUSE_USER ?? '', 'X-ClickHouse-Key': env.CLICKHOUSE_PASSWORD ?? '' }, signal: AbortSignal.timeout(25000) });
-    if (!res.ok || res.headers.has('x-clickhouse-exception-code')) throw 0;
+    const code = res.headers.get('x-clickhouse-exception-code');
+    if (code === '307' || code === '158') reason = readLimit;
+    if (!res.ok || code !== null) throw 0;
     return useBlocks((await res.json()).data, new Date(now).toISOString());
   } catch {
     const blocks = useBlocks([], null);
+    blocks.codex!.last_error = blocks.antigravity!.last_error = reason;
     blocks.codex!.failed_at = blocks.antigravity!.failed_at = new Date(now).toISOString();
     return blocks;
   }

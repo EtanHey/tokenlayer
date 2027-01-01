@@ -1,5 +1,7 @@
 import { recentDay } from "../support/recent-day";
 import { expect, test } from 'bun:test';
+import { createServer } from 'node:http';
+import { serialize } from '../../src/usage/snapshot';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -13,6 +15,57 @@ const rows = [
   { v: 'antigravity', s1: '7', s7: '415', r1: '130', r7: '1765', i1: '879254', i7: '8608230', o1: '63726', o7: '2874654', c1: null, c7: null },
 ];
 const observed_at = new Date(now).toISOString(), source = 'clickhouse:session_events';
+
+for (const code of ['307', '158', '241', 'closed', 'success']) {
+  test(`publishedUse retry schedule for ${code}`, async () => {
+    const home = mkdtempSync(join(tmpdir(), 'use-retry-'));
+    const dir = join(home, '.config/tokenlayer'), path = join(dir, 'usage.json');
+    let attempts = 0;
+    const server = createServer((req, res) => {
+      attempts++;
+      if (code === 'closed') return void req.socket.destroy();
+      if (code === 'success') return void res.end(JSON.stringify({ data: rows }));
+      res.writeHead(500, { 'x-clickhouse-exception-code': code });
+      res.end('synthetic 307');
+    });
+    try {
+      await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw Error('missing port');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'ship.env'), `CLICKHOUSE_URL=http://127.0.0.1:${address.port}`);
+      async function read(seconds: number) {
+        const proc = Bun.spawn([process.execPath, '-e', `
+          import { publishedUse } from ${JSON.stringify(resolve('src/usage/use.ts'))};
+          console.log(JSON.stringify(await publishedUse(${JSON.stringify(path)}, ${now + seconds * 1000})));
+        `], { env: { HOME: home }, stdout: 'pipe' });
+        const out = await new Response(proc.stdout).json();
+        expect(await proc.exited).toBe(0);
+        return serialize({ generated_at: observed_at, vendors: { codex: { use: out.codex }, antigravity: { use: out.antigravity } } });
+      }
+      const first = await read(0);
+      writeFileSync(path, first);
+      const size = code === '307' || code === '158';
+      const retry = size ? 86400 : code === 'success' ? 300 : 3600;
+      if (size) {
+        await read(3600);
+        expect(attempts).toBe(1);
+      }
+      expect(await read(retry - 11)).toBe(first);
+      expect(attempts).toBe(1);
+      await read(retry);
+      expect(attempts).toBe(2);
+      if (code !== 'success') {
+        const reason = size ? 'too much to read' : 'store unavailable';
+        const use = { observed_at: null, source, last_error: reason, failed_at: observed_at };
+        expect(first).toBe(serialize({ generated_at: observed_at, vendors: { codex: { use }, antigravity: { use } } }));
+        writeFileSync(path, first.replaceAll(reason, 'unknown'));
+        await read(1);
+        expect(attempts).toBe(3);
+      }
+    } finally { server.close(); rmSync(home, { recursive: true, force: true }); }
+  });
+}
 
 test('publishedUse reuses fresh counts but requeries when three daily Codex requests exceed zero weekly', async () => {
   const home = mkdtempSync(join(tmpdir(), 'counted-use-'));
