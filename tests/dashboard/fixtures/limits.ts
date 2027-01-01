@@ -94,7 +94,7 @@ export function limitsDashboard(o: Options = {}) {
       : [undefined, undefined, back ? DEPTH[vendor.startsWith("antigravity") ? "antigravity" : "vendor"] * 24 * H : undefined] as const)).filter((r) => window !== "5h" || r.at > now - 3 * H)
       .map((r) => ({ vendor, window: vendor === "codex" && state.codexShort && r.at > now - 3 * H ? "5h" : window, at: r.at, pct: 100 - r.left, reset: r.reset })));
   const hub = { ...fakeHub(), observations: async () => o.silent?.() ? Promise.reject(Error("Hub unavailable")) : ([...["a", "b"] as const, ...(state.scene === "third" ? ["c"] as const : [])]).map((id) => {
-    const now = clock(), m = scene()[id], f = scene()[id === "a" ? "fableA" : "fableB"], base = observed(id);
+    const now = clock(), m = scene()[id === "a" ? "a" : "b"], f = scene()[id === "a" ? "fableA" : "fableB"], base = observed(id);
     const quota = missing(id) ? undefined : { observed_at: iso(now - 40_000), signals: {
       "Anthropic-Ratelimit-Unified-7d-Utilization": String(1 - m.left / 100), "Anthropic-Ratelimit-Unified-7d-Status": m.left ? "allowed" : "rejected",
       "Anthropic-Ratelimit-Unified-7d-Reset": String((now + m.reset! * H) / 1000),
