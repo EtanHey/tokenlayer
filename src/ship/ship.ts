@@ -303,7 +303,8 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
           const cursorMeta = cursor ? cursorIdentity(root.dir, physical, cursorPaths) : null;
           if (cursor && !cursorMeta) continue;
           const kiroHarness = kiro && (kiroRegistry(physical, st).has(session) || cp?.parser.harness === "t3") ? "t3" : "kiro";
-          const admittedRetry = opts.fileFailureBackoff && failure && !failure.statOnly;
+          const retryMetadata = failure?.lastErrorClass === "KiroMetadata";
+          const admittedRetry = retryMetadata || opts.fileFailureBackoff && failure && !failure.statOnly;
           if (!cp && !opts.files?.includes(physical) && !state.legacyReplay?.includes(path) && !admittedRetry && opts.sinceMs !== undefined && st.mtimeMs < opts.sinceMs) {
             if (failure?.statOnly) clearFailure();
             continue;
@@ -320,12 +321,21 @@ export async function shipOnce(opts: ShipOptions): Promise<ShipResult> {
             if (size === 0) readAt(path, 0, 1);
             return fixed;
           };
+          // Give an in-progress session.json one more pass, even across restarts.
+          // No backoff timer or checkpoint. A second failure ships with blank fields.
+          const initial = kiro && !cp ? kiroMetadata(path) : undefined;
+          if (kiro && !cp && !initial && !retryMetadata) {
+            (state.failures ??= {})[path] = { failures: 1, nextRetryAt: 0, source: "file", lastErrorClass: "KiroMetadata" };
+            dirty = true;
+            opts.log?.("Kiro session.json unreadable, retrying next pass");
+            continue;
+          }
           const fresh = () => {
             const checkpoint = freshCheckpoint(root.kind, st, decideHarness());
             if (cp?.retentionReplay) checkpoint.retentionReplay = true;
             if (agy) Object.assign(checkpoint.parser, { sessionId: session, cwd: antigravityCwd(root.dir, path, session, root.kind), lastTsMs: 0 });
             if (cursorMeta) Object.assign(checkpoint.parser, cursorMeta);
-            if (kiro) Object.assign(checkpoint.parser, { sessionId: session, ...kiroMetadata(path, cp?.parser), harness: kiroHarness });
+            if (kiro) Object.assign(checkpoint.parser, { sessionId: session, ...(cp ? kiroMetadata(path, cp.parser) : initial), harness: kiroHarness });
             if (decoded) checkpoint.generation = decoded.digest.slice(0, 16);
             return checkpoint;
           };

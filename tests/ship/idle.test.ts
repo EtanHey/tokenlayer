@@ -42,7 +42,7 @@ test("failed read delays only the affected Kiro session by one pass", async () =
   expect(rows).toMatchObject([{session_id:"absent"}]);
   expect(loadState(opts.statePath).files[messages("waiting")]).toBeUndefined();
   fs.writeFileSync(meta("waiting"), JSON.stringify({workspacePaths:["/project"],modelId:"fixture"}));
-  await shipOnce({...opts,cache:{}});
+  await shipOnce({...opts,cache:{},sinceMs:Date.now()+1000});
   expect(rows).toContainEqual(expect.objectContaining({session_id:"waiting",cwd:"/project",model:"fixture"}));
   expect(rows).toContainEqual(expect.objectContaining({session_id:"broken",cwd:"",model:""}));
   expect(logs.filter(line => line.includes("session.json"))).toHaveLength(2);

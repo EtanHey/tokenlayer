@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { stat } from 'node:fs/promises';
 import { writeAtomic } from '../lib/atomic-write';
 import { obj } from './vendor-transfer';
 import { vendorReading } from './vendors';
@@ -58,8 +59,14 @@ async function ask(binary: string, timeout: number) {
 export async function codexLimits(home: string, dir: string, timeout = 15000) {
   const path = join(dir, 'codex-limits.json');
   try {
-    const prior = obj(await Bun.file(path).json().catch(() => null)); // read-failure: see collab
+    const prior = obj(await Bun.file(path).json().catch(error => {
+      if (error?.code === 'ENOENT') return {asked:0};
+      if (!(error instanceof SyntaxError)) throw error;
+    }));
     const now = Date.now();
+    // The serial writer saves before asking. A damaged record's write time
+    // bounds its last attempt, even across restarts.
+    if (typeof prior.asked !== 'number' && now - (await stat(path)).mtimeMs < 300000) return;
     let limits = prior.usageLimits;
     if (typeof prior.asked !== 'number' || prior.asked > now || now - prior.asked >= 300000) {
       const save = () => writeAtomic(path, JSON.stringify({asked:now, usageLimits:limits}), 0o600);
@@ -74,5 +81,5 @@ export async function codexLimits(home: string, dir: string, timeout = 15000) {
     const reading = vendorReading({driver:'codex', usageLimits:limits}, Date.now());
     // A shared default home does not prove the sign-in survived since T3's observation.
     if (!reading.stale) return {...reading, source:'codex-cli'};
-  } catch { /* Keep the stale T3 reading on any file or CLI failure. */ }
+  } catch {} // read-failure: Without a reliable cache age, keep T3 and retry next run.
 }

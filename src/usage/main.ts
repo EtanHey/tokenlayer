@@ -1,5 +1,5 @@
 import { usageRemote } from './recovery-transfer';
-import { installErrorHandlers } from '../lib/egress';
+import { installErrorHandlers, writeErr } from '../lib/egress';
 installErrorHandlers();
 import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -14,6 +14,7 @@ import { writeAtomic } from '../lib/atomic-write';
 
 const dir = join(homedir(), '.config/tokenlayer');
 const target = join(dir, 'usage.json');
+let preserve = false;
 await mkdir(dir, { recursive: true });
 let value: typeof emptySnapshot | Omit<ReturnType<typeof enrich>, 'history'> | ReturnType<typeof staleSnapshot> = emptySnapshot;
 try {
@@ -31,7 +32,12 @@ try {
 } catch {
   try {
     value = staleSnapshot(await Bun.file(target).json());
-  } catch {} // read-failure: see collab
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      preserve = true;
+      writeErr('Cannot read usage.json during outage, leaving it unchanged');
+    }
+  }
 }
 // Read quotas every run, hub or no hub. Counted use has its own observation time.
 async function writerVendors() {
@@ -43,7 +49,9 @@ const [vendors, use] = await Promise.all([writerVendors(), publishedUse(target)]
 // Counted use joins only the providers that still have a quota slot (Kiro's session history stays in the store).
 for (const v in vendors) vendors[v]!.use = use[v];
 const snapshot = {...value, vendors};
-await publish(snapshot, () => writeAtomic(target, serialize(snapshot), 0o644), async (vendors, at) => {
+await publish(snapshot, async () => {
+  if (!preserve) await writeAtomic(target, serialize(snapshot), 0o644);
+}, async (vendors, at) => {
   // The installer places the M4 publishers beside this standalone writer.
   const companion: Partial<typeof import('./m4-main')> | null =
     await import(new URL('./threads-m4.js', import.meta.url).href).catch(() => null);
