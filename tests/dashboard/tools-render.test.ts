@@ -44,6 +44,11 @@ const STATES: Record<string, M4Snapshot> = {
 };
 
 const dirs: string[] = [];
+function harnessDir(prefix: string) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  dirs.push(dir);
+  return dir;
+}
 const procs: ReturnType<typeof Bun.spawn>[] = [];
 let socket: WebSocket | undefined;
 afterAll(async () => {
@@ -85,8 +90,7 @@ async function launch() {
     return ms;
   };
   // Short profile name leaves room for Chrome's Linux singleton socket below TMPDIR.
-  const dir = mkdtempSync(tmpdir() + "/c-");
-  dirs.push(dir);
+  const dir = harnessDir("c-");
   const p = Bun.spawn([chrome!, "--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + dir, "--no-first-run",
     "--no-default-browser-check", "--disable-gpu", "--disable-extensions", ...(process.platform === "linux" ? ["--no-sandbox"] : []),
     "about:blank"], { env: { ...process.env, TMPDIR: dir, TMP: dir, TEMP: dir }, stdout: "ignore", stderr: "ignore" });
@@ -169,8 +173,7 @@ function serveRouting(opts: { on?: boolean; now?: number; events?: object[]; sce
   const now = opts.now ?? Date.now();
   // "off-pending": OFF was asked for (state mode off) but the hub still reads back the split, so status() is UNKNOWN.
   const on = opts.scene === "off-pending" ? false : opts.on ?? true;
-  const dir = mkdtempSync(tmpdir() + "/dash-rt-");
-  dirs.push(dir);
+  const dir = harnessDir("dash-rt-");
   const base = state();
   writeFileSync(dir + "/state.json", JSON.stringify({ ...base, mode: on ? "partition" : "off", fableAccount: "a",
     requested: { ...base.requested, mode: on ? "partition" : "off", fableAccount: "a" },
