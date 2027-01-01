@@ -133,7 +133,7 @@
   },
   {
     "path": "tests/dashboard/israel-time.test.ts",
-    "sha256": "61e27f798445da93da77bbaedee37395cbbd92cdb956d9715bcc30a869bd04da",
+    "sha256": "cfc78aa1bea6def68ab282f9806cb8b69dca2b7b99f189a8b2246bfa1d494206",
     "classification": "TTL-exempt fixture",
     "reason": "Dashboard, quota and timezone rendering fixtures; mock ClickHouse responses, no session table inserts."
   },

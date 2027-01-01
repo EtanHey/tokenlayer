@@ -342,7 +342,7 @@
   const asked = new URLSearchParams(location.search).get("span");
   // `now` is this clock's time. `mode` is "plan" or a span of bars, `v` those bars. `missed`: the last question got no new answer.
   // `raw` is the answer as it came, `answer` what is drawn of it (`after`).
-  let raw = null, answer = null, now = 0, mode = SPANS[asked] ? asked : "plan", v = null, missed = false;
+  let raw = null, answer = null, now = 0, mode = Object.hasOwn(SPANS, asked) ? asked : "plan", v = null, missed = false;
   const cards = () => [...document.querySelectorAll("#cards .pool")], own = (el) => answer.accounts.find((c) => c.key === el.dataset.p);
   const from = () => mode === "plan" ? now - BACK : v.t[0], to = () => mode === "plan" ? now + AHEAD : v.t[v.t.length - 1];
   /** Bars are all of one width, also over a clock change: a time stands in its own bar. */

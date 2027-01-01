@@ -180,8 +180,7 @@ in `session_events`. `/api/agents` and `/api/overview` are unchanged.
 
 `GET /api/routing-page` (`src/routing/answer.ts`) is all the Claude routing page (`route.js`) reads: which account serves
 now, why, and what comes next. The switch is as it was: `POST /api/fable-split`, after a question. `/api/state`,
-`/api/accounts`, `/api/metrics` and `/api/sessions` answer as before; the page of before that read them is described
-under [Routing page](#routing-page-routing-srcdashboardroutingjs).
+`/api/accounts`, `/api/metrics` and `/api/sessions` remain available as [separate reads](#separate-routing-reads).
 
 - **Who serves** (`accounts[].serves`) is read off the hub itself: for each model, the first account in the hub's own order
   that has it and is not out. So it is known also when the hub does not do what the controller wants. The page then says
@@ -583,23 +582,15 @@ can still get it.
   Each window's `used_pct` is null once past its own `resets_at`, and null for every window when the lab is stale.
   All three new fields are additive; schema stays 1.
 
-## Routing page (`/routing`, `src/dashboard/routing.js`)
+## Separate routing reads
 
-The page of before, and what its script `routing.js` reads. The page of today is [Claude routing](#claude-routing); the script stays
-until the clean-up PR, and its tests draw it through `tests/dashboard/fixtures/old-routing-page.ts`.
+The dashboard also serves `GET /api/state`, `/api/accounts`, `/api/metrics?window=48h|7d|30d` and
+`/api/sessions?window=3h|24h`. [Claude routing](#claude-routing) gets its data from one combined answer.
 
-The page is titled "Claude routing" and says under its title that only Claude goes through the hub: Codex, Grok Build and
-Antigravity use their own accounts and are not routed here.
+Metrics use 48 hourly bars, 28 six-hour bars or 30 daily bars. Six-hour bars start at 00, 06, 12 and 18 in Israel.
+Daily bars start at local midnight. Each row gives the start in UTC as `hour`. The response includes
+`span` with `id`, `bucket_hours` and `bars`. The first record is `freshness[0].first_at`.
 
-The page only reads: `GET /api/state`, `/api/accounts`, `/api/metrics?window=48h|7d|30d` and `/api/sessions?window=3h|24h`.
-
-Tokens per hour has a span picker (48 h, the default; 7 d; 30 d), kept in the address as `?span=` (an unknown value is
-the default, and the default drops out of the address). `/api/metrics` buckets by span: hourly over 48 bars, six hours
-(Israel 00/06/12/18) over 28, a day (Israel midnight) over 30. `hour` in each row is the bar's start in UTC; `span` is
-`{id, bucket_hours, bars}`. The page lays out the bars on its own clock (`spanBars`, the same rule as the server's
-`spanBuckets`, held equal by a test across both clock changes) and snaps each row onto the last bar at or before it.
-`freshness[0].first_at` (`min(ts)`, read in the same query as `last_at`) is where the hub's records begin: bars that
-end before it are drawn as "no records", never as zeros. The 48 h read is cached 15 s, 7 d 60 s and 30 d 120 s.
 The hub moves traffic between the two accounts by itself. The rule is the state's `fableSplit`:
 - `reset-first`, the normal one: everything, Fable included, goes to the account whose week resets first. When it runs
   out, the other takes over. Equal weeks are decided by the five-hour limit, then by the Fable account. If only one
@@ -609,66 +600,17 @@ The hub moves traffic between the two accounts by itself. The rule is the state'
   everything else to the other account first, and when one runs out the other takes over. It applies even with known
   resets.
 
-The controller watches resets by itself. The Fable split card asks for confirmation and sends
+The controller watches resets by itself. The order switch asks for confirmation and sends
 `POST /api/fable-split` with `{"mode":"off"}` or `{"mode":"partition"}`. Both modes use
 the same controller as the CLI and report success after the hub reads back the change.
 The retired POST paths (`/api/switch`, `/api/non-fable-spill`, `/api/reset-pressed`, `/api/resets`)
 return 410. Requests that fail the login or CSRF checks return 403. Confirmed count seeding uses the CLI.
 
-The Fable split card has one plain line for the rule and one for what is happening now. The rule line, the lanes, the now
-line and the on/off dialog all follow `fableSplit`; a state without it is said as such, never guessed. The card states
-only what the hub has confirmed, from reads of the same refresh:
-- **Where traffic goes** comes from the hub's read-back routing in `/api/accounts` (each account's `catalog` and
-  `priority`), resolved per model: each model goes to the one highest-priority account whose catalog has it (two at the
-  same priority: no account is first). The lanes then group those models by account, so a single-model spill (an
-  Opus-only cooldown on the other account moves Opus to the Fable account while Sonnet stays) shows exactly that mix.
-- **Why, under the reset order**, comes from each account's `order` in `/api/accounts`: `{ out, week, five, fable }`,
-  the controller's own ranking of that account (`drainRank`: whether it is out, and its next weekly and five-hour
-  reset in epoch ms, null when unknown). The stored weekly history counts only in the modes `manual` and `auto`, as in
-  the controller, never in `partition` or `drain`. When `order` is missing, the page says who serves and that it
-  cannot say why. A single model's move is explained by its own live cooldown or by `order.fable`; a high weekly or
-  Fable meter moves nothing under this rule and is never given as a cause.
-- **Whether Fable's own limit counts** is the controller's answer under both rules: `order.fable`, which the server gets
-  by asking the real `plan()`. The controller counts a refusal for five minutes, so an idle account's old refusal is not
-  given as a reason. The account's other limits are set aside for the question, so it also holds while the account is out.
-  It is null when `plan()` gave no answer; without it, only a fresh reading counts.
-- **Names.** A family is named as a whole ("Opus") only when all its models are together. When it is divided, each model
-  is named by its version ("Opus 5.5"), on the now line, in the lanes and on the account cards.
-- **Until when, and why under the fixed split**, comes from current evidence only, with the controller's own limits
-  (`thresholds` in the state; by default weekly at 95%, Fable at 99%): the account's status, a live cooldown that
-  applies to that model (credential-wide, or on that model), a current weekly reading at its cap, and Fable's own
-  limit (above). A stale reading is neutral, as in the planner; a held weekly one (idle account, true until its reset)
-  counts. "Both accounts are out" is said only when neither can take any model; otherwise each limit is said as it is
-  ("a is out of Fable", "b has used 96% of its week") and where everything goes. This rule moves Fable only as a
-  whole, and the line says so when one Fable model waits. The time is when that cause ends (a narrower model cooldown
-  never replaces it). When another limit on the whole lane ends later, it is said too ("a is out until 15:00 today and
-  out of Fable until Sun 10:05"), under both rules, so no time is named before the lane can return; separate model
-  cooldowns give a time only when they agree. With no such time, none is shown. When the hub moved traffic but no
-  current reading says why, the line says it moved and does not guess the reason.
-- **Old sessions.** When routing is on but the hub has not yet released the sessions bound to the old order (its reason
-  says "affinity refresh pending"), a notice says so, with the hub's own words when a hub upgrade holds it back.
-- **Off** is said only when the hub confirms it (`applied: "OFF"`). A requested OFF the hub has not confirmed (status
-  `UNKNOWN` or `APPLYING` with mode `off`) reads "turning off, but the hub hasn't confirmed it yet", and the lanes show
-  the catalogs it still reads back. Any other unconfirmed applied state is "not confirmed".
-- **A failed read** (`/api/state` or `/api/accounts` in this refresh) never claims a route: the line names what could
-  not be read, and the lanes stay as last read, with their route marks greyed and their label saying when. The read
-  clock moves only on a full routing read.
-The lanes table has one row per account, showing what each one serves first right now. A group that spilled moves to
-the other account's row with a dashed arrow and "spilled from <account>". Under the reset order all models share one
-home, the account that goes first when nothing is out, so the usual picture is "Every model" on one row. An account
-serving nothing first gets a faint dashed line.
+The controller ranks accounts using `order` in each account response. It reports whether the account is out,
+the weekly and five-hour reset times in epoch milliseconds, and whether Fable is limited. Unknown reset times
+are null. Only manual and auto modes consult stored weekly history.
 
-The Resets cell reads `state.resets[account]` under V9's contract (`left`, `kind`, `expiresAt`, `confirmedByEtan`,
-`confirmedZero`, `checkedAt`, `lastUsedAt`, `source`):
-- A count is shown only when `confirmedByEtan` is true (or `left: null` with `confirmedZero`, which means 0). Anything
-  else is "Unknown", never a bare guess.
-- After `expiresAt` the count is 0 (computed, not written back).
-- The text is "1 Fable reset · until 9 Mar", "2 weekly resets" or "2 resets (kind unknown)" (no kind, as in older
-  entries), or "None". The expiry date is in Israel time: the launch offer's 8 Mar 23:59 PT is 9 Mar 09:59 there.
-- The quiet line under it is "Watched automatically · checked 2 min ago" from `checkedAt`, or "not checked yet".
-- `lastUsedAt` goes in the cell's hover text.
-
-Additive response fields:
+Additional response fields
 
 - `/api/accounts[].label`: the short account name (domain, or the local part for webmail) also used on Usage limits.
 - `/api/accounts[].weekly|fable.held` (and the same accounts behind `/api/recommendation`): a reading older than 5 min
@@ -703,16 +645,6 @@ Additive response fields:
   time. An unmatched session in a fresh, bounded snapshot keeps its project label. `copy` uses the T3 thread id for a
   known binding and the session id otherwise. Titles stay in the private M1 snapshot and the authenticated, no-store
   dashboard response. They never enter ClickHouse, logs, or public artifacts.
-
-The chart folds `/api/metrics` rows into Fable (`claude-fable*`) and other models per Claude account and hour.
-Its "split off" band comes from the event log: a confirmed `off` readback starts it, a confirmed `restrict` readback
-ends it; with no change in the log the current applied state holds for the whole window, and nothing is claimed before
-the first change the log shows. The event log groups events by `op` (one line per operation; `resets-set` has no op and
-stands alone): every intent with a matching readback is "Confirmed", none yet within two minutes is "Waiting for the
-hub", older is "Not confirmed". The controller's `reset-used` event (V9, `source: "detected"`) appears under Resets as
-"A Fable reset was used on <account>; detected from the meters", marked "Detected", with the count it left. "Confirmed
-by the hub at" beside the On/Off chip is the time of the operation's last matching readback, and only for the newest
-confirmed change that matches the hub's state.
 
 If the hub confirms an explicit `partition` or `off` change but the history append fails, the dashboard and CLI
 keep the confirmed state and report the warning in `reason`. The controller's periodic `run` saves the confirmed

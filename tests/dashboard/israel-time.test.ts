@@ -1,5 +1,4 @@
-// Orc ruling (2026-11-20 00:28): every dashboard time stays in Israel time and shows its zone beside it, so a phone
-// abroad is not misled. The abbreviation comes from Asia/Jerusalem's offset on that date: IST in winter, IDT in summer.
+// The page uses Israel local time. Server recommendations also name the zone.
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
@@ -10,30 +9,16 @@ import { israelZone } from "../../src/dashboard/israel-time";
 const WINTER = "2026-01-16T19:00:00Z"; // Fri 21:00 in Israel, UTC+2
 const SUMMER = "2026-07-17T18:00:00Z"; // Fri 21:00 in Israel, UTC+3
 
-/** The browser's own time()/when() from routing.js, run in a vm (no DOM needed for these two). */
-function browserClock() {
-  const src = readFileSync("src/dashboard/routing.js", "utf8");
-  const fn = (name: string) => {
-    const m = src.match(new RegExp("^function " + name + "\\([^)]*\\) \\{[\\s\\S]*?^\\}", "m"));
-    if (!m) throw Error("routing.js has no top-level function " + name);
-    return m[0];
-  };
-  const ctx: any = createContext({});
-  runInContext([fn("israelZone"), fn("time"), fn("when")].join("\n") +
-    "\nthis.time = time; this.when = when; this.israelZone = israelZone;", ctx);
-  return ctx as { time(v: unknown): string; when(v: unknown): string; israelZone(d: Date): string };
-}
+const browser: any = createContext({});
+runInContext(readFileSync("src/dashboard/route.js", "utf8"), browser);
+const { clock } = browser.TLRoute;
 
-const SEASONS = [
-  { season: "winter", at: WINTER, zone: "IST", stamp: "16/01/2026, 21:00:00 IST", day: /^Fri 16 Jan(,| at) 21:00 IST \(/ },
-  { season: "summer", at: SUMMER, zone: "IDT", stamp: "17/07/2026, 21:00:00 IDT", day: /^Fri 17 Jul(,| at) 21:00 IDT \(/ },
-];
-for (const { season, at, zone, stamp, day } of SEASONS) {
-  test(`routing.js time() labels a ${season} time ${zone}`, () => {
-    expect(browserClock().time(at)).toBe(stamp);
+for (const [season, at, zone] of [["winter", WINTER, "IST"], ["summer", SUMMER, "IDT"]] as const) {
+  test(`the routing clock shows a ${season} evening in Israel`, () => {
+    expect(clock(Date.parse(at), Date.parse(at))).toBe("21:00");
   });
-  test(`routing.js when() labels a ${season} reset ${zone}`, () => {
-    expect(browserClock().when(at)).toMatch(day); // Chrome joins with ",", Bun's ICU with " at"
+  test(`the routing clock names the day of a ${season} reset`, () => {
+    expect(clock(Date.parse(at), Date.parse(at) - 86400_000)).toBe("Fri 21:00");
   });
   test(`arrangement() reason names the ${season} reset as Fri 21:00 ${zone}`, () => {
     const meter = (u: number) => ({ utilization: u, stale: false, reset: at });
@@ -48,11 +33,10 @@ for (const { season, at, zone, stamp, day } of SEASONS) {
 }
 
 test("browser and server agree on the zone every 6 h through 2026, both DST changes included", () => {
-  const browser = browserClock();
   const seen = new Set<string>();
   for (let t = Date.parse("2026-01-01T00:00:00Z"); t < Date.parse("2027-01-01T00:00:00Z"); t += 6 * 3600_000) {
     const d = new Date(t);
-    expect(browser.israelZone(d)).toBe(israelZone(d));
+    expect(clock(t, t)).toBe(new Date(t + (israelZone(d) === "IST" ? 2 : 3) * 3600_000).toISOString().slice(11, 16));
     seen.add(israelZone(d));
   }
   expect([...seen].sort()).toEqual(["IDT", "IST"]);

@@ -187,7 +187,6 @@
     "tests/deploy/one-backfill.test.ts": 118,
     "tests/jev/one-state-writer.test.ts": 118,
     "tests/jev/partial-scan.test.ts": 117,
-    "tests/dashboard/routing-log-days.test.ts": 113,
     "tests/fable/routing-events.test.ts": 108,
     "tests/fable/partition.test.ts": 102,
     "tests/archaeology/ownership.test.ts": 101,

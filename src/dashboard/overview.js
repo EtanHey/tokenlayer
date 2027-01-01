@@ -1033,7 +1033,7 @@
 
   // ---------- span pickers (Agents per Mac, Spend by project) ----------
   // Each picker keeps its choice in the address (?span=, and ?macs= on Agents) so a reload or a link keeps it; the plain
-  // address is each view's default, which is what the page showed before the pickers. routing.js has the same rule.
+  // address is each view's default, which is what the page showed before the pickers.
   const AGENT_SPANS = { "7d": { label: "7 d", over: "last 7 days" }, "30d": { label: "30 d", over: "last 30 days" } };
   const MAC_VIEWS = { each: { label: "Each Mac" }, both: { label: "Both Macs" } };
   const SPEND_SPANS = { week: { label: "This week" }, lastweek: { label: "Last week" }, "30d": { label: "30 days" },

@@ -2,9 +2,6 @@ import { expect, test } from "bun:test";
 import { arrangement } from "../../src/dashboard/advice";
 import { recommend } from "../../src/dashboard/server";
 import * as overview from "../../src/dashboard/overview";
-import { readFileSync } from "node:fs";
-import { createContext, runInContext } from "node:vm";
-import { models } from "../fable/fixtures";
 
 const { history, historySQL, meter, weeklyGaps } = overview;
 const H = 3600_000, now = Math.floor(Date.now() / H) * H;
@@ -66,16 +63,4 @@ test("reset-first advice keeps the served account even at the old weekly and Fab
   top.weekly.status = "rejected";
   expect(arrangement([top, account("b", .2, .1)], now).keepOff).toBe(true);
   expect(recommend(top, now).reason).toContain("weekly cap reached");
-});
-
-test("a low balance does not take a serving lane out before refusal", () => {
-  const ctx = createContext({});
-  for (const file of ["model-families", "routing"])
-    runInContext(readFileSync(`src/dashboard/${file}.js`, "utf8"), ctx);
-  const top = account("a", .96, .995);
-  const out = (model: string) => ctx.RT.laneOut(top, [model], now).out;
-  expect(models.map(out)).toEqual([false, false, false]);
-  expect(ctx.RT.laneOut({ ...top, next_retry_after: iso(now + H) }, [models[0]], now).out).toBe(true);
-  top.fable.status = "rejected";
-  expect(models.map(out)).toEqual([true, false, false]);
 });
