@@ -8009,11 +8009,14 @@ limitsTest("one date per row: the key's end when it comes before the credit's; t
   expect(looks).toEqual([["400", true], ["400", false], ["400", false], ["400", false], ["400", false], ["400", false]]);
 });
 
-for (const width of [1440, 390]) limitsTest(`the dollar figures stand in one column at ${width} px, and an unmeasured request is a small sign before its figure`, async (s) => {
+// CI's Linux Chrome has a wider font than ours: the rows must hold in both.
+const wideFont = (font: string) => font && shared.evaluate(`{ const sheet = new CSSStyleSheet(); sheet.replaceSync('* { font-family: "DejaVu Sans", "Verdana", sans-serif !important; letter-spacing: .02em !important; }'); document.adoptedStyleSheets = [sheet]; } true`);
+for (const font of ["", ", in a wide fallback font"]) for (const width of [1440, 1180, 390]) limitsTest(`the dollar figures stand in one column at ${width} px${font}, and an unmeasured request is a small sign before its figure`, async (s) => {
   withCredits(s, [apiCredit({ loose: true }), apiCredit({ id: "b", usd: 1_200, left: 1_153, expires: creditAt(21) }), apiCredit({ id: "c", usd: 50, left: 0.4, expires: creditAt(22) })]);
   await shared.goto(s.url);
   const { rows } = await creditsView((m) => m.rows.length === 3);
   expect(rows[0]!.text).toBe(`OpenAI harbor.example ≥ $153 left of $200 until ${creditDate(20)}`);
+  await wideFont(font);
   const ends = JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll(".credit .left b")].map((b) => b.getBoundingClientRect().right))`)) as number[];
   expect(Math.max(...ends) - Math.min(...ends)).toBeLessThan(0.1);
   const { nodes } = await shared.send("Accessibility.getFullAXTree") as { nodes: { role?: { value: string }; name?: { value: string } }[] };
@@ -8021,15 +8024,36 @@ for (const width of [1440, 390]) limitsTest(`the dollar figures stand in one col
   expect(names[0]).toBe(`OpenAI harbor.example at least $153 left of $200 until ${creditDate(20)}`);
 }, { width });
 
-limitsTest("at 1440 px the vendor mark starts where the cards' days start, and the dates end where they end", async (s) => {
+for (const font of ["", ", in a wide fallback font"]) for (const width of [1440, 1180, 390]) limitsTest(`at ${width} px${font} the vendor mark starts where the cards' days start, and the dates end where they end`, async (s) => {
   withCredits(s, [apiCredit({ ends: creditAt(3.5) }), apiCredit({ id: "b" })]);
   await shared.goto(s.url);
   await creditsView((m) => m.rows.length === 2);
+  await wideFont(font);
   const [marks, dates, from, to] = JSON.parse(await shared.evaluate(`(() => { const days = document.querySelector(".limits .days").getBoundingClientRect(), all = (q, f) => [...document.querySelectorAll(q)].map(f);
     return JSON.stringify([all(".credit .lab-mark", (e) => e.getBoundingClientRect().left), all(".credit .end", (e) => { const r = document.createRange(); r.selectNodeContents(e); return r.getBoundingClientRect().right; }), days.left, days.right]); })()`)) as [number[], number[], number, number];
   for (const x of marks) expect(Math.abs(x - from)).toBeLessThan(0.6);
   for (const x of dates) expect(Math.abs(x - to)).toBeLessThan(0.6);
-}, { width: 1440 });
+}, { width });
+
+limitsTest("every width, in both fonts: no words of a credit's row meet, run into the level or leave the row", async (s) => {
+  withCredits(s, [apiCredit({ ends: creditAt(3.5) }), apiCredit({ id: "b", service: "Claude API", usd: 1_200, left: 1_153, loose: true })]);
+  await shared.goto(s.url);
+  await creditsView((m) => m.rows.length === 2);
+  const bad: string[] = [];
+  for (const font of ["", "wide"]) {
+    await wideFont(font);
+    for (const width of [390, 560, 680, 700, 740, 780, 900, 1100, 1101, 1180, 1280, 1340, 1360, 1380, 1400, 1440, 1720]) {
+      await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      const met = JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll(".credit")].flatMap((b) => {
+        const text = (q) => { const r = document.createRange(); r.selectNodeContents(b.querySelector(q)); return r.getBoundingClientRect(); }, row = b.getBoundingClientRect();
+        const boxes = { service: text(".service"), left: text(".left"), end: text(".end"), level: b.querySelector(".level").getBoundingClientRect() }, all = Object.entries(boxes);
+        return [...all.filter(([, r]) => r.left < row.left + 11 || r.right > row.right - 11).map(([n]) => n + " leaves"),
+          ...all.flatMap(([n, r], i) => all.slice(i + 1).filter(([, o]) => Math.min(r.right, o.right) - Math.max(r.left, o.left) > 0.5 && Math.min(r.bottom, o.bottom) - Math.max(r.top, o.top) > 0.5).map(([m]) => n + " meets " + m))]; }))`)) as string[];
+      bad.push(...met.map((m) => `${width} ${font} ${m}`));
+    }
+  }
+  expect(bad).toEqual([]);
+});
 
 const fiveCredits = () => [1.5, 5, 9, 14, 20].map((days, i) => apiCredit({ id: "r" + i, expires: creditAt(days), before: 12, loose: true, spent: ["skill tests", "reviews", "probe", "Other"].map((purpose) => ({ purpose, usd: 8 })) }));
 // How many rows an open readout covers, whether a part of it is off the page, and where everything stands.

@@ -1481,12 +1481,15 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .credits .age:empty { display: none; }
 .credits .age svg { width: 13px; height: 13px; flex: none; }
 .credits ul { list-style: none; margin: 0; padding: 0; }
-.credits > ul { position: relative; z-index: 6; container-type: inline-size; }
+.credits > .rows { position: relative; z-index: 6; container-type: inline-size; }
+/* One grid for all rows: the longest amount and the longest date make their columns, in any font. */
+.credits .rows > ul { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr) minmax(176px, max-content) minmax(184px, max-content); column-gap: 24px; }
+.credits .rows > ul > li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
 .credits li[data-lab="codex"] { --accent: var(--codex); }
 .credits li[data-lab="claude"] { --accent: var(--claude); }
 .credits li[data-lab="antigravity"] { --accent: var(--antigravity); }
 .credits li[data-lab="cursor"] { --accent: var(--cursor); }
-.credits .credit { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr) 176px 184px; align-items: center; column-gap: 24px; width: calc(100% + 24px); min-height: 44px; margin: 0 -12px; padding: 4px 12px;
+.credits .credit { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; width: calc(100% + 24px); min-height: 44px; margin: 0 -12px; padding: 4px 12px;
   border: 0; border-radius: 10px; background: none; text-align: left; font-size: 13.5px; line-height: 18px; cursor: pointer; position: relative; transition: transform 160ms var(--ease-out); }
 .credits .credit:active { transform: scale(0.99); }
 .credits .credit[aria-expanded="true"] { background: var(--raise); }
@@ -1523,11 +1526,12 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
   .credits { grid-template-columns: minmax(0, 1fr); padding: 15px 16px 8px; }
   .credits > .caption { padding: 0 0 4px; }
   /* No column beside the rows: the readout is the lower part of its row. */
-  .credits .pop { position: static; display: none; width: auto; max-width: 340px; padding: 8px 0 14px 24px; background: none; box-shadow: none; transform: none; }
+  .credits .pop { position: static; grid-column: 1 / -1; display: none; width: auto; max-width: 340px; padding: 8px 0 14px 24px; background: none; box-shadow: none; transform: none; }
   .credits .pop.on { display: block; }
   @starting-style { .credits .pop.on { opacity: 0; } }
 }
-@container (max-width: 660px) {
+@container (max-width: 720px) {
+  .credits .rows > ul, .credits .rows > ul > li { display: block; }
   .credits .credit { grid-template-columns: minmax(0, 1fr) auto; gap: 1px 16px; align-items: start; padding: 9px 12px 11px; }
   .credits .credit .name { flex-wrap: wrap; row-gap: 3px; padding-top: 4px; grid-row: 1 / 3; }
   .credits .account { flex-basis: 100%; margin-left: 24px; }

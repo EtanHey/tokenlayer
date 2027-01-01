@@ -43,7 +43,7 @@
   let part = null, seq = 0, shut = () => {}, shutAt = -Infinity; // closes the readout that is open; when the last one closed
 
   function build() {
-    part = el("section", "card credits", '<div class="caption"><h2 id="h-credits">API credits</h2><p class="age"></p></div><ul></ul>');
+    part = el("section", "card credits", '<div class="caption"><h2 id="h-credits">API credits</h2><p class="age"></p></div><div class="rows"><ul></ul></div>');
     part.id = "credits";
     part.setAttribute("aria-labelledby", "h-credits");
     document.getElementById("limits").after(part);
