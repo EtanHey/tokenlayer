@@ -7936,6 +7936,31 @@ routeTest("by keyboard nothing moves, by pointer the new span fades in, with red
   try { expect(await to("plan", 1)).toBe(0); } finally { await shared.send("Emulation.setEmulatedMedia", { features: [] }); }
 });
 
+for (const width of [1440, 1180, 390]) limitsTest(`beside Now no day name stands nearer than 8 px, at any hour, in our font and a wide one, ${width} px`, async (s) => {
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left === "0% left of 200%");
+  const near: string[] = [], days = new Set<string>();
+  for (const font of ["", WIDER]) {
+    if (font) await inFont(font);
+    for (let hour = 0; hour < 24; hour++) {
+      await pageClock(36e5); await pageMinute();
+      const pitch = await shared.evaluate(`document.getElementById("days").clientWidth / 14`) as number;
+      const names = JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll("#days .d")].map((d) => { const r = d.getBoundingClientRect(); return [d.textContent, r.left, r.right]; }).sort((a, b) => a[1] - b[1]))`)) as [string, number, number][];
+      // From Now to the third name after it: what a name that moved aside can come near to.
+      const at = names.findIndex(([name]) => name === "Now");
+      for (let i = Math.max(1, at); i < at + 4; i++) {
+        const [, left, right] = names[i - 1]!, [, next, end] = names[i]!, gap = next - right;
+        // Two days that both stand in the middle of their own day are the ruler's rhythm: on a phone that is a little under 8 px in a wide font.
+        const plain = names[i - 1]![0] !== "Now" && names[i]![0] !== "Now" && Math.abs((next + end - left - right) / 2 - pitch) < 0.6;
+        if (gap < (plain ? 2 : 8) - 0.05) near.push(`${font && "wide "}+${hour + 1} h: ${names[i - 1]![0]} | ${names[i]![0]}, ${gap.toFixed(1)} px`);
+      }
+      days.add(names.length + "");
+    }
+  }
+  expect(near).toEqual([]);
+  expect(Math.min(...[...days].map(Number))).toBeGreaterThan(9); // a name or two goes, not the ruler
+}, { scene: "empty", width });
+
 // ---------- the free API credits under the cards (credits.js) ----------
 const creditDay = 24 * 3_600_000, creditAt = (days: number) => new Date(LIMITS_NOW + days * creditDay).toISOString();
 const apiCredit = (o: object = {}) => ({ id: "a", service: "OpenAI", account: "harbor.example", usd: 200, left: 153.4, loose: false, expires: creditAt(20), since: creditAt(-9), before: 0, spent: [{ purpose: "skill tests", usd: 46.6 }], ...o });

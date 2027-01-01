@@ -461,15 +461,20 @@
       row.push(d);
     }
     box.replaceChildren(...row, $("at"));
-    // A day that would touch "Now" gives way to it, but a day on which a card says "Empty", "Back" or "Resets" moves aside.
+    // No name stands nearer to "Now" than 8 px: a day gives way to it. One on which a card says "Empty", "Back" or "Resets"
+    // moves aside, as far as the next day leaves it room. A later day, not today's, takes that room from one nobody speaks of.
     const said = new Set(answer.cards.map(shownOf).flatMap((l) => [...moments(l, now).map((m) => m.t), ...[l.empty_at, averageOf(l) && l.average.empty_at].filter((t) => t > now).map((t) => about(t, now))]).map((t) => ymd(t)));
-    const reach = today ? row[0].offsetWidth / 2 + 3 : -Infinity;
+    const GAP = 8, halfOf = (d) => d.getBoundingClientRect().width / 2, mid = (d) => parseFloat(d.style.left), reach = today ? halfOf(row[0]) + GAP : -Infinity;
+    const after = row.filter((d) => d.at && mid(d) > nx);
+    for (const d of row) if (d.at && mid(d) <= nx && mid(d) + halfOf(d) > nx - reach) d.remove();
     let edge = nx + reach;
-    for (const d of row.slice(today ? 1 : 0)) {
-      const px = parseFloat(d.style.left), own = d.offsetWidth / 2;
-      if (px <= nx ? px + own > nx - reach : px - own < edge && !said.has(d.dataset.day)) d.remove();
-      else if (px > nx) { const x = Math.max(px, edge + own); d.style.left = x + "px"; edge = x + own + 2; }
-    }
+    after.forEach((d, i) => {
+      const own = halfOf(d), x = Math.max(mid(d), edge + own), moved = x > mid(d), next = after[i + 1];
+      const room = !next || x + own + GAP <= mid(next) - halfOf(next) || d.dataset.day !== ymd(now) && !said.has(next.dataset.day);
+      if (moved && !(said.has(d.dataset.day) && room)) return d.remove();
+      d.style.left = x + "px";
+      edge = x + own + (moved ? GAP : 2);
+    });
     if (weeks) root.TLMonths(row, today ? [nx - reach, nx + reach] : [Infinity, Infinity], small);
     $("now-line").hidden = !today;
     $("now-line").style.transform = `translateX(${box.offsetLeft + Math.round(nx)}px)`;
