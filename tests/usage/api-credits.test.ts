@@ -124,6 +124,8 @@ test('of a credit with two keys the one that pays last is said: an ended one say
   expect(said(-1, -2)).toEqual({file:'a.env', expires:end(-1)}); // none can pay any more
   expect(said(-1, 'unknown')).toEqual({file:'b.env', expires:null});
   expect(said('unknown', 20)).toBeNull(); // the other one lasts as long as the credit
+  // A key that does not work says nothing beside one that does, also when its own date is the later one.
+  for (const later of [8, 20]) expect(keyOf(credit!, [{file:'a.env', expires:end(later), state:'ended'}, {file:'b.env', expires:end(5)}], now)).toEqual({file:'b.env', expires:end(5)});
 });
 
 function m4(files: object[] | string = [typed()]) {

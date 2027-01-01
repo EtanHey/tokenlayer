@@ -178,7 +178,7 @@ export const together = (a: Count, b: Count): Count => ({first:earliest(a.first,
 
 /** The key of a credit that pays longest, where its end is worth a word. Null: one of them never ends. One with an unknown end is
  * the answer unless another is known to last as long as the credit. Only when none can pay: the last one that ended, its date
- * null when nobody knows it, or else one that is not made yet.
+ * null unless it is known of each that ended, or else one that is not made yet.
  * An end counts when it comes before the credit's, or within 14 days; with `within` only inside that time, and by its date alone. */
 export function keyOf(c: Credit, ends: KeyEnd[], now: number, within?: number): KeyEnd | null {
   const counts = (end: number) => end - now < (within ?? 14 * DAY) || (within === undefined && end < ms(c.expires));
@@ -187,8 +187,9 @@ export function keyOf(c: Credit, ends: KeyEnd[], now: number, within?: number): 
   if (within === undefined) {
     const past = (k: KeyEnd) => k.expires !== null && ms(k.expires) <= now, pays = own.filter(k => !k.state && !past(k));
     if (!pays.length) {
-      const ended = own.filter(k => k.state !== 'missing');
-      return ended.filter(past).sort((a, b) => ms(b.expires!) - ms(a.expires!))[0] ?? {...(ended[0] ?? own[0]!), expires:null}; // a date still to come is not when it ended
+      // When the last one ended is only known when it is known of each; a date still to come is not when one ended.
+      const ended = own.filter(k => k.state !== 'missing'), undated = ended.find(k => !past(k));
+      return undated || !ended.length ? {...(undated ?? own[0]!), expires:null} : ended.sort((a, b) => ms(b.expires!) - ms(a.expires!))[0]!;
     }
     own = pays;
   }

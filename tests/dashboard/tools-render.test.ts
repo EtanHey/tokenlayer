@@ -5725,7 +5725,7 @@ limitsTest("an unknown number says No reading, never 0, in the card, the switch 
   await shared.goto(s.url);
   const m = await limitsView((v) => v.codex.left !== "");
   // One of Claude's two accounts was never read: the other one's line stays, and the note says why there is no sum.
-  for (const [id, note] of [["claude", "1 account not read yet"], ["antigravity", ""]] as const) expect(m[id]).toMatchObject({ left: "No reading", note, words: [] });
+  for (const [id, note] of [["claude", "1 of 2 accounts read"], ["antigravity", ""]] as const) expect(m[id]).toMatchObject({ left: "No reading", note, words: [] });
   expect(m.claude.seg).toEqual(["All models –*", "Fable –"]);
   expect(m.grok.words).toEqual(["Reset not known"]);
   const box = JSON.parse(await shared.evaluate(`JSON.stringify(document.querySelector("#codex .plot").getBoundingClientRect())`));
@@ -8034,8 +8034,8 @@ limitsTest("one date per row: the key's end when it comes before the credit's; t
   const { rows } = await creditsView((m) => m.rows.length === 6), head = "OpenAI harbor.example $153 left of $200 ";
   expect(rows.map((r) => [r.text, r.amber])).toEqual([
     [`${head}Key ended ${creditDate(-1)}`, [`Key ended ${creditDate(-1)}`]],
-    [`${head}until ${creditDate(1.5)}, 05:00, key`, [`until ${creditDate(1.5)}, 05:00, key`]],
-    [`${head}until ${creditDate(7)}, key`, []],
+    [`${head}Key ends ${creditDate(1.5)}, 05:00`, [`Key ends ${creditDate(1.5)}, 05:00`]],
+    [`${head}Key ends ${creditDate(7)}`, []],
     [`${head}until ${creditDate(20)}`, []],
     [`${head}until ${creditDate(24)}`, []],
     [`${head}until ${creditDate(25)}`, []]]);
@@ -8054,8 +8054,8 @@ limitsTest("from the M4's file to the row: a key that ends in 15 days sets the d
     const api = (await creditsSource(path, join(dir, "spend"))(LIMITS_NOW))!;
     withCredits(s, api.credits);
     await shared.goto(s.url);
-    const { rows } = await creditsView((m) => m.rows.length === 2), head = "OpenAI harbor.example $200 left of $200 until ";
-    expect(rows.map((r) => r.text)).toEqual([`${head}${creditDate(15)}, key`, head + creditDate(20)]);
+    const { rows } = await creditsView((m) => m.rows.length === 2), head = "OpenAI harbor.example $200 left of $200 ";
+    expect(rows.map((r) => r.text)).toEqual([`${head}Key ends ${creditDate(15)}`, `${head}until ${creditDate(20)}`]);
   } finally { rmSync(dir, { recursive: true }); }
 });
 

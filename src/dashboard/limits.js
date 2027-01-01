@@ -72,8 +72,8 @@
   /** The card's line under its number: what stands between him and that number, else the burn. */
   function noteOf(c, l, now) {
     const last = lastRead(l);
-    // A sum without the accounts that were never read would be wrong: how many they are is what is known.
-    if (l.left === null && l.unread) return { icon: "", words: `${l.unread} account${l.unread === 1 ? "" : "s"} not read yet` };
+    // A sum without the accounts that were never read would be wrong: the note says whose the line is.
+    if (l.left === null && l.unread) return { icon: "", words: `${c.accounts - l.unread} of ${c.accounts} accounts read` };
     if (l.left === null) return { icon: "", words: last ? `${pct(last[1])} left at ${when(last[0], now)}` : "" };
     if (typeof l.left !== "number") return { icon: "", words: "" };
     if (c.stale_since) return { icon: "clock", words: readWords(l, now) };

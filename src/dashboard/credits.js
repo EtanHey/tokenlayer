@@ -29,7 +29,7 @@
   function dates(c, now) {
     const byKey = last(c) < c.expires, gone = !!c.state || (byKey && c.ends <= now); // `state`: no key of it works, whatever is known of a date
     return { gone, act: gone || (c.left > 0 && last(c) - now < SOON),
-      words: c.state === "missing" ? "No key yet" : gone ? "Key ended" + (byKey ? " " + day(c.ends) : "") : "until " + until(last(c), now) + (byKey ? ", key" : ""),
+      words: c.state === "missing" ? "No key yet" : gone ? "Key ended" + (byKey ? " " + day(c.ends) : "") : (byKey ? "Key ends " : "until ") + until(last(c), now),
       other: gone ? "Credit ends " + until(c.expires, now) : !("ends" in c) ? "" : c.ends === null ? "Key end unknown" : byKey ? "Credit ends " + until(c.expires, now) : "Key ends " + until(c.ends, now) };
   }
   root.TLCredits = { usable, show: () => {} };

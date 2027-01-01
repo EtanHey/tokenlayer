@@ -96,7 +96,10 @@ test("a credit of which no key works says so, with the date only when it is know
   expect(await said(both, a("unknown", "expired"), b(later))).toEqual([later, undefined]);
   expect(await said(both, a("unknown", "expired"), b("unknown"))).toEqual([null, undefined]);
   expect(await said(both, a("unknown", "expired"), b("unknown", "not made yet"))).toEqual([null, "ended"]);
-  expect(await said(both, a("unknown", "expired"), b(day))).toEqual([day, undefined]);
+  // Nobody knows when the last one stopped: no date, in either order. One that never was made does not count there.
+  expect(await said(both, a("unknown", "expired"), b(day))).toEqual([null, "ended"]);
+  expect(await said(both, a(day, "expired"), b(later, "expired"))).toEqual([null, "ended"]);
+  expect(await said(both, a(day, "expired"), b("unknown", "not made yet"))).toEqual([day, "ended"]);
 });
 
 test("a key that ends before its credit goes along however far away it is", async () => {
