@@ -53,13 +53,16 @@ for (const mode of ["missing", "plain", "old", "installed", "damaged"]) {
         expect(result.err).toBe("Backfill failed: corrupt, truncated or unreadable zstd archive.\n");
       } else if (mode === "missing") {
         expect({ ...result, requests: store.requests() }).toEqual({
-          code: 1, out: "", err: "Backfill requires zstd on PATH to read 2 compressed files.\n", requests: 0,
+          code: 1, out: "", err: "Backfill requires zstd on PATH to read 3 compressed files.\n", requests: 0,
+        });
+      } else if (mode === "old") {
+        expect({ ...result, requests: store.requests() }).toEqual({
+          code: 1, out: "", err: "Backfill requires zstd on PATH to read 1 compressed file.\n", requests: 0,
         });
       } else {
         expect(result.code).toBe(0);
         expect(store.inserts).toHaveLength(mode === "installed" ? 3 : 1);
-        expect(result.err).toBe(mode === "old"
-          ? "warning: zstd CLI missing from PATH; skipping compressed rollouts (checkpoints unchanged)\n" : "");
+        expect(result.err).toBe("");
       }
     } finally { store.stop(); rmSync(home, { recursive: true, force: true }); }
   }, 10_000);
