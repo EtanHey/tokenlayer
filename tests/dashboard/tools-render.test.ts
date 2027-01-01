@@ -7933,3 +7933,135 @@ routeTest("by keyboard nothing moves, by pointer the new span fades in, with red
   await shared.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
   try { expect(await to("plan", 1)).toBe(0); } finally { await shared.send("Emulation.setEmulatedMedia", { features: [] }); }
 });
+
+// ---------- the free API credits under the cards (credits.js) ----------
+const creditDay = 24 * 3_600_000, creditAt = (days: number) => new Date(LIMITS_NOW + days * creditDay).toISOString();
+const apiCredit = (o: object = {}) => ({ id: "a", service: "OpenAI", account: "harbor.example", usd: 200, left: 153.4, loose: false, expires: creditAt(20), since: creditAt(-9), before: 0, spent: [{ purpose: "skill tests", usd: 46.6 }], ...o });
+type CreditsView = { rows: { text: string; level: number; amber: string[]; open: string | null }[]; age: string; focus: string | null; wide: number } | null;
+const CREDITS = `(() => { const part = document.getElementById("credits"), flat = (e) => e.innerText.replace(/\\s+/g, " ").trim(); return JSON.stringify(!part ? null : {
+  rows: [...part.querySelectorAll(".credit")].map((b) => ({ text: flat(b), level: Math.round(b.querySelector(".level i").offsetWidth / b.querySelector(".level").offsetWidth * 100),
+    amber: [...b.querySelectorAll(".act")].map(flat), open: getComputedStyle(b.nextElementSibling).visibility === "visible" ? b.nextElementSibling.innerText.replace(/\\n+/g, " | ") : null })),
+  age: flat(part.querySelector(".age")), focus: document.activeElement.closest("#credits li")?.dataset.id ?? null, wide: document.documentElement.scrollWidth - innerWidth }); })()`;
+const creditsView = (ok: (v: NonNullable<CreditsView>) => boolean) => until(shared, CREDITS, (v) => !!v && ok(v)) as Promise<NonNullable<CreditsView>>;
+const withCredits = (s: ReturnType<typeof serveLimits>, credits: object[], o: object = {}) => { s.state.reply = (body) => Response.json({ ...body, api: { at: new Date(Date.now()).toISOString(), old: false, credits, ...o } }); };
+const creditPoint = async (i: number) => JSON.parse(await shared.evaluate(`(() => { const b = document.querySelectorAll(".credit")[${i}]; b.scrollIntoView({ block: "end" }); const r = b.getBoundingClientRect(); return JSON.stringify({ x: r.left + 60, y: r.top + 20 }); })()`));
+const pressKey = async (key: string) => { for (const type of ["keyDown", "keyUp"]) await shared.send("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: key === "Tab" ? 9 : key === "Enter" ? 13 : 27, ...(key === "Enter" && type === "keyDown" && { text: "\r" }) }); };
+const inIsrael = (days: number, o: Intl.DateTimeFormatOptions) => new Date(LIMITS_NOW + days * creditDay).toLocaleString("en-GB", { timeZone: "Asia/Jerusalem", ...o });
+const creditDate = (days: number) => `${inIsrael(days, { weekday: "short" })} ${inIsrael(days, { day: "numeric" })} ${inIsrael(days, { month: "long" }).slice(0, 3)}`;
+
+for (const width of [1440, 1180, 390]) limitsTest(`three API credits at ${width} px: soonest end first, left of how much and until when, and the cards as without them`, async (s) => {
+  await shared.goto(s.url);
+  const cards = await limitsView((m) => m.claude.left === "66% left of 200%");
+  expect(await shared.evaluate(CREDITS)).toBe("null");
+  withCredits(s, [apiCredit({ id: "late", left: 200, expires: creditAt(30), spent: [] }), apiCredit({ id: "soon", expires: creditAt(1.5) }), apiCredit({ id: "b", service: "Claude API", account: null, left: 0.4, expires: creditAt(3) })]);
+  await shared.evaluate(minuteLater);
+  const v = await creditsView((m) => m.rows.length === 3);
+  expect(v.rows.map((r) => [r.text, r.level, r.amber])).toEqual([
+    [`OpenAI harbor.example $153 left of $200 until ${creditDate(1.5)}, 05:00`, 77, [`until ${creditDate(1.5)}, 05:00`]],
+    [`Claude API <$1 left of $200 until ${creditDate(3)}, 17:00`, 0, []],
+    [`OpenAI harbor.example $200 left of $200 until ${creditDate(30)}`, 100, []]]);
+  expect([v.age, v.wide <= 0]).toEqual(["", true]);
+  const now = await limitsRead();
+  for (const p of ["claude", "codex", "antigravity", "grok"] as const) expect(now[p].left).toBe(cards[p].left);
+  // No word runs into the next one or is cut off.
+  expect(JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll(".credit")].flatMap((b) => { const box = (q) => b.querySelector(q).getBoundingClientRect(), a = b.querySelector(".account"), n = box(".name"), l = box(".left"), e = box(".end");
+    return [n.right <= l.left, a.scrollWidth <= a.clientWidth, e.right <= b.getBoundingClientRect().right, b.offsetHeight >= 44]; }).filter((ok) => !ok))`))).toEqual([]);
+}, { width });
+
+limitsTest("one API credit; an ended one goes by the page's own clock, and without any the part is not there", async (s) => {
+  withCredits(s, [apiCredit({ expires: new Date(LIMITS_NOW + 90e3).toISOString() })]);
+  await shared.goto(s.url);
+  expect((await creditsView(() => true)).rows).toHaveLength(1);
+  s.hold();
+  await pageClock(89e3); await pageMinute();
+  expect((await creditsView(() => true)).rows).toHaveLength(1);
+  await pageClock(1e3); await pageMinute();
+  expect(await shared.evaluate(CREDITS)).toBe("null");
+});
+
+limitsTest("the M4 has no credits any more: the part goes with the next answer, and the kept answer has none", async (s) => {
+  withCredits(s, [apiCredit()]);
+  await shared.goto(s.url);
+  await creditsView(() => true);
+  expect((await keptAnswer()).api.credits).toHaveLength(1);
+  s.state.reply = null;
+  await shared.evaluate(minuteLater);
+  await until(shared, CREDITS, (v) => v === null);
+  expect("api" in await keptAnswer()).toBe(false);
+});
+
+limitsTest("a key that ends soon, has ended or is unknown stands in its credit's row; an unmeasured request says at least", async (s) => {
+  withCredits(s, [apiCredit({ id: "a", ends: creditAt(5), loose: true }), apiCredit({ id: "b", ends: creditAt(-1), expires: creditAt(21) }), apiCredit({ id: "c", ends: null, expires: creditAt(22) }), apiCredit({ id: "d", expires: creditAt(23) })]);
+  await shared.goto(s.url);
+  const { rows } = await creditsView((m) => m.rows.length === 4);
+  expect(rows.map((r) => r.text)).toEqual([
+    `OpenAI harbor.example at least $153 left of $200 until ${creditDate(20)} Key ends ${creditDate(5)}`,
+    `OpenAI harbor.example $153 left of $200 until ${creditDate(21)} Key ended ${creditDate(-1)}`,
+    `OpenAI harbor.example $153 left of $200 until ${creditDate(22)} Key end unknown`,
+    `OpenAI harbor.example $153 left of $200 until ${creditDate(23)}`]);
+  expect(rows.map((r) => r.amber)).toEqual([[], [`Key ended ${creditDate(-1)}`], [], []]);
+});
+
+limitsTest("an old count keeps its numbers under the page's mark for old readings; the kept one is there before any answer", async (s) => {
+  withCredits(s, [apiCredit()], { old: true, at: new Date(LIMITS_NOW - 3 * 3_600_000).toISOString() });
+  await shared.goto(s.url);
+  const old = await creditsView(() => true);
+  expect([old.age, old.rows[0]!.text]).toEqual(["Read 14:00", `OpenAI harbor.example $153 left of $200 until ${creditDate(20)}`]);
+  expect(await shared.evaluate(`document.querySelectorAll("#credits .age svg.late").length`)).toBe(1);
+  s.hold();
+  await shared.goto(s.url);
+  expect((await creditsView(() => true)).age).toBe("Read 14:00");
+});
+
+limitsTest("a part that is not sound is left out and the cards stay", async (s) => {
+  withCredits(s, [apiCredit({ left: "much" })]);
+  await shared.goto(s.url);
+  await limitsView((m) => m.claude.left === "66% left of 200%");
+  await until(shared, `JSON.stringify(document.getElementById("updated").innerText)`, (t) => t === "Updated 17:00");
+  expect(await shared.evaluate(CREDITS)).toBe("null");
+});
+
+limitsTest("the readout: by pointer, from row to row, by keyboard with Escape, and through a new answer", async (s) => {
+  const two = [apiCredit({ before: 30, loose: true }), apiCredit({ id: "b", left: 200, spent: [], expires: creditAt(25) })];
+  withCredits(s, two);
+  await shared.goto(s.url);
+  await creditsView((m) => m.rows.length === 2);
+  const first = `skill tests | $47 | Before the count | $30 | Counted since ${creditDate(-9)} | Some requests were not measured and count at their highest price`, second = `Nothing spent, counted since ${creditDate(-9)}`;
+  const open = (text: string | null, i: number) => creditsView((m) => m.rows.every((r, k) => r.open === (k === i ? text : null)));
+  await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...await creditPoint(0) });
+  await open(first, 0);
+  // All of it is in sight, and it hides no row.
+  expect(JSON.parse(await shared.evaluate(`(() => { const p = document.querySelector(".credits .pop.on").getBoundingClientRect(), b = document.querySelector(".credit").getBoundingClientRect(); return JSON.stringify([p.top >= 0, p.bottom <= b.top + 3]); })()`))).toEqual([true, true]);
+  await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...await creditPoint(1) });
+  await open(second, 1);
+  expect(await shared.evaluate(`document.querySelector(".credits .pop.on").classList.contains("at-once")`)).toBe(true);
+  await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+  await open(null, -1);
+  await shared.evaluate(`document.querySelector('#grok .plot').focus(); true`);
+  await pressKey("Tab");
+  expect((await open(first, 0)).focus).toBe("a");
+  withCredits(s, [apiCredit({ id: "new", expires: creditAt(2.5) }), { ...two[0], left: 150, spent: [{ purpose: "skill tests", usd: 50 }] }, two[1]!]);
+  await shared.evaluate(minuteLater);
+  const grown = await creditsView((m) => m.rows.length === 3);
+  expect([grown.focus, grown.rows[1]!.open]).toEqual(["a", first.replace("$47", "$50")]);
+  await pressKey("Escape");
+  expect((await open(null, -1)).focus).toBe("a");
+  await pressKey("Enter");
+  await creditsView((m) => m.rows[1]!.open !== null);
+  await pressKey("Tab");
+  expect((await open(second, 2)).focus).toBe("b");
+});
+
+limitsTest("on a phone a tap opens the readout and another closes it", async (s) => {
+  withCredits(s, [apiCredit(), apiCredit({ id: "b", expires: creditAt(25) })]);
+  await shared.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  try {
+    await shared.goto(s.url);
+    await creditsView((m) => m.rows.length === 2);
+    const tap = async (at: { x: number; y: number }) => { await shared.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] }); await shared.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }); };
+    await tap(await creditPoint(1));
+    expect((await creditsView((m) => m.rows[1]!.open !== null)).wide <= 0).toBe(true);
+    await tap(await creditPoint(1));
+    await creditsView((m) => m.rows.every((r) => r.open === null));
+  } finally { await shared.send("Emulation.setTouchEmulationEnabled", { enabled: false }); }
+}, { width: 390 });

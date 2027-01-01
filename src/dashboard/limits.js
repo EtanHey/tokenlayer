@@ -653,6 +653,7 @@
     if (weeks || $("shown").textContent) put($("shown"), weeks ? daysSaid() : "Now");
     ruler();
     cards().forEach(fill);
+    root.TLCredits.show(answer.api, now, ICON.clock);
     if (hand) setHand(clamp(wasNow ? now : hand.t), hand.p);
     if (!answer.blank) stamp($("updated").classList.contains("stale") || Date.now() - answer.at > LATE);
   }
@@ -662,11 +663,16 @@
     u.classList.toggle("stale", late);
     u.innerHTML = (late ? ICON.clock : "") + esc(words);
   }
+  /** The checked answer, with the API credits when it has any. */
+  function read(body) {
+    const a = usable(body), api = a && body.api ? root.TLCredits.usable(body.api) : null;
+    return api ? { ...a, api } : a;
+  }
   /** Reads once. True while the server works on a newer answer than the one it gave. */
   async function get(force, mine) {
     const r = await fetch("/api/limits", { cache: "no-store", signal: AbortSignal.timeout(20e3), headers: force ? { "X-Tokenlayer-Refresh": "1" } : {} });
     if (!r.ok) throw Error("HTTP " + r.status);
-    const a = usable(await r.json()) || bad();
+    const a = read(await r.json()) || bad();
     // A late answer changes nothing: not when something was asked after it, and not when it is from before what is drawn.
     if (mine !== turn || (!answer.blank && a.at < answer.at)) return false;
     show(a);
@@ -800,7 +806,7 @@
   /** The answer of the last visit, unless it is older than the line is long or from a clock that was wrong. */
   function kept() {
     try {
-      const a = usable(JSON.parse(localStorage.getItem(KEPT))), age = a && Date.now() - a.at;
+      const a = read(JSON.parse(localStorage.getItem(KEPT))), age = a && Date.now() - a.at;
       if (a && age < 4 * DAY && age > -LATE) return a;
       localStorage.removeItem(KEPT);
     } catch { /* No store: the page starts without one. */ }
