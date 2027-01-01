@@ -410,10 +410,13 @@ cache entry. Its response:
   last day), `from` (the first day it counts), `in_progress` (it holds today, so its numbers are "so far"), `clipped` (the
   span starts inside it: the 90-day edge, or the first recorded day), `tokens`, and the token splits `agents`, `locations`,
   `families` and legacy `apps`.
-- `rows[]`: one per project (the shipper's normalized project; `(other)` and an empty project as on the hub view; a
-  worktree folder named after its repo, `X.wt`, `X-wt` or `X-slotN`, counts as `X`, which also folds rows written before
-  the rollup did this, by `foldWorktree` in `src/usage-daily/project.ts`), biggest
-  first: `project`, `tokens`, `cost`, `unpriced_tokens`, `messages` (model replies with usage), and the same splits as
+- `rows[]` has one row per project, biggest first. Spend still folds older `X.wt`, `X-wt` and `X-slotN` rows into `X`.
+  Spend and Claude routing combine sibling copies before ranking projects. A name beginning with a known project
+  and a hyphen uses the longest case-sensitive match in `src/usage-daily/project.ts`. For example, `golems-bake-astra`
+  counts under `golems`, while `golems-rig` stays separate and `mcplayer-proxy-p1` counts under `mcplayer-proxy`.
+  A nonempty suffix after `wt-t3-` means `t3code`. Thread labels use the same names. This happens only when reading
+  so the daily keys stay stable. Empty names and `(other)` keep their existing labels.
+  Each row gives `project`, `tokens`, `cost`, `unpriced_tokens`, `messages` (model replies with usage), and the same splits as
   `periods`. Each split adds up to the row's `tokens`, and the rows to `total.tokens`.
 - `unpriced[]`: each model with no list price and its tokens (`(no model recorded)` for rows with no model id).
 - `prices[]`: the vendor price pages and the date they were checked.
