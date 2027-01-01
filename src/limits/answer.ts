@@ -10,7 +10,7 @@ import { authBlocked } from "../lib/credential-serving";
 import { labelHash } from "../lib/hash";
 import { usual, WEEKS } from "./average";
 import { claudeSamples, closedUntil, earlierReadings, reach, SEED, sessionsSQL, SPAN, stretch, type Level, type Rows } from "./earlier";
-import { alone, codex, forecast, limit, validReading, type Sample, type Series } from "./history";
+import { alone, codex, forecast, history, limit, validReading, type Sample, type Series } from "./history";
 import { DAY, H, WEEK, type Span, type Usual } from "./project";
 
 type Store = Pick<ClickHouse, "queryJSON">;
@@ -105,13 +105,15 @@ export function fiveHourUntil(five: ReturnType<Source["quota"]>, now: number) {
   return end > now && (five.status === "rejected" || Number(five.utilization) >= 1) ? end : null;
 }
 
-function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: number, usualOf: UsualOf) {
+function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: number, usualOf: UsualOf,
+  today: ReturnType<typeof earlierReadings>["today"]) {
   let state: ResetState | undefined;
   try { state = source.state(); } catch { /* Unknown mode uses the earliest reset. */ }
   const ranks = source.ranks(obs);
   const enabled = obs.filter(c => !c.disabled && c.status !== "disabled" && !authBlocked(c, now) && labelHash(c.auth_index))
     .sort((a,b) => ranks.get(a.id)! - ranks.get(b.id)!);
   const savedBy = savedResets(source);
+  const first = enabled.length > 1 ? today(now) : undefined;
   const weekly = new Map<string, Series>();
   const readings = enabled.map(c => currentReadings(state?.recovery?.[c.id], c, now));
   const of = accountsKey(enabled.map(c => labelHash(c.auth_index)));
@@ -163,6 +165,12 @@ function claude(source: Source, obs: Observation[], rows: ClaudeRow[], now: numb
     const { outages, outagesUsual, own, ...shown } = forecast(id, id === "weekly" ? "All models" : "Fable",
       series.map(s => ({ ...s, closed: closed.get(s.account), closedUsual: closedUsual?.get(s.account) })), now, state?.mode, undefined, undefined,
       id === "weekly" || closedUsual ? usualOf("claude/" + id, of) : null);
+    // Only extend the drawing. Burn and forecasts still use the shared measurement interval.
+    const starts = id === "weekly" ? first?.weekly : first?.earliest;
+    // With no current balance the card quotes the last point as a pool total. Never give it a partial one.
+    if (shown.left !== null && starts && series.some(s => (starts.get(s.account) ?? Infinity) > now - WEEK)) {
+      shown.past = history(series.map(s => ({ ...s, first: starts.get(s.account) ?? Infinity })), now).past;
+    }
     closed = outages;
     closedUsual = outagesUsual;
     apart[id] = series.map(s => { const o = own.find(x => x.account === s.account); return { ...alone(s, now), line: o?.line ?? [], serves: o?.serves ?? [] }; });
@@ -300,7 +308,7 @@ export function limitsAnswer(store: Store, source: Source, warm = false, average
     }
     kept = sessions ?? kept.filter(r => Number(r.at) >= at - WEEK);
     // A header can arrive during the read. The database windows still end at build start.
-    const { card, counted: accountsNow, plan: planNow } = claude(source, rows ? accounts ?? [] : [], rows ?? [], Date.now(), usualOf);
+    const { card, counted: accountsNow, plan: planNow } = claude(source, rows ? accounts ?? [] : [], rows ?? [], Date.now(), usualOf, past.today);
     if (rows && accounts) { counted = accountsNow; plan = planNow; }
     if (vendor) recent = vendor;
     // Names and handles are those of the reading a card is made of. A kept card keeps its own, also when the hub answers again.
