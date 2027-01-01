@@ -1,0 +1,75 @@
+import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { creditsSource } from "../../src/dashboard/credits-source";
+import { limitsDashboard } from "./fixtures/limits";
+
+const H = 3_600_000, DAY = 24 * H, now = Date.now(), iso = (ms: number) => new Date(ms).toISOString();
+const dirs: string[] = [];
+afterEach(() => { setSystemTime(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+const credit = (o: object = {}) => ({ id: "a", service: "OpenAI", account: "harbor", files: ["a.env"], usd: 200, granted: iso(now - 10 * DAY), expires: iso(now + 10 * DAY), ...o });
+const block = (o: object = {}) => ({ observed_at: iso(now - 30_000), first: iso(now - 9 * DAY), ends: [], spent: [{ from: iso(now - 10 * DAY), file: "a.env", purpose: "tests", usd: 20 }], credits: [credit()], ...o });
+function macs(api?: object) {
+  const dir = mkdtempSync(join(tmpdir(), "credits-source-")), path = join(dir, "vendors-m4.json"), spend = join(dir, "spend");
+  dirs.push(dir);
+  const sent = (value?: object) => writeFileSync(path, JSON.stringify({ observed_at: iso(now), vendors: {}, ...(value && { api: value }) }));
+  const own = (...usd: number[]) => {
+    mkdirSync(spend, { recursive: true });
+    writeFileSync(join(spend, `api-${iso(now - 1000).slice(0, 7)}.jsonl`), usd.map((u, i) =>
+      JSON.stringify({ time: iso(now - 1000), key_file: "a.env", purpose: "p" + i, usd: u }) + "\n").join(""));
+  };
+  sent(api);
+  return { path, sent, own, source: creditsSource(path, spend) };
+}
+
+test("the M4's count and this Mac's own requests make one number", async () => {
+  const m = macs(block());
+  expect((await m.source(now))!.credits[0]).toMatchObject({ left: 180, loose: false, since: iso(now - 9 * DAY), before: 0, spent: [{ purpose: "tests", usd: 20 }] });
+  m.own(5);
+  expect((await m.source(now))!.credits[0]).toMatchObject({ left: 175, spent: [{ purpose: "tests", usd: 20 }, { purpose: "p0", usd: 5 }] });
+  m.own(9, 8, 7, 6, 5, 4);
+  expect((await m.source(now))!.credits[0]!.spent.map(s => [s.purpose, s.usd])).toEqual([["tests", 20], ["p0", 9], ["p1", 8], ["p2", 7], ["p3", 6], ["Other", 9]]);
+});
+
+test("no credits on the M4, or none that runs: nothing is said", async () => {
+  const m = macs();
+  expect(await m.source(now)).toBeUndefined();
+  rmSync(m.path);
+  expect(await m.source(now)).toBeUndefined();
+  const ended = macs(block());
+  expect(await ended.source(now + 10 * DAY - 1)).toBeDefined();
+  expect(await ended.source(now + 10 * DAY)).toBeUndefined();
+  ended.sent();
+  expect(await ended.source(now)).toBeUndefined();
+});
+
+test("a sleeping M4 and a damaged file leave the last good numbers, marked as old", async () => {
+  const m = macs(block());
+  expect((await m.source(now))!.old).toBe(false);
+  expect((await m.source(now - 30_000 + 600_000))!.old).toBe(false);
+  expect((await m.source(now - 30_000 + 600_001))!.old).toBe(true);
+  for (const broken of ["{", JSON.stringify({ api: { ...block(), credits: "none" } })]) {
+    writeFileSync(m.path, broken);
+    expect(await m.source(now)).toMatchObject({ old: true, at: iso(now - 30_000), credits: [{ left: 180 }] });
+  }
+});
+
+test("a key's end goes along only when it matters", async () => {
+  const at = async (expires: string | null) => (await macs(block({ ends: [{ file: "a.env", expires }] })).source(now))!.credits[0]!;
+  expect("ends" in await at(iso(now + 14 * DAY))).toBe(false);
+  expect((await at(iso(now + 14 * DAY - 1))).ends).toBe(iso(now + 14 * DAY - 1));
+  expect((await at(iso(now - DAY))).ends).toBe(iso(now - DAY));
+  expect((await at(null)).ends).toBeNull();
+});
+
+test("/api/limits has the part when a credit runs, and is otherwise the same byte for byte", async () => {
+  const m = macs(block());
+  setSystemTime(now);
+  const text = async (o: object) => (await limitsDashboard(o).ask("/api/limits")).text();
+  const plain = await text({});
+  expect(await text({ apiCredits: async () => undefined })).toBe(plain);
+  const { api, ...rest } = JSON.parse(await text({ apiCredits: m.source }));
+  expect(JSON.stringify(rest)).toBe(plain);
+  expect(api.credits).toHaveLength(1);
+});

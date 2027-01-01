@@ -14,6 +14,7 @@ import { readCache, readHeaders } from "./read-cache";
 import { readVendorSnapshot } from "./vendors";
 import { readVendorsWithHistory, startVendorCollection, type Collected } from "./vendor-history";
 import { localVendorSource } from "./vendor-sources";
+import { creditsSource, type CreditsAnswer } from "./credits-source";
 import { readVendorInbox } from "../usage/vendor-queue";
 import { FRESH_MINUTES, seasonalPath, type Observation as Reading } from "../forecast/seasonal";
 import { RESET_TOLERANCE_MS, roughPath } from "../forecast/rough";
@@ -189,6 +190,8 @@ export function createHandler(o: {
   /** One vendor collection that starts after the call, so a reading agy just wrote is in the history the limits are worked
    * out from. It says which of agy's readings the history holds now. Refresh waits for it at most `collectLimit` ms (8 s). */
   collectVendors?: () => Promise<Collected>;
+  /** What is left of the free API credits; only a real start reads them (credits-source.ts). */
+  apiCredits?: (now: number) => Promise<CreditsAnswer>;
   collectLimit?: number;
   /** Claude session id → T3 thread, read-only from this Mac's T3 state (tests inject a fixture). */
   m4Threads?: ReturnType<typeof m4ThreadSource>;
@@ -428,7 +431,8 @@ export function createHandler(o: {
             const before = asked.length === 1 && /^\d{1,15}$/.test(asked[0]!) ? Number(asked[0]) : NaN;
             return isBefore(before, Date.now()) ? json(await limits.earlier(before, again)) : json({ error: "Invalid before" }, 400);
           }
-          const response = json(await limits(again));
+          const answer = await limits(again), api = await o.apiCredits?.(Date.now());
+          const response = json(api ? { ...answer, api } : answer);
           if (limits.working()) response.headers.set("X-Tokenlayer-Pending", "1");
           return response;
         }
@@ -999,6 +1003,7 @@ export function start(page?: (token: string, view: View, copies: string) => stri
       identityKey: accountKey(config),
       vendorSnapshot: async () => current ?? readVendorSnapshot(),
       collectVendors: () => stopCollection.fresh(),
+      apiCredits: creditsSource(),
       fableAccount: env.TOKENLAYER_FABLE_ACCOUNT,
       page,
   });

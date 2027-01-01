@@ -70,7 +70,8 @@ export const DEPTH = { claude: 33, vendor: 30, antigravity: 17 };
 export type Options = { scene?: SceneName; now?: () => number; origin?: string; page?: typeof page; createHandler?: typeof createHandler;
   /** Runs before each store read, so a test can hold it back or fail it. */
   before?: (sql: string) => void | Promise<void>; refresh?: () => Promise<AgyRefresh>;
-  collect?: () => Promise<Collected>; collectLimit?: number; silent?: () => boolean; averageWeek?: boolean }; // `silent`: the hub does not answer
+  collect?: () => Promise<Collected>; collectLimit?: number; silent?: () => boolean; averageWeek?: boolean;
+  apiCredits?: NonNullable<Parameters<typeof createHandler>[0]>["apiCredits"] }; // `silent`: the hub does not answer
 /** The dashboard over one scene. `scene` can be changed between reads: the next build of the answer sees the new one. */
 export function limitsDashboard(o: Options = {}) {
   // The store's last reading is the one the snapshot shows, so what is asked for together is dated by one clock reading.
@@ -109,7 +110,7 @@ export function limitsDashboard(o: Options = {}) {
       antigravity: row(scene().gemini, "", "7d") } } as any;
   };
   const handler = (o.createHandler ?? createHandler)({
-    logins: ["fixture"], origin: o.origin ?? "https://dash.test", secret: "fixture", page: o.page ?? page, path: "/nonexistent-limits/state.json", averageWeek: o.averageWeek,
+    logins: ["fixture"], origin: o.origin ?? "https://dash.test", secret: "fixture", page: o.page ?? page, path: "/nonexistent-limits/state.json", averageWeek: o.averageWeek, apiCredits: o.apiCredits,
     hub: hub as any, vendorSnapshot: snapshot, t3Threads: () => null, handReading: async () => null, agyQuota: async () => null,
     vendorIdentity: async (provider) => EMAILS[provider as "codex" | "cursor"],
     m4: async () => ({ state: "missing", usage: null, fetched_at: null }), collectLimit: o.collectLimit,
