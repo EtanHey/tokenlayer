@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { capTitle, THREAD_CAP, THREAD_ID } from "../lib/thread-titles";
 import { openWorkspaceDb } from "../lib/sqlite-readonly";
+import { displayProject } from "../usage-daily/project";
 import type { M4ThreadTitles } from "./m4-threads";
 
 /** One Claude session's T3 binding. Membership is the binding itself: a thread with no title yet, or one deleted in T3
@@ -68,7 +69,7 @@ const macName = (m?: string | null) => m ? m.toUpperCase() : null;
  * The bounded M4 snapshot can prove membership through a match. The shipper can tag T3 threads as "claude". */
 export function threadName(row: SessionRow, threads: Map<string, T3Thread> | null, local = "m1", m4?: M4ThreadTitles): ThreadName {
   const sid = row.session_id ?? "";
-  const mac = macName(row.machine), project = row.project?.trim() || null;
+  const mac = macName(row.machine), project = displayProject(row.project?.trim() ?? "") || null;
   if (!sid) return { title: "Requests with no session id", where: "the hub could not tell which session sent them",
     t3: false, threadId: null, copy: null };
   // Without a folder the session's own short id keeps rows apart ("M4 session 3f2a9c1e", not six "M4 · no folder").

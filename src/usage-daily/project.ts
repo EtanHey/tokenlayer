@@ -2,6 +2,17 @@ import { repoFromCwd, repoFromSlug } from "../lib/repo";
 
 export { repoFromSlug };
 
+const PROJECT_HOMES = [
+  "brainlayer", "voicelayer", "mcplayer", "tokenlayer", "skill-creator", "cmuxlayer", "narrationlayer",
+  "golems", "t3layer", "t3code", "golems-dashboard", "golems-rig", "mcplayer-proxy", "t3code-redesign-mock",
+].sort((a, b) => b.length - a.length);
+
+/** Read time only. Changing a rollup key would leave the old row beside its replacement and count both. */
+export function displayProject(name: string): string {
+  if (name.startsWith("wt-t3-") && name.length > "wt-t3-".length) return "t3code";
+  return PROJECT_HOMES.find(home => name === home || name.startsWith(home + "-")) ?? name;
+}
+
 /**
  * A worktree folder named after its repo counts as that repo: `cmuxlayer.wt`, `narrationlayer-wt` and `tokenlayer-slot2`
  * are all worktree homes (the names the daily history holds), so their tokens belong to `cmuxlayer`, `narrationlayer`

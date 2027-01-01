@@ -6,6 +6,7 @@ import { israelClock } from "./israel-time";
 import { modelTokenNumbers, modelTokenSums, type ModelTokenFields } from "./model-tokens";
 import { FOLDERS_READY_SQL } from "../lib/session-folders";
 import { SESSION_RETENTION_DAYS } from "../lib/session-retention";
+import { displayProject } from "../usage-daily/project";
 
 const MIN = 60_000, HOUR = 3_600_000;
 /** Freshness thresholds, stated on the page beside each band. */
@@ -596,8 +597,19 @@ const SPEND_WORDS: Record<SpendSpan, { window: string; none: string }> = {
   "30d": { window: "last 30 days", none: "No requests recorded in the last 30 days" },
 };
 export function spend(rows: SpendQueryRow[], now: number, span: SpendSpan = "week") {
-  const list: SpendRow[] = rows.map(r => ({ project: r.project, requests: Number(r.requests),
-    tokens: Number(r.tokens), fable_tokens: Number(r.fable_tokens), ...modelTokenNumbers(r) }));
+  const projects = new Map<string, SpendRow>();
+  for (const r of rows) {
+    const project = displayProject(r.project);
+    const sum = projects.get(project) ?? { project, requests: 0, tokens: 0, fable_tokens: 0 };
+    sum.requests += Number(r.requests);
+    sum.tokens += Number(r.tokens);
+    sum.fable_tokens += Number(r.fable_tokens);
+    const models = modelTokenNumbers(r);
+    for (const key of Object.keys(models) as (keyof typeof models)[])
+      sum[key] = (sum[key] ?? 0) + models[key]!;
+    projects.set(project, sum);
+  }
+  const list = [...projects.values()].sort((a, b) => b.tokens - a.tokens);
   const newest = Math.max(...rows.map(r => Number(r.newest)).filter(Number.isFinite), -Infinity);
   const age = Number.isFinite(newest) ? Math.max(0, now - newest) : null;
   const total = list.reduce((n, r) => n + r.tokens, 0);

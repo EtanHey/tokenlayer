@@ -4,7 +4,7 @@
 // old rows behind newer all-zero rows, and a plain sum() would still count the old ones until ClickHouse merges.
 // Pure derivations and SQL only; server.ts does the I/O.
 import { costOf, priceFor, PRICE_SOURCES } from "./prices";
-import { foldWorktree } from "../usage-daily/project";
+import { displayProject, foldWorktree } from "../usage-daily/project";
 
 /** Spans: the Israel week so far (the default), the week before, the last 30 or 90 Israel days, or every recorded day. */
 export const SPEND_ALL_SPANS = ["week", "lastweek", "30d", "90d", "all"] as const;
@@ -196,7 +196,6 @@ export type SpendProject = Money & SpendSplits & { project: string; messages: nu
 /** A history older than this with no change says the 15-minute rollup may have stopped. Quiet hours change nothing, so
  * the line stays calm until then. */
 export const HISTORY_STALE_HOURS = 6;
-const SPECIAL_PROJECT: Record<string, string> = { "": "(no folder recorded)" };
 const NO_MODEL = "(no model recorded)";
 /** The By model view's name for a row with no model id: kept apart from ids the page has no family for. */
 export const NO_MODEL_NAME = "No model recorded";
@@ -278,7 +277,7 @@ export function spendAll(rows: SpendQueryRow[], meta: SpendMeta, span: SpendAllS
     const app = appOf(r.client), family = familyOf(r.model), [agent, location] = whose(r);
     if (app === "t3-code" && agent === "other" && r.harness !== "kiro") unattributed_t3_tokens += tokens;
     // Rows written before the rollup folded worktree folders still say `cmuxlayer.wt`; they count as their repo here.
-    const name = SPECIAL_PROJECT[r.project] ?? foldWorktree(r.project);
+    const name = r.project ? displayProject(foldWorktree(r.project)) : "(no folder recorded)";
     const p = projects.get(name) ?? { project: name, ...money(), messages: 0, ...splits() };
     projects.set(name, p);
     for (const m of [total, p, groupMoney(apps, app), groupMoney(families, family),
