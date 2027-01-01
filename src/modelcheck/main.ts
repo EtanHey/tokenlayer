@@ -8,7 +8,7 @@ import { loadEnvFiles } from "../lib/env";
 import { sanitizeNaming, writeOut } from "../lib/egress";
 import { flockLock } from "../lib/flock";
 import { claude } from "../usage/recovery-transfer";
-import { accountLabel, isOff, storedReadings, troubles, valid, type Trouble } from "./accounts";
+import { accountLabel, isOff, modelHold, storedReadings, troubles, valid, type Account, type Trouble } from "./accounts";
 import { dailyCodexLong, readLive } from "./codex-long";
 
 const repo = "pingdotgg/t3code";
@@ -69,10 +69,11 @@ type Options = {
   get: (url: string, headers: HeadersInit) => Promise<Response>;
 };
 
-/** One post about the entries that are new that day; those posted earlier are left out. Only the address the alarm is about gets past the redactor. */
-function alarm(o: Pick<Options, "inbox" | "state" | "now">, kind: string, entries: Pick<Trouble, "id" | "title" | "details">[], email: string | null = null) {
+/** Holds use the day they end so a single hold crossing midnight still posts just once. */
+function alarm(o: Pick<Options, "inbox" | "state" | "now">, kind: string, entries: Pick<Trouble, "id" | "title" | "details">[],
+  emails: string[] = [], recordDay = o.now) {
   const zone = { timeZone: "Asia/Jerusalem" };
-  const day = o.now.toLocaleDateString("sv-SE", zone);
+  const day = recordDay.toLocaleDateString("sv-SE", zone);
   const time = o.now.toLocaleTimeString("en-GB", { ...zone, hour: "2-digit", minute: "2-digit" });
   mkdirSync(o.state, { recursive: true });
   const file = o.state + "/" + day;
@@ -80,7 +81,7 @@ function alarm(o: Pick<Options, "inbox" | "state" | "now">, kind: string, entrie
   const fresh = entries.filter(e => !seen.includes(e.id));
   if (!fresh.length) return;
   const heading = "### hub-modelcheck -> @orc @t3code-lead (" + time + " IST) " + kind + fresh.map(e => e.title).join(", ");
-  appendFileSync(o.inbox, sanitizeNaming(["", heading, ...fresh.flatMap(e => e.details), ""].join("\n"), email ? [email] : []));
+  appendFileSync(o.inbox, sanitizeNaming(["", heading, ...fresh.flatMap(e => e.details), ""].join("\n"), emails));
   appendFileSync(file, fresh.map(e => e.id + "\n").join(""));
 }
 
@@ -122,6 +123,8 @@ export async function check(o: Options) {
   }
 
   let accounts: Trouble[] = [];
+  let checked: Account[] | undefined;
+  const held = new Map<string, NonNullable<ReturnType<typeof modelHold>>>();
   try {
     const { files } = await askHub("/v8/management/credentials", o.target.mgmtKeyVar) as { files: unknown[] };
     const now = o.now.getTime();
@@ -150,6 +153,7 @@ export async function check(o: Options) {
     }));
     const { found, malformed } = troubles(files, now, full, answered, models);
     accounts = found;
+    if (!malformed) checked = files.filter(valid);
     const lines = found.map(a => a.title);
     if (malformed) lines.push("hub accounts unreadable: " + miss("hub accounts", "the hub's accounts", "hub",
       new Miss(malformed + " of " + files.length + " entries the check could not understand")));
@@ -186,8 +190,15 @@ export async function check(o: Options) {
       const diff = [...ids].filter(id => !hub.has(id)).sort();
       const line = label + (diff.length ? " missing " + diff.join(", ") : " ok");
       o.log(line);
-      if (diff.length) gaps.push(line);
-      for (const id of diff) missing.add(id);
+      const absent = diff.filter(id => {
+        if (held.has(id)) return false;
+        const hold = checked && modelHold(checked, id, o.now.getTime());
+        if (!hold) return true;
+        held.set(id, hold);
+        return false;
+      });
+      if (absent.length) gaps.push(label + " missing " + absent.join(", "));
+      for (const id of absent) missing.add(id);
     } catch (error) {
       // The installed app is read on this Mac; everything else here comes from GitHub, where a single miss is common.
       o.log(label + " unreadable: " + miss(source, name, step, error, step !== "installed app"));
@@ -225,9 +236,11 @@ export async function check(o: Options) {
   else unreadable(first, noRecord);
   const ids = [...missing].sort().join(", ");
   if (ids) post(() => alarm(o, "MODEL GAP: ", [{ id: ids, title: ids,
-    details: [...gaps, "The hub refuses these models until its catalog lists them."] }]));
-  for (const a of accounts) post(() => alarm(o, "", [a], a.email));
-  return !posted || unread.length || !recorded ? 2 : missing.size || accounts.length ? 1 : 0;
+    details: [...gaps, "The hub refuses these models until its catalog lists them.",
+      ...(!checked ? ["Holds could not be checked."] : [])] }]));
+  for (const hold of held.values()) post(() => alarm(o, "CLAUDE HELD: ", [hold], hold.emails, new Date(hold.until)));
+  for (const a of accounts) post(() => alarm(o, "", [a], a.email ? [a.email] : []));
+  return !posted || unread.length || !recorded ? 2 : missing.size || held.size || accounts.length ? 1 : 0;
 }
 
 /**
