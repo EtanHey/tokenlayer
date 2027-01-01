@@ -63,6 +63,33 @@ test("a key's end goes along only when it matters", async () => {
   expect((await at(null)).ends).toBeNull();
 });
 
+test("a key that ends before its credit goes along however far away it is", async () => {
+  const far = async (expires: number) => (await macs(block({ credits: [credit({ expires: iso(now + 30 * DAY) })], ends: [{ file: "a.env", expires: iso(expires) }] })).source(now))!.credits[0]!;
+  expect((await far(now + 15 * DAY)).ends).toBe(iso(now + 15 * DAY));
+  expect((await far(now + 30 * DAY - 1)).ends).toBe(iso(now + 30 * DAY - 1));
+  expect("ends" in await far(now + 30 * DAY)).toBe(false);
+});
+
+test("a new block is never shown with the sums of the one before: both change when both were read", async () => {
+  const m = macs(block()), spend = join(dirs.at(-1)!, "spend"), month = join(spend, `api-${iso(now - 1000).slice(0, 7)}.jsonl`);
+  m.own(5);
+  const source = creditsSource(m.path, spend, 200), cold = creditsSource(m.path, spend, 200);
+  expect((await source(now))!.credits.map(c => [c.id, c.left])).toEqual([["a", 175]]);
+  m.sent(block({ observed_at: iso(now), credits: [credit(), credit({ id: "b", files: ["b.env"] })] }));
+  rmSync(month);
+  expect(Bun.spawnSync(["/usr/bin/mkfifo", month]).exitCode).toBe(0);
+  try {
+    // The new credit would look full: its requests on this Mac are not known yet.
+    expect(await source(now)).toMatchObject({ old: true, at: iso(now - 30_000), credits: [{ id: "a", left: 175 }] });
+    expect((await source(now))!.credits).toHaveLength(1);
+    expect(await cold(now)).toBeUndefined();
+  } finally { await Bun.spawn(["/bin/sh", "-c", 'echo > "$0"', month]).exited; }
+  rmSync(month);
+  writeFileSync(month, JSON.stringify({ time: iso(now - 1000), key_file: "b.env", purpose: "tests", usd: 30 }) + "\n");
+  await Bun.sleep(50);
+  for (const ask of [source, cold]) expect(await ask(now)).toMatchObject({ old: false, at: iso(now), credits: [{ id: "a", left: 180 }, { id: "b", left: 170 }] });
+});
+
 test("/api/limits has the part when a credit runs, and is otherwise the same byte for byte", async () => {
   const m = macs(block());
   setSystemTime(now);

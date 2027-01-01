@@ -223,3 +223,13 @@ test('a file that never answers holds the writer up for a moment only, and leave
     expect(f.log).toEqual(['The API credits cannot be read']);
   } finally { await Bun.spawn(['/bin/sh', '-c', 'echo > "$0"', pipe]).exited; }
 });
+
+test('the block of before has the same limit: when it never answers either, the count is null', async () => {
+  const f = m4('{'), pipe = join(f.config, 'usage.json');
+  expect(Bun.spawnSync(['/usr/bin/mkfifo', pipe]).exitCode).toBe(0);
+  try {
+    const answer = await Promise.race([creditsBlock(f.config, f.dir, now, m => f.log.push(m), 50), Bun.sleep(2000).then(() => 'still waiting')]);
+    expect(answer).toBeNull();
+    expect(f.log).toEqual(['The API credits cannot be read']);
+  } finally { await Bun.spawn(['/bin/sh', '-c', 'echo > "$0"', pipe]).exited; }
+});

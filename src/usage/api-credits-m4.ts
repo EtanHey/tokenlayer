@@ -33,6 +33,6 @@ export async function creditsBlock(config: string, dir: string, now: number, log
   try { return await within(read(), limitMs); } catch (error) {
     hung ||= timedOut(error);
     log('The API credits cannot be read');
-    return before().catch(() => null);
+    return within(before(), limitMs).catch(error => { hung ||= timedOut(error); return null; });
   }
 }

@@ -30,11 +30,11 @@ export async function creditAlarms(o: Options): Promise<boolean> {
     const running = split(block.credits, together(block, own)).filter(c => live(c, now));
     const note = now - counted > OLD_MS ? ` The M4's count is from ${when(counted)}.` : "";
     for (const c of running) {
-      const who = c.service + (c.account ? ` (${c.account})` : ""), ends = Date.parse(c.expires), left = (c.loose ? "at least " : "") + money(c.left);
-      if (ends - now <= WEEK && Math.round(c.left * 100) * 2 > Math.round(c.usd * 100))
+      const who = c.service + (c.account ? ` (${c.account})` : ""), ends = Date.parse(c.expires), spent = Math.round((c.usd - c.left) * 100), left = (c.loose ? "at least " : "") + money(c.left);
+      if (ends - now <= WEEK && spent * 2 < Math.round(c.usd * 100))
         o.post("waste " + c.id, `${who} has ${left} of ${money(c.usd)} left, and it is lost on ${when(ends)}.${note}`);
-      // "Nothing" needs a count that saw all of the seven days and is not old: the M4 may have spent something since.
-      if (counted - Date.parse(c.granted) >= WEEK && now - counted <= OLD_MS && c.left === c.usd && !c.loose)
+      // "Nothing" needs seven days on both clocks, and a count that saw all of them and is not old: the M4 may have spent something since.
+      if (Math.min(counted, now) - Date.parse(c.granted) >= WEEK && now - counted <= OLD_MS && spent === 0 && !c.loose)
         o.post("unspent " + c.id, `${who} has had ${money(c.usd)} since ${when(Date.parse(c.granted))} and nothing was spent from it. It ends ${when(ends)}.`);
       // Every key of its own: a second one must not wait behind the first.
       for (const file of c.files) {

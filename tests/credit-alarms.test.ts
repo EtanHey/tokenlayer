@@ -117,3 +117,18 @@ test("nothing spent is said only from a fresh count that was made after the seve
   expect(await m.run(granted + 7 * DAY + 600_001)).toEqual([]);
   expect(await m.run(granted + 7 * DAY + 600_000)).toHaveLength(1);
 });
+
+test("nothing spent waits for this Mac's own clock too: a count may run ahead of it", async () => {
+  const granted = now - 7 * DAY, m = mac([{ granted: iso(granted) }]);
+  expect(await m.run(now - 30_000)).toEqual([]);
+  expect(await m.run(now)).toHaveLength(1);
+});
+
+test("both limits go by the whole cents that were spent", async () => {
+  const soon = { usd: 1.25, expires: iso(now + 3 * DAY) }, week = { granted: iso(now - 7 * DAY) }, first = { from: week.granted };
+  expect(await mac([soon], [spend(0.625)]).run()).toEqual([]); // exactly half
+  expect(await mac([soon], [spend(0.62)]).run()).toHaveLength(1);
+  expect(await mac([week], [spend(0.004, first)]).run()).toHaveLength(1); // no cent
+  expect(await mac([week], [spend(0.006, first)]).run()).toEqual([]);
+  expect(await mac([week], [spend(0, { ...first, loose: true })]).run()).toEqual([]);
+});

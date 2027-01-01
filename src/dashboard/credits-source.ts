@@ -31,13 +31,12 @@ function purposes(spent: CreditState["spent"]) {
 export function creditsSource(path = M4_FILE, dir = API_SPEND, limitMs?: number) {
   const cache = emptyCache();
   let block: ApiBlock | null = null, own: Count = { first: null, spent: [] };
-  // True when both were read. What was not keeps its last good numbers.
+  // The block and this Mac's sums for it change together, when both were read: a new credit without them would look full.
   const read = async (now: number) => {
-    let good = true;
-    const miss = () => { good = false; };
-    await deliveredBlock(path).then(b => { block = b; }).catch(miss);
-    if (block) await readSpend(dir, block.credits, now, cache).then(count => { own = count; }).catch(miss);
-    return good;
+    const next = await deliveredBlock(path);
+    if (next) own = await readSpend(dir, next.credits, now, cache);
+    block = next;
+    return true;
   };
   // One read at a time. One that did not come back in time is not waited for again.
   let reading: Promise<boolean> | null = null, slow = false;

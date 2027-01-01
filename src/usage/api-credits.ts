@@ -171,8 +171,10 @@ export function split(credits: Credit[], {first, spent}: Count): CreditState[] {
 /** Both Macs' requests together. */
 export const together = (a: Count, b: Count): Count => ({first:earliest(a.first, b.first), spent:[...a.spent, ...b.spent]});
 
-/** The key of a credit that somebody has to look at: one that has ended, else the next to end, else one whose end nobody knows. */
-export function keyOf(c: Credit, ends: KeyEnd[], now: number, within = 14 * DAY): KeyEnd | null {
+/** The key of a credit that somebody has to look at: one that has ended, else the next to end, else one whose end nobody knows.
+ * An end counts when it comes before the credit's, or within 14 days; with `within` only inside that time. */
+export function keyOf(c: Credit, ends: KeyEnd[], now: number, within?: number): KeyEnd | null {
+  const counts = (end: number) => end - now < (within ?? 14 * DAY) || (within === undefined && end < ms(c.expires));
   const own = ends.filter(k => c.files.includes(k.file)), dated = own.filter(k => k.expires !== null).sort((a, b) => ms(a.expires!) - ms(b.expires!));
-  return dated[0] && ms(dated[0].expires!) - now < within ? dated[0] : own.find(k => k.expires === null) ?? null;
+  return dated[0] && counts(ms(dated[0].expires!)) ? dated[0] : own.find(k => k.expires === null) ?? null;
 }

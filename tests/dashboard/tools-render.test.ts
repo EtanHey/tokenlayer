@@ -25,6 +25,7 @@ import { meter as seasonalMeter } from "../forecast/fixtures";
 import { limitsDashboard, SATURDAY, type SceneName } from "./fixtures/limits";
 import { agentsDashboard, type SceneName as AgentScene } from "./fixtures/agents";
 import { routingDashboard, SCENES as ROUTE_SCENES, type SceneName as RouteScene } from "./fixtures/routing";
+import { creditsSource } from "../../src/dashboard/credits-source";
 import { LONG_NAME, spendDashboard, type SceneName as SpendScene } from "./fixtures/spend";
 import { matchedCodexRefresh } from "./fixtures/vendor-mac-refresh";
 import { leavePage, serve, test, until } from "./fixtures/wait";
@@ -8007,6 +8008,19 @@ limitsTest("one date per row: the key's end when it comes before the credit's; t
   // All dates have one weight, and only what an ended key leaves behind is dimmed to the third ink.
   const looks = JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll(".credit")].map((b) => { const css = (q) => getComputedStyle(b.querySelector(q)); return [css(".end").fontWeight, css(".left b").color === css(".account").color]; }))`));
   expect(looks).toEqual([["400", true], ["400", false], ["400", false], ["400", false], ["400", false], ["400", false]]);
+});
+
+limitsTest("from the M4's file to the row: a key that ends in 15 days sets the date and the place of a credit that ends in 30", async (s) => {
+  const dir = mkdtempSync(join(tmpdir(), "credits-row-")), path = join(dir, "vendors-m4.json");
+  try {
+    const credit = (id: string, days: number) => ({ id, service: "OpenAI", account: "harbor.example", files: [id + ".env"], usd: 200, granted: creditAt(-9), expires: creditAt(days) });
+    writeFileSync(path, JSON.stringify({ api: { observed_at: creditAt(0), first: null, spent: [], ends: [{ file: "late.env", expires: creditAt(15) }], credits: [credit("soon", 20), credit("late", 30)] } }));
+    const api = (await creditsSource(path, join(dir, "spend"))(LIMITS_NOW))!;
+    withCredits(s, api.credits);
+    await shared.goto(s.url);
+    const { rows } = await creditsView((m) => m.rows.length === 2), head = "OpenAI harbor.example $200 left of $200 until ";
+    expect(rows.map((r) => r.text)).toEqual([`${head}${creditDate(15)}, key`, head + creditDate(20)]);
+  } finally { rmSync(dir, { recursive: true }); }
 });
 
 // CI's Linux Chrome has a wider font than ours: the rows must hold in both.
