@@ -4,7 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Spool } from "../../src/drain/spool";
 
-test.each(["insert", "poll"])("SIGTERM during %s finishes pending work without another pop", async phase => {
+test.each([
+  ["SIGTERM", "insert", "daemon"],
+  ["SIGTERM", "poll", "daemon"],
+  ["SIGINT", "insert", "daemon"],
+  ["SIGINT", "insert", "--once"],
+  ["SIGINT", "poll", "--once"],
+] as const)("%s during %s in %s finishes pending work without another pop", async (signal, phase, mode) => {
   const dir = mkdtempSync(join(tmpdir(), "drain-stop-"));
   const spool = new Spool(dir);
   if (phase === "insert") spool.append([{ id: 1 }]);
@@ -17,23 +23,29 @@ test.each(["insert", "poll"])("SIGTERM during %s finishes pending work without a
       if (poll) polls++;
       else stored += (await req.text()).trim().split("\n").length;
       if (polls + stored === 1) {
-        child.kill("SIGTERM");
+        child.kill(signal);
         await Bun.sleep(100);
       }
       return poll ? Response.json(polls === 1 ? page : []) : new Response("");
     },
   });
-  const child = Bun.spawn([process.execPath, join(import.meta.dir, "../../src/drain/main.ts")], {
+  const args = mode === "--once" ? [mode] : [];
+  const child = Bun.spawn([process.execPath, join(import.meta.dir, "../../src/drain/main.ts"), ...args], {
     env: {
       PATH: process.env.PATH, TOKENLAYER_ENV_FILES: "/dev/null", TOKENLAYER_STATE_DIR: dir,
       CLIPROXY_MGMT_KEY: "synthetic", TOKENLAYER_HUB_URL: server.url.href, CLICKHOUSE_URL: server.url.href,
     },
-    stdout: "ignore", stderr: "ignore", timeout: 20_000, killSignal: "SIGKILL",
+    stdout: "pipe", stderr: "pipe", timeout: 20_000, killSignal: "SIGKILL",
   });
   try {
-    expect(await child.exited).toBe(0);
+    const code = await child.exited;
     expect(polls).toBe(phase === "insert" ? 0 : 1);
     expect(stored + spool.batches().flatMap(b => b.rows).length).toBe(phase === "insert" ? 1 : page.length);
+    const summary = phase === "insert" ? "drained=0 inserted=1 spooled=0" : "drained=1000 inserted=0 spooled=1000";
+    expect(await new Response(child.stdout).text()).toContain(`${summary} rejected=0`);
+    const missed = mode === "--once" && phase === "insert";
+    expect(code).toBe(missed ? 1 : 0);
+    expect(await new Response(child.stderr).text()).toBe(missed ? "tokenlayer-drain: stopped before polling the usage queue\n" : "");
   } finally {
     await server.stop(true);
     rmSync(dir, { recursive: true, force: true });

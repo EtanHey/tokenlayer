@@ -42,7 +42,9 @@ if (!release) {
 }
 process.once("exit", release);
 
+let polled = false;
 const opts = {
+  onPoll: () => { polled = true; },
   stopping: false,
   hubUrl: env.TOKENLAYER_HUB_URL ?? "http://127.0.0.1:8317",
   mgmtKey,
@@ -58,6 +60,10 @@ do {
   const started = Date.now();
   try {
     const r = await drainOnce(opts);
+    if (once && opts.stopping && !polled) {
+      writeErr("tokenlayer-drain: stopped before polling the usage queue");
+      process.exitCode = 1;
+    }
     if (r.drained || r.inserted || r.spooled || r.rejected) {
       writeOut(`${new Date().toISOString()} drained=${r.drained} inserted=${r.inserted} spooled=${r.spooled} rejected=${r.rejected}`);
     }
