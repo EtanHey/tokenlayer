@@ -1,6 +1,5 @@
 // The Routing page and the account cards say the rule that really runs. Every state here goes through the controller's
-// real plan(), is written to a stand-in hub, and comes back through the real /api/state, /api/accounts and /api/overview;
-// the sentences are then compared with what the plan did. A change of the rule breaks these tests, not the page.
+// real plan(), is written to a stand-in hub, and comes back through the real /api/state, /api/accounts, /api/overview and /api/routing-page.
 // All times are relative to now.
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -13,11 +12,10 @@ import { fakeHub, models as three, observed, state } from "../fable/fixtures";
 
 const globals = { Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, RegExp, isNaN, isFinite, Promise, Error, setTimeout, clearTimeout };
 const routing: any = createContext({ ...globals }), usage: any = createContext({ ...globals });
-runInContext(readFileSync("src/dashboard/model-families.js", "utf8"), routing);
-runInContext(readFileSync("src/dashboard/routing.js", "utf8"), routing);
+runInContext(readFileSync("src/dashboard/route.js", "utf8"), routing);
 runInContext(readFileSync("src/dashboard/model-families.js", "utf8"), usage);
 runInContext(overviewSource(readFileSync("src/dashboard/overview.js", "utf8")), usage);
-const { RT } = routing, { TL } = usage;
+const { TLRoute: R } = routing, { TL } = usage;
 
 const [FABLE, OPUS, SONNET] = three as [string, string, string], FABLE1 = "claude-fable-5-1", OPUS5 = "claude-opus-5";
 const five = [FABLE, FABLE1, OPUS, OPUS5, SONNET];
@@ -57,24 +55,28 @@ async function read(scene: Scene = {}) {
   // `saved`: the mode in the file the page reads. plan() refuses "auto", so the routing itself is always partition's or off's.
   writeFileSync(dir + "/state.json", JSON.stringify({ ...s, mode: scene.saved ?? s.mode }));
   const handle = createHandler({ hub, path: dir + "/state.json", events: dir + "/events.jsonl", logins: ["fixture"], origin: "https://dash.test",
-    secret: "s", ch: { queryJSON: async () => [] } as any });
+    secret: "s", averageWeek: false, t3Threads: () => new Map(), ch: { queryJSON: async () => [] } as any });
   const get = async (path: string) => (await handle(new Request("https://dash.test" + path, { headers: { "Tailscale-User-Login": "fixture" } }))).json();
   const st = await get("/api/state"), asked: string[] = [], history = hub.lastWeekly;
   // Only what /api/accounts itself asks of the history: /api/state goes through the controller's own observe().
   if (history) hub.lastWeekly = (c: Observation) => (asked.push(c.id), history(c));
   const accounts = await get("/api/accounts"), overview = await get("/api/overview");
   // What the plan does, per model: the highest-priority account that is not told to refuse it.
-  const goes = Object.fromEntries(models.map((m) => [m, ["a", "b"].filter((id) => allowed(models, p.desired[id]!).includes(m))
-    .sort((x, y) => (p.desired[y]!.priority ?? 0) - (p.desired[x]!.priority ?? 0))[0]]));
-  const words = (over: any = {}, accts = accounts) => ({
-    now: RT.nowLine({ applied: st.applied, mode: st.state.mode, split: st.state.fableSplit, limits: st.state.thresholds, accounts: accts,
-      fableAccount: st.state.fableAccount, labelOf: (e: string) => e, now, read: { current: true }, ...over }) as string,
-    lanes: RT.lanesNow(accts, "a", (e: string) => e, RT.ruleNow(over.split ?? st.state.fableSplit, accts))
-      .map((l: any) => l.groups.map((g: any) => g.name + (g.from ? " from " + g.from : ""))),
+  const ranked = (m: string) => ["a", "b"].filter(id => allowed(models, p.desired[id]!).includes(m))
+    .sort((x, y) => (p.desired[y]!.priority ?? 0) - (p.desired[x]!.priority ?? 0));
+  const goes = Object.fromEntries(models.map(m => [m, ranked(m)[0]]));
+  // The hub skips unavailable models even when the controller left them in the catalog.
+  const available = (m: string) => ranked(m).find(id => {
+    const c = accounts[id === "a" ? 0 : 1];
+    return !c.order.out && !(c.order.fable && m.startsWith("claude-fable-")) &&
+      !c.cooldowns.some((p: any) => (!p.model_key || p.model_key === m) && Date.parse(p.retry_at) > now);
   });
+  hub.lastWeekly = history;
+  const page = R.usable(await get("/api/routing-page"));
+  const { order } = page, serves = page.accounts.map((c: any) => c.serves);
+  const expected = s.fableSplit === "fable-on-a" ? "split" : accounts.some((c: any) => c.order.week || c.order.five) ? "reset" : "no-clock";
+  expect(order.when).toBe(expected);
   const cards = (overview.accounts as any[]).map((c) => TL.servesWords(c, overview.routing, overview.accounts));
-  const when = (h: number) => { const t = now + h * H; return RT.dayLong(t) === RT.dayLong(now) ? RT.hm(t) + " today"
-    : new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", weekday: "short" }).format(t) + " " + RT.hm(t); };
   // Whether an account can take a model at all, by plan() itself: asked beside a healthy account that the rule puts second
   // for that model (under the reset order, one whose week resets much later). One model at a time: the fixed split
   // keeps a cooled Fable model where it is while another Fable model can go.
@@ -94,7 +96,7 @@ async function read(scene: Scene = {}) {
     const other = q.desired.healthy!, own = q.desired[id]!, serves = (f: any) => allowed([m], f).length > 0;
     return serves(own) && (!serves(other) || own.priority! > other.priority!);
   };
-  return { st, accounts, goes, words, cards, when, can, asked, now0: now, ...words() };
+  return { st, accounts, goes, available, cards, can, asked, now0: now, order, serves, page };
 }
 const all = (id: string) => ({ [FABLE]: id, [OPUS]: id, [SONNET]: id });
 
@@ -102,116 +104,113 @@ test("normal: everything is on the account whose week resets first, whichever ac
   for (const [first, other, ha, hb] of [["a", "b", 24, 48], ["b", "a", 48, 24]] as const) {
     const r = await read({ set: (a, b) => { a.week(ha); b.week(hb); } });
     expect(r.goes).toEqual(all(first));
-    expect(r.now).toBe(`Now: normal. Everything is on ${first}, whose week resets first (${r.when(24)}).`);
-    expect(r.lanes).toEqual(first === "a" ? [["Every model"], []] : [[], ["Every model"]]);
+    expect(r.serves).toEqual(first === "a" ? ["all", "none"] : ["none", "all"]);
+    expect(R.reason(r.page, r.page.accounts[first === "a" ? 0 : 1], r.now0)).toBe("its week ends first");
     expect(r.cards[first === "a" ? 0 : 1]).toBe("Serves every Claude model first");
     expect(r.cards[first === "a" ? 1 : 0]).toBe(`Next in line after ${first}`);
-    expect(other).not.toBe(first);
+    expect(r.page.accounts[first === "a" ? 1 : 0].name).toBe(other);
   }
 });
 
-test("when every model rests on the earlier account, the line puts everything on the other", async () => {
+test("when every model rests on the earlier account, the cards put everything on the other", async () => {
   const r = await read({ set: (a, b) => {
     a.week(24); b.week(48);
     for (const model of three) a.cool(model, 2);
   } });
   expect(r.goes).toEqual(all("b"));
-  expect(r.now).toStartWith("Now: everything is on b.");
+  expect(r.serves).toEqual(["none", "all"]);
 });
 
-test("a high weekly or Fable meter moves nothing under the reset order, and the line does not call it out", async () => {
+test("a high weekly or Fable meter moves nothing under the reset order", async () => {
   const r = await read({ set: (a, b) => { a.week(24); a.used(0.97, "allowed_warning"); b.week(48);
     a.c.model_quotas![FABLE]!.signals![prefix + "7d_oi-Utilization"] = "1"; } });
   expect(r.goes).toEqual(all("a"));
-  expect(r.now).toBe(`Now: normal. Everything is on a, whose week resets first (${r.when(24)}).`);
+  expect(r.serves).toEqual(["all", "none"]);
 });
 
 test("equal weeks: the five-hour limit decides, then the Fable account", async () => {
   const five = await read({ set: (a, b) => { a.week(24); b.week(24); a.five(4); b.five(1); } });
+  expect(five.serves).toEqual(["none", "all"]);
   expect(five.goes).toEqual(all("b"));
-  expect(five.now).toBe(`Now: normal. Everything is on b, whose five-hour limit resets first (${five.when(1)}); both weeks reset at the same time.`);
   const tie = await read({ set: (a, b) => { a.week(24); b.week(24); } });
   expect(tie.goes).toEqual(all("a"));
-  expect(tie.now).toBe("Now: normal. Everything is on a, the Fable account; both accounts reset at the same time.");
+  expect(tie.serves).toEqual(["all", "none"]);
   const only = await read({ set: (_a, b) => b.week(24) });
   expect(only.goes).toEqual(all("b"));
-  expect(only.now).toBe(`Now: normal. Everything is on b, the only account with a known weekly reset (${only.when(24)}).`);
+  expect(only.serves).toEqual(["none", "all"]);
 });
 
-test("one model's quota is used: only that model moves, with its reason", async () => {
+test("one model's quota is used: only that model moves", async () => {
   const fable = await read({ set: (a, b) => { a.week(24); a.fableOut(20); b.week(48); } });
   expect(fable.goes).toEqual({ [FABLE]: "b", [OPUS]: "a", [SONNET]: "a" });
-  expect(fable.now).toBe(`Now: a is out of Fable until ${fable.when(20)}, so Fable is on b. Everything else is on a, whose week resets first (${fable.when(24)}).`);
-  expect(fable.lanes).toEqual([["Opus, Sonnet"], ["Fable from a"]]);
+  expect(fable.serves).toEqual([["Opus", "Sonnet"], ["Fable"]]);
+  expect(fable.page.accounts[0].fable_until).toBe(fable.now0 + 20 * H);
   expect(fable.cards).toEqual(["Serves Opus and Sonnet only", "Serves Fable first; next in line after a for Opus and Sonnet"]);
   const opus = await read({ set: (a, b) => { a.week(48); b.week(24); b.cool(OPUS, 2); } });
   expect(opus.goes).toEqual({ [FABLE]: "b", [OPUS]: "a", [SONNET]: "b" });
-  expect(opus.now).toBe(`Now: b is out for Opus until ${opus.when(2)}, so Opus is on a. Everything else is on b, whose week resets first (${opus.when(24)}).`);
-  // Both refuse Fable: the plan leaves it where it is, and the line does not call that normal.
+  expect(opus.serves).toEqual([["Opus"], ["Fable", "Sonnet"]]);
+  // Both refuse Fable: the plan leaves it where it is, and neither card claims it.
   const both = await read({ set: (a, b) => { a.week(24); a.fableOut(20); b.week(48); b.fableOut(40); } });
   expect(both.goes).toEqual(all("a"));
-  expect(both.now).toBe(`Now: everything is on a, whose week resets first (${both.when(24)}). a is out of Fable until ${both.when(20)}, and b can't take it now.`);
+  expect(both.serves).not.toContain("all");
 });
 
-test("Fable refused on the account's own snapshot: said from the controller's evidence, with no made-up time", async () => {
+test("Fable refused on the account's own snapshot: the controller reports the refusal", async () => {
   // The refusal sits on the account's own snapshot only; the Fable meter the page draws says nothing of it.
   const r = await read({ set: (a, b) => { a.week(24); b.week(48); a.c.model_quotas = {}; a.c.quota!.signals![prefix + "7d_oi-Status"] = "rejected"; } });
   expect(r.goes).toEqual({ [FABLE]: "b", [OPUS]: "a", [SONNET]: "a" });
-  expect(r.now).toBe(`Now: a is out of Fable, so Fable is on b. Everything else is on a, whose week resets first (${r.when(24)}).`);
-  // The evidence is gone from the answer: the move is said, no cause is made up.
-  const bare = r.accounts.map((c: any) => ({ ...c, order: { ...c.order, fable: false } }));
-  expect(r.words({}, bare).now).toStartWith("Now: Fable is on b. The hub moved it off a; its current readings don't say why. Everything else is on a,");
+  expect(r.accounts[0].order.fable).toBe(true);
 });
 
-test("a family in two places is named by its models, on the now line, the lanes and the cards", async () => {
+test("a family in two places is named by its models, on the routing and overview cards", async () => {
   const opus = await read({ models: five, set: (a, b) => { a.week(24); b.week(48); a.cool(OPUS, 2); } });
   expect(opus.goes).toEqual({ [FABLE]: "a", [FABLE1]: "a", [OPUS]: "b", [OPUS5]: "a", [SONNET]: "a" });
-  expect(opus.now).toBe(`Now: a is out for Opus 5.5 until ${opus.when(2)}, so Opus 5.5 is on b. Everything else is on a, whose week resets first (${opus.when(24)}).`);
-  expect(opus.lanes).toEqual([["Opus 5, Sonnet, Fable"], ["Opus 5.5 from a"]]);
+  expect(opus.serves).toEqual([["Fable", "Opus 5", "Sonnet"], ["Opus 5.5"]]);
   expect(opus.cards).toEqual(["Serves Fable, Opus 5 and Sonnet only", "Serves Opus 5.5 first; next in line after a for Fable, Opus 5 and Sonnet"]);
   const fable = await read({ models: five, set: (a, b) => { a.week(24); b.week(48); a.cool(FABLE1, 2); } });
-  expect(fable.now).toStartWith(`Now: a is out for Fable 5.1 until ${fable.when(2)}, so Fable 5.1 is on b. Everything else is on a,`);
+  expect(fable.serves[1]).toEqual(["Fable 5.1"]);
   // Fable is refused on a, and b can take only one of the two.
   const part = await read({ models: five, set: (a, b) => { a.week(24); b.week(48); a.fableOut(20); b.cool(FABLE, 2); } });
-  expect(part.now).toBe(`Now: a is out of Fable until ${part.when(20)}, so Fable 5.1 is on b. Everything else is on a, whose week resets first (${part.when(24)}). a is out of Fable until ${part.when(20)}, and b can't take Fable 5.2 now.`);
+  expect(part.serves[1]).toContain("Fable 5.1");
   const split = await read({ split: "fable-on-a", models: five, set: (_a, b) => b.cool(OPUS, 2) });
-  expect(split.now).toBe(`Now: b is out for Opus 5.5 until ${split.when(2)}, so Opus 5.5 is on a; Opus 5 and Sonnet stay on b.`);
+  expect(split.serves[0]).toContain("Opus 5.5");
   // The fixed split moves Fable only as a whole.
   const stuck = await read({ split: "fable-on-a", models: five, set: (a) => a.cool(FABLE1, 2) });
   expect(new Set([stuck.goes[FABLE], stuck.goes[FABLE1]])).toEqual(new Set(["a"]));
-  expect(stuck.now).toBe(`Now: Fable is on a, everything else on b. a is out for Fable 5.1 until ${stuck.when(2)}; Fable moves only when every Fable model is out.`);
 });
 
 test("the fixed split with a limit on each side: the two limits as they are, never 'both accounts are out'", async () => {
   const r = await read({ split: "fable-on-a", set: (a, b) => { a.week(24); a.used(0.2); a.fableOut(20); b.week(48); b.used(0.96); } });
   expect(r.goes).toEqual(all("b"));
   expect([r.can("a", OPUS), r.can("a", FABLE)]).toEqual([true, false]);
-  expect(r.now).toBe(`Now: a is out of Fable until ${r.when(20)}, and b has used 96% of its week (resets ${r.when(48)}). Everything goes to b first.`);
   // a over the early limit too, and allowed: Fable's refusal is what stops Fable, the account is not out.
   const over = await read({ split: "fable-on-a", set: (a, b) => { a.week(24); a.used(0.96); a.fableOut(20); b.week(48); } });
-  expect(over.now).toStartWith(`Now: a is out of Fable until ${over.when(20)} and has used 96% of its week`);
+  expect(over.page.accounts[0].out).toBeNull();
   const both = await read({ split: "fable-on-a", set: (a, b) => { a.week(24); a.used(1); b.week(48); b.used(1); } });
-  expect(both.now).toBe(`Now: both accounts are out (a until ${both.when(24)}, b until ${both.when(48)}). Everything tries b first.`);
+  expect(both.serves).not.toContain("all");
 });
 
-test("two limits on one account: the time that is said is never before the last of them ends", async () => {
+test("two limits on one account: the account pause and Fable reset have separate ends", async () => {
   // a's whole account cools down for an hour, and Fable is refused until hour 20: a is back in an hour, Fable is not.
   const cooled = (a: Tools, b: Tools) => { a.week(24); a.fableOut(20); a.cool(null, 1); b.week(48); };
   const split = await read({ split: "fable-on-a", set: cooled });
-  expect(split.now).toBe(`Now: a is out until ${split.when(1)} and out of Fable until ${split.when(20)}, so Fable is on b.`);
   expect([split.can("a", OPUS, split.now0 + H), split.can("a", FABLE, split.now0 + H), split.can("a", FABLE, split.now0 + 20 * H)]).toEqual([true, false, true]);
   const reset = await read({ set: cooled });
-  expect(reset.now).toBe(`Now: a is out until ${reset.when(1)} and out of Fable until ${reset.when(20)}, so everything is on b.`);
+
+  for (const r of [split, reset]) {
+    expect(r.page.accounts[0].out).toEqual({ why: "paused", until: r.now0 + H });
+    expect(r.page.accounts[0].fable_until).toBe(r.now0 + 20 * H);
+  }
   // The account's own limit ends last: its time covers Fable too.
   const longer = await read({ split: "fable-on-a", set: (a, b) => { cooled(a, b); a.cool(null, 30); } });
-  expect(longer.now).toBe(`Now: a is out until ${longer.when(30)}, so Fable is on b.`);
+  expect(longer.page.accounts[0].out.until).toBe(longer.now0 + 30 * H);
   // The split's own early limit holds Fable back after the refusal ends.
   const early = await read({ split: "fable-on-a", set: (a, b) => { a.week(24); a.used(0.96); a.fableOut(20); b.week(48); } });
-  expect(early.now).toBe(`Now: a is out of Fable until ${early.when(20)} and has used 96% of its week (resets ${early.when(24)}), so Fable is on b.`);
+  expect(early.page.accounts[0].week).toBe(early.now0 + 24 * H);
   const both = await read({ split: "fable-on-a", set: (a, b) => { cooled(a, b); b.used(1); } });
-  expect(both.now).toBe(`Now: a is out until ${both.when(1)} and out of Fable until ${both.when(20)}, and b is out until ${both.when(48)}. Everything tries b first.`);
+  expect(both.serves).not.toContain("all");
   const bothReset = await read({ set: (a, b) => { cooled(a, b); b.used(1); } });
-  expect(bothReset.now).toBe(`Now: a is out until ${bothReset.when(1)} and out of Fable until ${bothReset.when(20)}, and b is out until ${bothReset.when(48)}. Everything tries a first.`);
+  for (const r of [both, bothReset]) expect(r.page.accounts[1].out.until).toBe(r.now0 + 48 * H);
 });
 
 test("an old Fable refusal is not the reason now: the controller counts one for five minutes", async () => {
@@ -219,40 +218,45 @@ test("an old Fable refusal is not the reason now: the controller counts one for 
   const set = (a: Tools, b: Tools) => { a.week(24); a.fableOut(20); a.readAgo(30); b.week(48); b.used(1); };
   for (const split of ["reset-first", "fable-on-a"] as const) {
     const r = await read({ split, set });
+    expect(r.accounts[0].order.fable).toBe(false);
     expect(r.accounts[0].fable.held).toBe(true);
     expect(r.goes).toEqual(all("a"));
     expect(r.can("a", FABLE)).toBe(true);
-    expect(r.now).toBe(split === "reset-first" ? `Now: everything is on a, whose week resets first (${r.when(24)}). b is out until ${r.when(48)}, so it can't take over.`
-      : `Now: b is out until ${r.when(48)}, so everything is on a.`);
+    expect(r.serves).toEqual(["all", "none"]);
   }
+});
+
+test("a model pause does not extend a weekly stop, and an expired pause blocks nothing", async () => {
+  const r = await read({ set: (a, b) => { a.week(1); a.used(1); a.cool(OPUS, 2); b.week(48); b.cool(null, -1); } });
+  expect(r.page.accounts[0].out).toEqual({ why: "empty", until: r.now0 + H });
+  expect(r.serves).toEqual(["none", "all"]);
 });
 
 test("one account out, and both out", async () => {
   const first = await read({ set: (a, b) => { a.week(24); a.used(1); b.week(48); } });
   expect(first.goes).toEqual(all("b"));
-  expect(first.now).toBe(`Now: a is out until ${first.when(24)}, so everything is on b.`);
-  expect(first.lanes).toEqual([[], ["Every model from a"]]);
+  expect(first.page.accounts[0].out).toEqual({ why: "empty", until: first.now0 + 24 * H });
+  expect(first.serves).toEqual(["none", "all"]);
   const second = await read({ set: (a, b) => { a.week(24); b.week(48); b.used(1); } });
   expect(second.goes).toEqual(all("a"));
-  expect(second.now).toBe(`Now: everything is on a, whose week resets first (${second.when(24)}). b is out until ${second.when(48)}, so it can't take over.`);
+  expect(second.serves).toEqual(["all", "none"]);
   const both = await read({ set: (a, b) => { a.week(48); a.used(1); b.week(24); b.used(1); } });
   expect(both.goes).toEqual(all("b"));
-  expect(both.now).toBe(`Now: both accounts are out (b until ${both.when(24)}, a until ${both.when(48)}). Everything tries b first.`);
-  // A cooldown on an account with no weekly reading: out, but no time, since its week may hold it back for longer.
+  expect(both.serves).toEqual(["none", "none"]);
+  // A cooldown still counts without a weekly reading.
   const unread = await read({ set: (a, b) => { a.week(24); b.cool(null, 1); b.c.quota = null; } });
+  expect(unread.page.accounts[1].out.why).toBe("paused");
   expect(unread.goes).toEqual(all("a"));
-  expect(unread.now).toBe(`Now: everything is on a, the only account with a known weekly reset (${unread.when(24)}). b is out, so it can't take over.`);
 });
 
-test("no reset time known: the plan falls back to the fixed split, and the line opens with that", async () => {
+test("no reset time known: the plan falls back to the fixed split, and the order says so", async () => {
   const r = await read();
   expect(r.goes).toEqual({ [FABLE]: "a", [OPUS]: "b", [SONNET]: "b" });
-  expect(r.now).toBe("Now: no reset time is known, so Fable is on a and everything else on b.");
-  expect(r.lanes).toEqual([["Fable"], ["Opus, Sonnet"]]);
+  expect(r.serves).toEqual([["Fable"], ["Opus", "Sonnet"]]);
   expect(r.cards).toEqual(["Serves Fable only", "Serves Opus and Sonnet first; next in line after a for Fable"]);
   const out = await read({ set: (_a, b) => b.cool(null, 2) });
+  expect(out.page.accounts[1].out.until).toBe(out.now0 + 2 * H);
   expect(out.goes).toEqual(all("a"));
-  expect(out.now).toBe(`Now: no reset time is known, so Fable goes to a first and everything else to b first. b is out until ${out.when(2)}, so everything is on a.`);
 });
 
 test("the stored weekly history does not count in partition mode, as for the controller: no call, no clock, no spill", async () => {
@@ -263,8 +267,7 @@ test("the stored weekly history does not count in partition mode, as for the con
   for (const history of [async (c: Observation) => past(c), async () => { throw Error("store down"); }]) {
     const r = await read({ history, set: idle });
     expect(r.goes).toEqual({ [FABLE]: "a", [OPUS]: "b", [SONNET]: "b" });
-    expect(r.now).toBe("Now: no reset time is known, so Fable is on a and everything else on b.");
-    expect(r.lanes).toEqual([["Fable"], ["Opus, Sonnet"]]);
+    expect(r.serves).toEqual([["Fable"], ["Opus", "Sonnet"]]);
     expect(r.accounts.map((c: any) => c.order)).toEqual([none, none]);
     expect(r.asked).toEqual([]);
   }
@@ -272,7 +275,6 @@ test("the stored weekly history does not count in partition mode, as for the con
   const live = await read({ history: async () => { throw Error("not asked"); }, set: (a, b) => { a.week(48); b.week(24); } });
   expect(live.asked).toEqual([]);
   expect(live.accounts.map((c: any) => c.order.week)).toEqual([48, 24].map((h) => live.now0 + h * H));
-  expect(live.now).toBe(`Now: normal. Everything is on b, whose week resets first (${live.when(24)}).`);
   // The older modes still read it; there too a failed read is no history.
   for (const mode of ["auto", "manual"]) {
     const kept = await read({ saved: mode, history: async (c) => past(c), set: idle });
@@ -283,20 +285,19 @@ test("the stored weekly history does not count in partition mode, as for the con
   }
 });
 
-test("a server that does not send the reset times: the page says who serves, and that it cannot say why", async () => {
+test("without reset times the order names the fallback and the cards still name the models", async () => {
   const r = await read();
-  expect(r.words({}, r.accounts.map((c: any) => ({ ...c, order: undefined }))).now)
-    .toBe("Now: Fable is on a, Opus and Sonnet are on b. The reset times could not be read, so this page can't say why.");
+  expect(R.orderWords(r.order, r.now0).since).toContain("no reset time is known now");
+  expect(r.serves).toEqual([["Fable"], ["Opus", "Sonnet"]]);
 });
 
 test("the fixed split set by hand keeps its own words, also when it moves before a limit is full", async () => {
   const r = await read({ split: "fable-on-a", set: (a, b) => { a.week(24); b.week(48); } });
   expect(r.goes).toEqual({ [FABLE]: "a", [OPUS]: "b", [SONNET]: "b" });
-  expect(r.now).toBe("Now: normal. Fable is on a, everything else on b.");
-  expect(RT.ruleLine("fable-on-a", "a", "b")).toBe("Automatic: Fable goes to a first, everything else to b first. When one runs out, the other takes over.");
+  expect(R.orderWords(r.order, r.now0).name).toBe("Fable split");
   const near = await read({ split: "fable-on-a", set: (a, b) => { a.week(24); b.week(48); b.used(0.96); } });
+  expect(near.serves).toEqual(["all", "none"]);
   expect(near.goes).toEqual(all("a"));
-  expect(near.now).toBe(`Now: b has used 96% of its week (resets ${near.when(48)}), so everything is on a.`);
 });
 
 test("a saved state without the setting: the page says the rule the controller takes for it", async () => {
@@ -305,43 +306,34 @@ test("a saved state without the setting: the page says the rule the controller t
   const none = await read({ set, store: (s) => { delete s.fableSplit; delete s.requested.fableSplit; } });
   expect(none.goes).toEqual(all("a"));
   expect(none.st.state.fableSplit).toBe("reset-first");
-  expect(none.now).toBe(`Now: normal. Everything is on a, whose week resets first (${none.when(24)}).`);
-  // A server that does not send the field at all: who serves is known, why is not.
-  expect(none.words({ split: undefined }).now).toBe("Now: everything is on a. The hub did not say which rule it uses, so this page can't say why.");
-  expect(RT.ruleLine(undefined, "a", "b")).toBe("Automatic: the hub did not say which rule it uses.");
-  expect(RT.powerWords(true, undefined, null, "a", "b")).toBe("The hub did not say which rule this turns on.");
+  expect(R.orderWords(none.order, none.now0).name).toBe("Soonest reset goes first");
 });
 
 test("off behaves as before, and the dialog describes the rule that will run", async () => {
   const off = await read({ mode: "off", set: (a, b) => { a.week(24); b.week(48); } });
   expect(off.st.applied).toBe("OFF");
-  expect(off.now).toBe("Now: the split is off, so both accounts serve every model.");
   expect(off.cards).toEqual(Array(2).fill("Serves all Claude models by priority"));
   // Turning it on: the same accounts through the plan it will run.
   const on = await read({ set: (a, b) => { a.week(24); b.week(48); } });
   expect(on.goes).toEqual(all("a"));
-  const reset = "everything goes to the account whose week resets first. When it runs out, the other takes over.";
-  expect(RT.ruleLine(off.st.state.fableSplit, "a", "b", true)).toBe("When on: " + reset);
-  expect(RT.powerWords(true, off.st.state.fableSplit, RT.ruleNow("reset-first", off.accounts), "a", "b"))
-    .toBe("Everything will go to the account whose week resets first. When it runs out, the other takes over.");
-  expect(RT.powerWords(true, "reset-first", "no-clock", "a", "b")).toEndWith("No reset time is known now. Until one is, Fable goes to a first and everything else to b first.");
-  expect(RT.powerWords(false, "reset-first", "reset", "a", "b")).toBe("Every model will use both accounts at normal priority. The account whose week resets first will no longer go first.");
+  expect(off.order.off).toBe(true);
+  expect(R.question(off.order)).toBe("Everything will go to the account whose week resets first. When it runs out, the other takes over.");
+  expect(R.question(on.order)).toBe("Every model will use both accounts at normal priority. The account whose week resets first will no longer go first.");
 });
 
 test("a routing that is on but still holds old sessions says so, with what holds it back", async () => {
   const set = (a: Tools, b: Tools) => { a.week(24); b.week(48); };
-  const notice = (r: any) => RT.noticeWords(r.st.applied, r.st.reason);
+  const notice = (r: any) => r.order.notice ?? "";
   expect(notice(await read({ set }))).toBe("");
   const reload = { from: "b", to: "a", retryAt: 0, failures: 0 };
-  const waiting = "Sessions that are already open may stay on their old account for now: the hub has not released them yet.";
+  const waiting = "Sessions that are already open may stay on their old account for now.";
   expect(notice(await read({ set, reload }))).toBe(waiting);
   const held = await read({ set, reload: { ...reload, failures: 1, heldBack: "routing reload held back: a hub upgrade is unfinished" } });
   expect(held.st.applied).toBe("ON");
   expect(notice(held)).toBe(waiting + " The hub says: routing reload held back: a hub upgrade is unfinished.");
-  expect(RT.noticeWords("UNKNOWN", "routing not confirmed")).toBe("The hub says: routing not confirmed");
 });
 
-test("over many states, the rule line, the now line, the lanes and the cards all match the plan", async () => {
+test("over many states, the order and cards all match the plan", async () => {
   const states: ((t: Tools) => void)[] = [() => {}, (t) => t.used(0.97, "allowed_warning"), (t) => t.used(1), (t) => t.cool(null, 1), (t) => t.fableOut(10),
     (t) => t.cool(OPUS, 3), (t) => t.cool(FABLE1, 3), (t) => { t.fableOut(10); t.readAgo(30); },
     // Two limits on one account, either one ending last.
@@ -349,51 +341,18 @@ test("over many states, the rule line, the now line, the lanes and the cards all
     (t) => { t.used(0.97, "allowed_warning"); t.fableOut(10); }, (t) => { t.cool(null, 1); t.used(0.97, "allowed_warning"); }];
   const NAMES: Record<string, string[]> = { Fable: [FABLE, FABLE1], "Fable 5.2": [FABLE], "Fable 5.1": [FABLE1], Opus: [OPUS, OPUS5], "Opus 5.5": [OPUS], "Opus 5": [OPUS5], Sonnet: [SONNET], "Every model": five };
   const ids = (list: string) => list.split(/, | and /).flatMap((n) => { if (!NAMES[n]) throw Error("unknown name " + n); return NAMES[n]!; });
-  let seen = 0, timedClauses = 0;
+  let seen = 0;
   for (const split of ["reset-first", "fable-on-a"] as const) for (const [wa, wb] of [[24, 48], [48, 24], [null, null]] as const)
     for (const sa of states) for (const sb of states) {
       const r = await read({ split, models: five, set: (a, b) => { if (wa) a.week(wa); if (wb) b.week(wb); sa(a); sb(b); } });
-      // The no-clock lead says the fixed split's homes; what follows it says where things are.
-      const text = r.now.replace(/^Now: no reset time is known, so Fable goes.*?everything else to \w first\. /, "Now: ");
-      const tag = `${split} ${wa}/${wb} ${states.indexOf(sa)}/${states.indexOf(sb)}: ${r.now}`, check = (got: unknown, want: unknown) => expect([tag, got]).toEqual([tag, want]);
-      const timed = split === "reset-first" && r.accounts.some((c: any) => c.order.week !== null);
-      check(RT.ruleNow(split, r.accounts), timed ? "reset" : split === "reset-first" ? "no-clock" : "split");
-      // Every state here has a visible cause, so the page never has to say it does not know, and never says "not confirmed".
-      check(/don't say why|can't say why|not confirmed/.test(r.now), false);
-      // "everything is on X" (or "tries X") only when the plan sends every model there, and always then under the reset order.
-      const one = new Set(Object.values(r.goes)).size === 1 ? r.goes[FABLE] : null;
-      const said = /(?:[Ee]verything (?:is on|tries|goes to)) (\w)\b/.exec(text)?.[1] ?? null;
-      if (timed || said) check(said, one);
-      // "Opus 5.5 is on X": exactly there, and the name covers no model that is elsewhere.
-      for (const [, list, id] of text.matchAll(/((?:Fable|Opus|Sonnet)[\w. ,]*?) (?:is|are|stays?) on (\w)\b/g)) for (const m of ids(list!)) check([m, r.goes[m]], [m, id]);
-      // An account that serves a model, or could by plan(), is never called out; nor is it out of a model it can take.
-      const both = /[Bb]oth accounts are out/.test(r.now);
-      for (const id of ["a", "b"]) {
-        const able = five.filter((m) => r.can(id, m));
-        if (both || new RegExp(`\\b${id} is out(?! of| for)`).test(r.now)) check([id, able], [id, []]);
-        if (new RegExp(`\\b${id} is out of Fable`).test(r.now)) check([id, able.filter((m) => /fable/.test(m))], [id, []]);
-        for (const [, list] of r.now.matchAll(new RegExp(`\\b${id} is out for ([\\w. ,]+?)(?= until|, so|, and|;|\\. )`, "g"))) check([id, ids(list!).filter((m) => able.includes(m))], [id, []]);
-      }
-      // The last time said of an account is when the models the sentence is about can go there again, by plan(), and not a
-      // minute sooner. A clause that ends in a limit with no known end promises nothing.
-      for (const id of ["a", "b"]) {
-        const [, clause] = new RegExp(`\\b${id} ((?:is out|has used) .*?|until .*?)(?=, so |, but |, and [ab] |, [ab] until |;|\\)\\. |\\. |\\.$)`).exec(text) ?? [];
-        if (!clause || !/(?:until [\w: ]+|\(resets [^)]+\))$/.test(clause)) continue;
-        const ends = [1, 3, 10, 15, 24, 48].filter((h) => clause.includes(r.when(h))), at = r.now0 + Math.max(...ends) * H;
-        check([clause, ends.length > 0], [clause, true]);
-        const named = /is out for ([\w. ,]+?) until/.exec(clause)?.[1];
-        const lane = named ? ids(named) : /^is out of Fable/.test(clause) ? five.slice(0, 2) : timed ? five : five.filter((m) => /fable/.test(m) === (id === "a"));
-        // A cooldown of one model alone is said by its own name, never as the end of the whole lane's.
-        const about = named ? lane : lane.filter((m) => !r.accounts[id === "a" ? 0 : 1].cooldowns.some((c: any) => c.model_key === m && Date.parse(c.retry_at) > at));
-        check([clause, about.filter((m) => !r.can(id, m, at))], [clause, []]);
-        check([clause, lane.some((m) => !r.can(id, m, at - 60_000))], [clause, true]);
-        timedClauses++;
-      }
-      // The rule line: with nothing out, the reset order means the earliest week takes every model.
-      if (timed && sa === states[0] && sb === states[0]) check(one, wa! < wb! ? "a" : "b");
+      const check = (got: unknown, want: unknown) => expect([split, wa, wb, states.indexOf(sa), states.indexOf(sb), got])
+        .toEqual([split, wa, wb, states.indexOf(sa), states.indexOf(sb), want]);
+      if (split === "reset-first" && wa && wb && sa === states[0] && sb === states[0])
+        check(r.goes, Object.fromEntries(five.map(m => [m, wa < wb ? "a" : "b"])));
       for (const [i, id] of ["a", "b"].entries()) {
         const here = five.filter((m) => r.goes[m] === id);
-        check(r.lanes[i].flatMap((g: string) => ids(g.split(" from ")[0]!)).sort(), [...here].sort());
+        const serving = r.serves[i] === "all" ? five : r.serves[i] === "none" ? [] : r.serves[i].flatMap(ids);
+        check([...serving].sort(), five.filter(m => r.available(m) === id).sort());
         check(r.cards[i].startsWith("Next in line after"), here.length === 0);
         check(r.cards[i] === "Serves every Claude model first", here.length === 5);
         const card = /^Serves (.+?) (?:first; next in line after \w for (.+)|only)$/.exec(r.cards[i]);
@@ -402,5 +361,4 @@ test("over many states, the rule line, the now line, the lanes and the cards all
       seen++;
     }
   expect(seen).toBe(6 * 13 * 13);
-  expect(timedClauses).toBeGreaterThan(500);
-}, 60_000); // About 3 s alone; a busy machine passed the default 5 s.
+}, 60_000);
