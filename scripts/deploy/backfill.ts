@@ -13,14 +13,15 @@ export const lockBackfill = (statePath: string) => lockShipState('tokenlayer-bac
 export const FREE_FLOOR = 35 * 1024 ** 3;
 const spaceRefusal = 'backfill refused: hub free space after projected import must be >= 35 GiB';
 const unreachable = 'The store could not be reached.';
-// Match shipOnce's initial --since file selection; plain files still win over compressed twins.
+// Only the space estimate uses --since. Older archives may still have pending work.
 function inventory(roots: ShipRoot[], sinceMs: number) {
   let compressedFiles = 0;
   const bytes = roots.flatMap(root => listJsonl(root.dir, root.kind === 'codex')).reduce((sum, path) => {
     const { size, mtimeMs } = statSync(path);
+    const compressed = path.endsWith('.zst');
+    if (compressed) compressedFiles++;
     if (mtimeMs < sinceMs) return sum;
-    if (!path.endsWith('.zst')) return sum + size;
-    compressedFiles++;
+    if (!compressed) return sum + size;
     // -lv sums frame content sizes, including concatenated frames, without decompressing.
     const info = spawnSync('zstd', ['-lv', '--', path], { encoding: 'utf8', timeout: 30_000 });
     const decoded = info.status === 0 ? info.stdout.match(/^Decompressed Size:.*\((\d+) B\)/m)?.[1] : undefined;
