@@ -2879,6 +2879,22 @@ routeTest("the traffic span and thread window survive either selection order", a
   }
 });
 
+routeTest("a hanging read marks the traffic stale only after five minutes", async (s) => {
+  await shared.goto(s.url + "?span=7d");
+  await routeView(first24);
+  s.state.hold = true;
+  const tick = async (seconds: number) => {
+    await shared.evaluate(`window.clock = ${ROUTE_NOW + seconds * 1000}; window.minute(); true`);
+    const m = await routeRead();
+    return [m.updated, m.stale, await shared.evaluate('!!document.querySelector("#updated svg")')];
+  };
+  await tick(30);
+  await until(shared, `"{}"`, () => s.state.held.length === 1);
+  expect(await tick(300)).toEqual(["Updated 17:37", false, false]);
+  expect(await tick(330)).toEqual(["Updated 17:37", true, true]);
+  expect(s.state.held).toHaveLength(1);
+}, { manualClock: true });
+
 routeTest("four hours in view keep the top threads current on every read", async (s) => {
   await shared.goto(s.url);
   await routeView(first24);
