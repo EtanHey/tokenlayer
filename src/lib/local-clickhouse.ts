@@ -144,7 +144,7 @@ export function readZombieLeader(pid: number): { zombie: boolean; threads: strin
       });
       zombie = result.exitCode === 0 && /^Z/.test(result.stdout.toString().trim());
     }
-  } catch {} // unavailable state is not exit evidence; retain the bounded wait
+  } catch {} // read-failure: Unavailable state is not exit evidence, so retain the bounded wait.
   return { zombie, threads };
 }
 
@@ -159,7 +159,7 @@ function exitDiagnosis(proc: ReturnType<typeof Bun.spawn>): string {
           ? raw.split("\n").filter(line => /^(Name|State|PPid|Threads|SigPnd|ShdPnd):/.test(line)).join("; ")
           : file === "stat" ? raw.slice(raw.lastIndexOf(")") + 2) : raw.trim();
         fields.push(`${file}=${value}`);
-      } catch (error) { fields.push(`${file}=${(error as NodeJS.ErrnoException).code ?? "unavailable"}`); }
+      } catch (error) { fields.push(`${file}=${(error as NodeJS.ErrnoException).code ?? "unavailable"}`); } // read-failure: Diagnostics record the error code instead of process details.
     }
   }
   return fields.join(", ");
@@ -231,7 +231,7 @@ function recordPhase(pid: number, phase: "spawn" | "startup cancelled" | "startu
           ].find(prefix => message.startsWith(prefix));
           if (event) milestones.push({ event, ms: time - first });
         }
-      } catch {} // missing log is represented by no milestones, never fabricated timings
+      } catch {} // read-failure: Missing logs yield no timing milestones.
     }
     appendFileSync(file, JSON.stringify({ pid, suite: timingLabel(), phase, ms: Math.round(performance.now() - started), ...(dir ? { milestones } : {}) }) + "\n");
   } catch {
@@ -438,7 +438,7 @@ async function spawnLocalClickHouse(options: LocalClickHouseOptions, allocatePor
           tail = lines.slice(-20).join("\n");
           const lastError = lines.filter(line => /<(Error|Fatal)>/.test(line)).pop();
           if (lastError && !tail.includes(lastError)) tail = `${lastError}\n${tail}`;
-        } catch {}
+        } catch {} // read-failure: Startup still throws with the log directory.
         throw new Error(`local clickhouse did not start after ${attempt} attempt(s) (logs in ${dir})\n${tail}`);
       }
       try {
@@ -463,7 +463,7 @@ async function spawnLocalClickHouse(options: LocalClickHouseOptions, allocatePor
           if (spare) spareOf.set(local, spare);
           return local;
         }
-      } catch {}
+      } catch {} // read-failure: Retry until the readiness deadline without claiming success.
       await Bun.sleep(200);
     }
   }

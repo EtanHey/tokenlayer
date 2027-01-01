@@ -101,7 +101,7 @@ export function finishEventTail(fd: number, path: string): "ready" | "missing-ne
       if (fstatSync(fd).size !== boundary) return "needs-repair";
     }
     return "ready";
-  } catch {
+  } catch { // read-failure: Needs-repair prevents appending over an unknown record boundary.
     // History can wait for repair. An intent write must still let routing proceed.
     return "needs-repair";
   }

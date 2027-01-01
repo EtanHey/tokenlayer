@@ -167,6 +167,8 @@ jobs:
       - *install
       - if: github.job == 'suite-pr-serial'
         run: bun run typecheck
+      - if: github.job == 'suite-pr-serial'
+        run: bun run check:fast
       - *runner-host
       - name: Run one phase of this tree's suite with the base's runner
         id: suite

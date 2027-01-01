@@ -31,7 +31,7 @@ try {
 } catch {
   try {
     value = staleSnapshot(await Bun.file(target).json());
-  } catch {}
+  } catch {} // read-failure: see collab
 }
 // Read quotas every run, hub or no hub. Counted use has its own observation time.
 async function writerVendors() {

@@ -7,6 +7,7 @@
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit",
+    "check:fast": "bun scripts/check-fast.ts",
     "steer": "bun src/steer/main.ts",
     "modelcheck": "bun src/modelcheck/main.ts",
     "schema:apply": "bun src/lib/schema.ts",

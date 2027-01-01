@@ -38,7 +38,7 @@ export function stamp(path: string) {
     const s = lstatSync(path, { bigint: true });
     if (s.mode === 0o100600n && s.nlink === 1n && s.uid === BigInt(process.getuid!()) && s.ino && s.ctimeNs)
       return [s.dev, s.ino, s.gid, s.birthtimeNs, s.mtimeNs, s.ctimeNs, s.size].join();
-  } catch { /* Uncertain identity requires a write. */ }
+  } catch { /* Uncertain identity requires a write. */ } // read-failure: An uncertain stamp forces republication.
   return "";
 }
 

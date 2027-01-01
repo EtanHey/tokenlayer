@@ -71,12 +71,12 @@ export async function publishedUse(path: string, now = Date.now()): Promise<Reco
           : u.observed_at === at && consistentWindows(u)))) {
       return { codex, antigravity };
     }
-  } catch { /* Missing or unreadable snapshot. */ }
+  } catch { /* Missing or unreadable snapshot. */ } // read-failure: Query the store again instead of trusting cached counts.
   return readUse(now);
 }
 
 const files = () => Object.assign({}, ...['ship', 'clickhouse'].map(f => {
-  try { return parseEnv(readFileSync(`${homedir()}/.config/tokenlayer/${f}.env`, 'utf8')); } catch { return {}; }
+  try { return parseEnv(readFileSync(`${homedir()}/.config/tokenlayer/${f}.env`, 'utf8')); } catch { return {}; } // read-failure: Missing store configuration yields an explicit unavailable reading.
 }));
 // Never throws: without the store's address (ship.env), or on any failure, each vendor says so.
 export async function readUse(now = Date.now(), env: Record<string, string> = files()) {

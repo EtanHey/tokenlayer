@@ -158,7 +158,7 @@ export async function dailyCodexLong(o: Options): Promise<void> {
       throw error;
     }
     say("posted");
-  } catch (error) {
+  } catch (error) { // read-failure: Log the failure and retry next run without posting.
     say(`failed (${errorLabel(error)}), next run tries again`);
   }
 }

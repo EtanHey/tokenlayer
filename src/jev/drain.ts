@@ -34,7 +34,7 @@ export function findLedgers(roots: string[], maxDepth: number): string[] {
   const found: string[] = [];
   const walk = (dir: string, depth: number) => {
     let entries;
-    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; } // read-failure: Known ledgers stay tracked as missing for the next scan.
     for (const e of entries) {
       if (e.isFile() && e.name === "usage.jsonl") found.push(join(dir, e.name));
       else if (e.isDirectory() && depth < maxDepth && !SKIP.has(e.name)) walk(join(dir, e.name), depth + 1);
@@ -81,7 +81,7 @@ export async function drainOnce(opts: JevDrainOptions): Promise<JevDrainResult> 
   let invalid = 0;
   for (const path of findLedgers(opts.roots, opts.maxDepth)) {
     let text: string;
-    try { text = readFileSync(path, "utf8"); } catch { readErrors++; continue; }
+    try { text = readFileSync(path, "utf8"); } catch { readErrors++; continue; } // read-failure: Count the error and retain previous row stamps for retry.
     const parsed = parseLedgerText(text);
     if (!parsed.lines.length && !known.has(path)) continue; // another tool's usage.jsonl
     lines += parsed.total;

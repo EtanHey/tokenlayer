@@ -125,7 +125,7 @@ export function loadState(file: string): State | null {
   try {
     const stored = JSON.parse(readFileSync(file, "utf8")) as StoredState;
     return { ...stored, paths: new Map(stored.paths.map((p) => [pathKey(p.machine, p.path), p])) };
-  } catch {
+  } catch { // read-failure: Rebuild every partition from the store on a cache miss.
     return null;
   }
 }
@@ -158,7 +158,7 @@ export function sweepState(file: string): void {
       const left = join(dirname(file), name);
       if (Date.now() - statSync(left).mtimeMs > 3_600_000) rmSync(left, { force: true });
     }
-  } catch { /* No folder yet, or another run was faster. */ }
+  } catch { /* No folder yet, or another run was faster. */ } // read-failure: Orphan cleanup can wait for another run.
 }
 
 /** The rows of one read bound its memory. */

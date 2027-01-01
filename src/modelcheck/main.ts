@@ -91,7 +91,7 @@ function lastMissed(file: string): string[] | undefined {
   try {
     const last: unknown = JSON.parse(readFileSync(file, "utf8"));
     if (Array.isArray(last) && last.every(s => sources.includes(s))) return last;
-  } catch {}
+  } catch {} // read-failure: Unknown history alerts on the first miss.
 }
 
 export async function check(o: Options) {
@@ -268,7 +268,7 @@ function holder(state: string): { pid: number; since: Date } | undefined {
     // unless another program has its number by now: see the second look in reportStuck.
     try { process.kill(pid, 0); } catch (error) { if ((error as { code?: string }).code !== "EPERM") return; }
     return { pid, since };
-  } catch {}
+  } catch {} // read-failure: Do not report a stuck process without a verified PID.
 }
 
 const STUCK_MS = 30 * 60_000;
