@@ -221,10 +221,12 @@
   /** The answer on the page. Last Monday's "week" is not this week any more. */
   const shown = () => { const { a } = of(key()); return a && key() === "week" && a.from !== thisMonday() ? null : a; };
 
-  /** Whether any answer here has this project: one without tokens in the days on the page is still a project. */
-  const known = (name) => [...held.values()].some(({ a }) => a?.rows.some((r) => r.project === name));
+  /** Whether an answer here has this project, or had it when it was shown alone: one without tokens in the days on the page is
+   * still a project, also when a new week has replaced the only answer with it. */
+  const met = new Set();
+  const known = (name) => met.has(name) || [...held.values()].some(({ a }) => a?.rows.some((r) => r.project === name)) && !!met.add(name);
   /** The project the page shows alone, or null for all. A name from the address counts once an answer knows it. */
-  const project = () => chosen.project !== null && (!shown() || known(chosen.project)) ? chosen.project : null;
+  const project = () => chosen.project !== null && (known(chosen.project) || !shown()) ? chosen.project : null;
   /** What the first card draws: the shown answer, narrowed to what was chosen. */
   let view = null;
 

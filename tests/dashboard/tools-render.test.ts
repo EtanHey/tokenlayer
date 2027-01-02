@@ -1329,6 +1329,32 @@ spendTest("the address holds the project: a reload, a link, Back and Forward, an
   expect(await spendOne((x) => !x.whole)).toMatchObject({ title: "Last week", project: null });
 });
 
+for (const way of ["chosen from the list", "opened by its address", "in a page opened again on Monday"] as const)
+  spendTest(`a project ${way} stays when a new week begins without it`, async (s) => {
+    const { usage } = await import("./fixtures/spend"), sunday = israelDayStartUtcMs(spendDay(7)) - 5000 - SPEND_NOW, identifiers: string[] = [];
+    const rows = [usage(spendDay(6), "pick", "claude-code", "claude-opus-5-5", 3000 * 1e6), usage(spendDay(7), "new", "claude-code", "claude-opus-5-5", 43e6)];
+    const later = async (ms: number) => { identifiers.push((await shared.send("Page.addScriptToEvaluateOnNewDocument", { source: `{ const real = Date.now; Date.now = () => real() + ${ms}; }` })).identifier); };
+    s.swap("usual", sunday); s.store.rows = rows;
+    try {
+      await later(sunday);
+      await shared.goto(s.url + (way === "chosen from the list" ? "" : "?project=pick"));
+      expect(await spendSees((m) => m.rows.length > 0)).toMatchObject({ big: "3.0 B tokens", updated: "Updated 23:59" });
+      if (way === "chosen from the list") await spendClick("pick");
+      expect(await spendOne((x) => x.whole)).toMatchObject({ title: "pick", chosen: ["pick"] });
+      // Only this week is held, and the answer after midnight has the other project alone.
+      s.swap("usual", 10_000); s.store.rows = rows;
+      if (way === "in a page opened again on Monday") { await later(10_000); await shared.goto(s.url + "?project=pick"); }
+      else await shared.evaluate(`{ const real = Date.now; Date.now = () => real() + 10e3; } window.minute(); true`);
+      const monday = await spendSees((m) => m.rows.length > 0 && m.rows[0]![0] === "new");
+      expect([monday.updated, s.state.asked]).toEqual(["Updated 00:00", ["?span=week", "?span=week"]]);
+      expect(await spendOne(() => true)).toMatchObject({ title: "pick", whole: true, project: "pick", chosen: [], tall: [], empty: "No tokens recorded" });
+      await press("#whole");
+      expect(await spendOne((x) => !x.whole)).toMatchObject({ title: "This week", big: "43 M tokens", project: null });
+      await shared.evaluate("history.back(); true");
+      expect(await spendOne((x) => x.whole)).toMatchObject({ title: "pick", project: "pick", empty: "No tokens recorded" });
+    } finally { for (const identifier of identifiers) await shared.send("Page.removeScriptToEvaluateOnNewDocument", { identifier }); }
+  });
+
 spendTest("a saved link with a split of no known name opens the page by agent", async (s) => {
   for (const by of ["toString", "constructor", "x"]) {
     await shared.goto(s.url + "?by=" + by);

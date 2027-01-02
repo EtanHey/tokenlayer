@@ -266,7 +266,7 @@ the total, its price, one bar per day, week or month, and the projects.
   (`docs/proof/spend-project/size.ts`) they add 3 KB to a usual week and 10 KB to 30 days, compressed, and 52 KB to the whole
   history of a large store. `/api/spend` does not have them.
 - A project is chosen with `?project=` in the page's own address, by its name in `rows`; `/api/spend-page` takes no such
-  parameter. A name that no answer knows leads back to all projects. One without tokens in the days shown stays chosen, and
+  parameter. A name that no answer knows leads back to all projects; once one has known it, it stays, also over the turn of the week. One without tokens in the days shown stays chosen, and
   the page says so. The browser's back button goes back through the choices.
 - `late` names the Macs whose numbers may be missing in these days: those with no good status word for 20 minutes, or, for a week
   that is over, none since it ended. `unchanged` says since when nothing has moved, once that is 6 hours.

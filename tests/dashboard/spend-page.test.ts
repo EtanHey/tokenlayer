@@ -372,6 +372,7 @@ test("the page takes a whole answer and its own copy of it, and no part of a bro
     ["a bar without its agents", (x) => { x.periods[0].agents = {}; }], ["a bar with too few places", (x) => { x.periods[0].locations.terminal -= 1000; }], ["a bar with a model too many", (x) => { x.periods[0].models.more = 5; }],
     ["a project without its parts", (x) => { x.rows[0].families = {}; }], ["a project of an older answer", (x) => { delete x.rows[0].parts; }], ["a part that lost a bar", (x) => { x.rows[0].parts[0].bars.pop(); }],
     ["a part on a bar that is not there", (x) => { x.rows[0].parts[0].bars[0][0] = 99; }], ["a part of another agent", (x) => { x.rows[0].parts[0].agent = "antigravity"; }], ["a project without its prices", (x) => { x.rows[0].costs = []; }],
+    ["a model without a price whose tokens the row counts as priced", (x) => { x.rows[0].costs[0][1] = null; }],
     ["one token of two", (x) => { Object.assign(x.periods[0], { tokens: 2, agents: { claude: 1 }, locations: { t3: 2 }, models: { a: 2 } }); }],
     ["one token of no agent", (x) => { Object.assign(x.periods[0], { tokens: 1, agents: {}, locations: { t3: 1 }, models: { a: 1 } }); }]];
   for (const [what, brk] of broken) { const x = plain(a); brk(x); expect([what, TL.usable(x)]).toEqual([what, null]); }
