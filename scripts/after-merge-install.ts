@@ -485,9 +485,10 @@ save_view 009 v_provider_usage_compare`,
         // the view. Later installs find the mark of that read and skip it.
         '( set +x; set -a; . "$TL/clickhouse.env"; set +a; /opt/homebrew/bin/bun "$APP/src/lib/session-folders.ts" )',
         // Single files, not schema:apply: that re-runs every file and migrateSessionSchema (Sol §5).
-        'for f in 008a_systemone_calls 006_session_context 009_provider_usage_compare 010a_session_first_ingest 012_ship_heartbeat; do ( set +x; set -a; . "$TL/clickhouse.env"; set +a; "$CH" client --port 19000 --user "$CLICKHOUSE_USER" --queries-file "$APP/schema/$f.sql" ); echo "applied $f"; done',
+        'for f in 008a_systemone_calls 006_session_context 009_provider_usage_compare 010a_session_first_ingest 012_ship_heartbeat 017_usage_hourly; do ( set +x; set -a; . "$TL/clickhouse.env"; set +a; "$CH" client --port 19000 --user "$CLICKHOUSE_USER" --queries-file "$APP/schema/$f.sql" ); echo "applied $f"; done',
       ],
       verify: [
+        '[[ $(chq "EXISTS TABLE tokenlayer.usage_hourly") == 1 ]]',
         '[[ $(chq "EXISTS TABLE tokenlayer.systemone_calls") == 1 && $(chq "EXISTS TABLE tokenlayer.ship_heartbeat") == 1 ]]',
         '[[ $(chq "EXISTS TABLE tokenlayer.session_first_ingest") == 1 && $(chq "EXISTS TABLE tokenlayer.mv_session_first_ingest") == 1 ]]',
         `[[ $(chq "SELECT ${FOLDERS_READY}") == 1 ]]`,

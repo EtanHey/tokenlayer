@@ -15,6 +15,7 @@ import {
 } from "./types";
 import { formerGitsSQL, repoSQL } from "../lib/repo";
 import { foldWorktreeSQL } from "./project";
+import { hoursSQL, reconcileHours, type Hours, type HourShare } from "./hourly";
 import { loadState, pathPairs, refreshShares, saveState, sumShares, sweepState, type PathName, type Refreshed, type State } from "./shares";
 
 export type RollupOptions = {
@@ -71,6 +72,7 @@ export type RollupResult = {
 };
 
 export type RollupQueryRow = {
+  hours?: Hours;
   copied: number;
   day: string;
   machine: string;
@@ -155,6 +157,7 @@ SELECT grouping(day) AS is_total,
        machine, harness, client, project, model, copied,
        uniqExact(context_session) AS sessions,
        count() AS messages,
+       ${hoursSQL} AS hours,
        sum(input_tokens) AS input_tokens,
        sum(output_tokens) AS output_tokens,
        sum(cache_read_tokens) AS cache_read_tokens,
@@ -289,6 +292,7 @@ export function creditedCTEs(rowFilter: string, dayFilter: string): string {
     WINDOW w AS (PARTITION BY d.machine, d.path ORDER BY d.byte_offset, d.content_hash ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
 ), credited AS (
     SELECT toDate(c.context_ts, 'Asia/Jerusalem') AS day,
+           toHour(c.context_ts, 'Asia/Jerusalem') AS wall_hour,
            c.machine AS machine, c.harness AS harness, c.client AS client, c.path AS path,
            c.context_session AS context_session, c.copied AS copied,
            ${repoSQL("c.context_cwd", "if(c.recorded_cwds = 0, c.path, '')")} AS repo,
@@ -342,7 +346,7 @@ async function computeFromShares(
     computeFull: (part?: Part) => Promise<Computed | null>;
     warn: (msg: string) => void;
   },
-): Promise<Computed & { read: RollupRead }> {
+): Promise<Computed & { read: RollupRead; hourly?: State }> {
   let fault = false;
   const warn = (what: string, err?: unknown) => {
     fault = true;
@@ -363,7 +367,8 @@ async function computeFromShares(
     return { ...(await o.computeFull())!, read: { ...NOT_KEPT, fault } };
   }
   const result = (c: Computed, check: RollupRead["check"]) =>
-    ({ ...c, read: { mode: first.rebuilt ? "rebuilt" as const : "changed" as const, pathsRead: first.pathsRead, check, fault } });
+    ({ ...c, hourly: c === computed ? first.state : undefined,
+      read: { mode: first.rebuilt ? "rebuilt" as const : "changed" as const, pathsRead: first.pathsRead, check, fault } });
   const sinceTried = Date.now() - Date.parse(first.state.triedAt ?? "");
   // A rebuild has just read everything; the run after it does the comparison.
   const due = o.full || (!first.rebuilt && first.state.checkedDay !== o.today && !(sinceTried >= 0 && sinceTried < CHECK_AGAIN_MS));
@@ -397,7 +402,7 @@ async function computeFromShares(
       const open = [...new Set([...a.keys(), ...b.keys(), ...c.keys()])].filter((k) => b.get(k) !== a.get(k) && b.get(k) !== c.get(k));
       if (open.length === 0) {
         save({ ...to.state, checkedDay: o.today });
-        return result(sumShares(to.shares.values(), o.owned), "same");
+        return { ...result(sumShares(to.shares.values(), o.owned), "same"), hourly: to.state };
       }
       // A file that moved explains a difference in its own rows, and may explain a row that only the full computation has.
       const touched = new Set([from, to].flatMap((r) => [...rowsOf(r, (key) => moved.has(key)).keys()]));
@@ -472,10 +477,13 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
       sourcePaths: Number(rawRows.find((r) => Number(r.is_total) === 1)?.source_paths ?? 0),
     };
   };
-  const { rows: ownedRows, sourcePaths: contributingPaths, read } =
+  // Hours may be missing before the daily rewrite window. Keep those shares too, without widening daily ownership.
+  const earliest = [...floor.byMachine.values()].flatMap(m => [m.nonAgyLiveStartDay, m.agyLiveStartDay])
+    .filter((d): d is string => d !== null).sort()[0];
+  const { rows: ownedRows, sourcePaths: contributingPaths, read, hourly } =
     opts.statePath && windowStartDay && apply && !opts.machine
       ? await computeFromShares(ch, {
-          file: opts.statePath, sinceDay: windowStartDay, today: floor.todayIl, full: opts.full === true,
+          file: opts.statePath, sinceDay: earliest && earliest < windowStartDay ? earliest : windowStartDay, today: floor.todayIl, full: opts.full === true,
           owned: isOwnedByRollup, warn: opts.onWarning ?? (() => {}),
           // One machine after the other: every row and every path belongs to one, and all of them together come close to
           // the statement's memory limit.
@@ -492,7 +500,7 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
             return all;
           },
         })
-      : { ...(await computeFull(fullSQL(opts.machine))), read: NOT_KEPT };
+      : { ...(await computeFull(fullSQL(opts.machine))), read: NOT_KEPT, hourly: undefined };
   const toRow = (r: RollupQueryRow, prefix: "" | "gits_"): UsageDailyRow => ({
     day: r.day,
     machine: r.machine,
@@ -577,6 +585,28 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
     shouldTombstone: plan.tombstone,
   });
 
+  function* shares(): Iterable<HourShare> {
+    if (!hourly) {
+      for (const r of originals) if (r.hours) yield { ...r, hours: r.hours };
+      return;
+    }
+    for (const { machine, shares } of hourly.paths.values()) {
+      for (const s of shares ?? []) if (!s.copied) yield { ...s, machine };
+    }
+  }
+  let summary = read;
+  try {
+    await reconcileHours(ch, shares(), hourly?.sinceDay ?? minCheckDay, opts.machine, r => {
+      const m = floor.byMachine.get(r.machine);
+      const start = usesAgyLiveFloor(r) ? m?.agyLiveStartDay : m?.nonAgyLiveStartDay;
+      return !!start && r.day >= start;
+    });
+  } catch (err) {
+    // Daily writes are complete. Every run reconciles the hours even if the files have not changed.
+    summary = { ...read, fault: true };
+    opts.onWarning?.(`rollup-daily: usage_hourly will retry next run: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
   return {
     mode: all ? "all" : "window",
     applied: true,
@@ -589,7 +619,7 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
     lastDay: writeRes.lastDay,
     sourcePaths,
     heldGroups,
-    read,
+    read: summary,
     rows,
   };
 }

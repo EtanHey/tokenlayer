@@ -4,7 +4,7 @@ import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { addDays, mondayOf } from "../../src/dashboard/spend";
-import type { SpendPage } from "../../src/spend/answer";
+import { spendAnswer, type SpendPage } from "../../src/spend/answer";
 import { israelDay, israelDayStartUtcMs } from "../../src/usage-daily/types";
 import { CHANGES } from "./fixtures/agents";
 import { history, LONG_NAME, SATURDAY, spendDashboard, usage, type Options } from "./fixtures/spend";
@@ -65,7 +65,7 @@ for (const [name, change] of [["spring", CHANGES[0]], ["autumn", CHANGES[1]]] as
 
 test("only what the page draws leaves the server: no counts of messages, no sessions, no client", async () => {
   const { a } = await dashboard().get();
-  expect(Object.keys(a).sort()).toEqual(["at", "bucket", "first_day", "from", "late", "models", "periods", "prices", "rows", "to", "total", "unchanged"]);
+  expect(Object.keys(a).sort()).toEqual(["at", "bucket", "first_day", "from", "hourly_days", "late", "models", "periods", "prices", "rows", "to", "total", "unchanged"]);
   expect(Object.keys(a.rows[0]!).sort()).toEqual(["agents", "cost", "families", "locations", "project", "tokens", "unpriced_tokens"]);
   expect(JSON.stringify(a)).not.toMatch(/messages|session|t3-stamped|codex-cli|machine/);
 });
@@ -76,6 +76,44 @@ test("a question it does not know is refused before the store is asked", async (
     expect([query, (await d.get(query)).status]).toEqual([query, 400]);
   expect(d.state.asked).toEqual([]);
   expect((await d.ask("/api/spend-page", {}, "nobody")).status).toBe(403);
+});
+
+test("day clicks share a read, retry missing hours promptly and refresh on request", async () => {
+  const d = dashboard(), query = "?day=" + week(1), reads = () => d.state.asked.splice(0).length;
+  await Promise.all([d.get(query), d.get(query)]);
+  expect(reads()).toBe(3);
+  await d.get(query);
+  expect(reads()).toBe(0);
+  d.later(20_000);
+  await d.get(query);
+  expect(reads()).toBe(3);
+  await d.get(query, again);
+  expect(reads()).toBe(3);
+});
+
+test("days with hours expire at midnight, after twenty seconds today or on the closed-day schedule", async () => {
+  const d = dashboard({}, israelDayStartUtcMs(addDays(TODAY, 1)) - 25_000);
+  const answer = spendAnswer({ async queryJSON<T>(sql: string) {
+    const rows = await d.queryJSON<T>(sql);
+    if (sql.includes("usage_hourly")) {
+      const day = sql.match(/toDate\('([^']+)'\)/)![1];
+      return [...rows, { period: "available:" + day } as T];
+    }
+    return rows;
+  } });
+  const reads = async (day: string) => {
+    expect((await answer.day(day)).answer.bucket).toBe("hour");
+    return d.state.asked.splice(0).length;
+  };
+  expect(await reads(TODAY)).toBe(3);
+  d.later(20_000);
+  expect(await reads(TODAY)).toBe(3);
+  d.later(5000);
+  expect(await reads(TODAY)).toBe(3);
+  d.later(9 * MIN);
+  expect(await reads(TODAY)).toBe(0);
+  d.later(MIN);
+  expect(await reads(TODAY)).toBe(3);
 });
 
 test("a closed week is read once and kept, and read again while late rows may still reach it", async () => {
@@ -249,7 +287,9 @@ test("the page is Spend's own, without overview.js; the live hub's old address l
 // ---------- the page's reading ----------
 test("the page takes a whole answer and its own copy of it, and no part of a broken one", async () => {
   const { a } = await dashboard().get(), copy = plain(TL.usable(a));
-  expect(copy).toEqual({ ...plain(a), models: a.models.map((m) => ({ ...m, family: m.key ? m.family : "other" })) }); // no model id: with the unknown models
+  const { hourly_days, ...visible } = plain(a); // The current page only consumes the range.
+  expect(hourly_days).toEqual([]);
+  expect(copy).toEqual({ ...visible, models: a.models.map((m) => ({ ...m, family: m.key ? m.family : "other" })) }); // no model id: with the unknown models
   expect(plain(TL.usable(copy))).toEqual(copy);
   const broken: [string, (x: any) => void][] = [["no time", (x) => delete x.at], ["a day that is none", (x) => { x.from = `${YEAR}-02-30`; }], ["tokens as words", (x) => { x.total.tokens = "12"; }],
     ["less than none", (x) => { x.rows[0].tokens = -1; }], ["no bars", (x) => { x.periods = []; }], ["bars out of order", (x) => x.periods.reverse()], ["no models", (x) => delete x.models],

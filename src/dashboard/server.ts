@@ -3,7 +3,7 @@ import { fiveHourUntil, limitsAnswer, type Who } from "../limits/answer";
 import { isBefore } from "../limits/earlier";
 import { agentsAnswer } from "../agents/answer";
 import { routingAnswer, type HubAccount, type HubRead } from "../routing/answer";
-import { PAGE_SPANS, closedWeek, spendAnswer, type PageSpan } from "../spend/answer";
+import { PAGE_SPANS, closedWeek, spendAnswer, spendDay, type PageSpan } from "../spend/answer";
 import { isHandle, readVendorIdentity, type IdentityProvider } from "./identity";
 import { accountHandle, accountKey } from "../lib/account-handle";
 import { readHandReading } from "./hand-reading";
@@ -458,10 +458,11 @@ export function createHandler(o: {
           const asked = [...u.searchParams], again = r.headers.get("X-Tokenlayer-Refresh") === "1";
           const [key, value] = asked.length === 1 ? asked[0]! : asked.length ? ["", ""] : ["span", "week"];
           const week = key === "week" ? closedWeek(value, Date.now()) : null;
-          if (!week && !(key === "span" && Object.hasOwn(PAGE_SPANS, value)))
+          const day = key === "day" ? spendDay(value, Date.now()) : null;
+          if (!day && !week && !(key === "span" && Object.hasOwn(PAGE_SPANS, value)))
             return json({ error: key === "week" ? "Invalid week" : "Invalid span" }, 400);
           try {
-            const { answer, old } = await (week ? spendPage.week(week, again) : spendPage.span(value as PageSpan, again));
+            const { answer, old } = await (day ? spendPage.day(day, again) : week ? spendPage.week(week, again) : spendPage.span(value as PageSpan, again));
             const response = json(answer);
             if (old) response.headers.set("X-Tokenlayer-Old", "1");
             return response;

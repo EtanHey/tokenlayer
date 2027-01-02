@@ -24,10 +24,12 @@ import { sqlString } from "../lib/repo";
 import { creditedCTEs, readLimits, type Computed } from "./rollup";
 import { assertValidDay } from "./store";
 import { addDays, DAILY_COUNTERS, israelDay, type DailyCounter } from "./types";
+import { hoursSQL, type Hours } from "./hourly";
 
 type Counters = Record<DailyCounter | `gits_${DailyCounter}`, number>;
 /** One path's part of one daily row. */
 export type Share = {
+  hours: Hours;
   copied: number;
   day: string; harness: string; client: string; project: string; model: string; sessions: string[]; messages: number;
 } & Counters;
@@ -55,7 +57,7 @@ export type State = {
 };
 type StoredState = Omit<State, "paths"> & { paths: PathState[] };
 
-const FORMAT = 2; // Discard shares cached before signatures were checked on both sides of the checksum read.
+const FORMAT = 3; // Each daily share also holds its sparse wall-hour counters.
 const TABLE = "tokenlayer.session_events";
 const pathKey = (machine: string, path: string) => `${machine}\0${path}`;
 const list = (values: readonly string[]) => values.map(sqlString).join(", ");
@@ -88,7 +90,7 @@ SELECT machine, path, toString(day) AS day, harness, client, project, model, cop
        arraySort(groupUniqArray(context_session)) AS sessions,
        count() AS messages,
        ${COUNTERS.map((c) => `sum(${c}) AS ${c}`).join(", ")},
-       [] AS seen
+       ${hoursSQL} AS hours, [] AS seen
 FROM credited
 GROUP BY machine, path, day, harness, client, project, model, copied
 UNION ALL
@@ -96,7 +98,7 @@ SELECT machine, path, '' AS day, '' AS harness, '' AS client, '' AS project, '' 
        [] AS sessions,
        0 AS messages,
        ${COUNTERS.map((c) => `0 AS ${c}`).join(", ")},
-       groupArray((partition, checksum, last_day, n)) AS seen
+       ([], [], [], [], [], []) AS hours, groupArray((partition, checksum, last_day, n)) AS seen
 FROM (${checksums(rowFilter)})
 GROUP BY machine, path
 )
@@ -187,6 +189,7 @@ export function batches(paths: readonly PathState[], statement: (batch: readonly
 }
 
 type ShareRow = {
+  hours: Hours;
   copied: number;
   machine: string; path: string; day: string; harness: string; client: string; project: string; model: string; sessions: string[]; messages: string | number;
   seen: [partition: string, checksum: string, lastDay: string, rows: string | number][];
@@ -266,6 +269,7 @@ export async function refreshShares(ch: ClickHouse, stored: State | null, sinceD
       const p = paths.get(pathKey(r.machine, r.path))!;
       if (r.day === "") p.seen = Object.fromEntries(r.seen.map(([id, checksum, lastDay, n]) => [id, [checksum, lastDay, Number(n)]]));
       else p.shares!.push({
+        hours: r.hours,
         copied: r.copied,
         day: r.day, harness: r.harness, client: r.client, project: r.project, model: r.model, sessions: r.sessions, messages: Number(r.messages),
         ...(Object.fromEntries(COUNTERS.map((c) => [c, Number(r[c])])) as Counters),

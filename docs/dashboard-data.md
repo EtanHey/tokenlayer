@@ -247,7 +247,16 @@ the total, its price, one bar per day, week or month, and the projects.
 
 - `?span=` is `week` (from Monday, one bar a day; the default), `30d` (a bar a day), `90d` (a bar a week) or `all` (a bar a
   month). Thirty days are thirty calendar days in Israel, today included, and ninety are ninety. `?week=` with the date of a Monday
-  is that week, once it is over. Anything else is a 400, before the store is asked.
+  is that week, once it is over. `?day=YYYY-MM-DD` selects one Israel day through today. Multiple parameters,
+  malformed dates and future days return 400 before a store read.
+- `hourly_days` lists the dates in the range whose five counters agree with `usage_daily FINAL` for every machine,
+  harness, client, project and model. A day request always takes its totals, prices and project rows from that daily
+  table. With matching hours it returns `bucket: "hour"` and 24 periods labelled by Israel wall time
+  (`YYYY-MM-DDTHH:00` in `start`, `end` and `from`). The repeated hour counts twice in one bar, the skipped hour
+  has zero tokens and later hours today are future. Otherwise the answer has one daily period.
+- The scheduled rollup keeps sparse hour sums in each file's shares, including complete retained days before the daily
+  rewrite window. It writes changed rows and zeroes vanished keys in `usage_hourly` (schema 017, no TTL). The next
+  run compares both tables even when no file changed. A replacement from disk retires old detail in its scope.
 - Counting, splits and prices are `spendAll`'s (`src/dashboard/spend.ts`), so this answer and `/api/spend` below give the
   same totals, projects and prices. A test holds both to that for every range.
 - `late` names the Macs whose numbers may be missing in these days: those with no good status word for 20 minutes, or, for a week
@@ -256,7 +265,9 @@ the total, its price, one bar per day, week or month, and the projects.
   first recorded day, and `uncovered` names agents whose own records start later. None of these is a zero.
 - A range is good for 20 seconds, and never past midnight in Israel, when its last day is not today any more. A week that is over is kept and read again by the rule of Usage limits' closed days (`due` in
   `src/limits/earlier.ts`): after 10 minutes in the three days after its end, when a Mac that slept may still send its
-  sessions, and once a day later on. `X-Tokenlayer-Refresh: 1` always reads again.
+  sessions, and once a day later on. The last 60 requested days share reads. A closed day with hours follows the same
+  schedule as a closed week. Today and days awaiting hours expire after 20 seconds, and today's answer expires at
+  Israel midnight even if newer. `X-Tokenlayer-Refresh: 1` always reads again.
 - The questions for one range go one after the other, so an older answer never replaces a newer one. An answer is whole or
   it is none. When a new read fails, the last good answer comes with `X-Tokenlayer-Old: 1` and the page marks its
   "Updated" time; with no answer yet it is a 503. The failure is remembered for that range: every later question reads again,
