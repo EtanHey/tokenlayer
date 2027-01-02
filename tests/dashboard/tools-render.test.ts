@@ -1471,6 +1471,7 @@ async function spendBar(i: number, n = 7) {
   for (const type of ["mousePressed", "mouseReleased"]) await shared.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
 }
 const spendName = (day: string) => new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }).format(Date.parse(day)).replace(",", "").replace("Sept", "Sep");
+const spendBig = (tokens: number) => tokens >= 999.5e6 ? (tokens / 1e9).toFixed(1) + " B" : (tokens / 1e6).toFixed(0) + " M";
 /** The server's own answer, without counting as a question of the page. */
 async function spendAnswerOf(s: ReturnType<typeof serveSpend>, query: string) {
   const a = await (await fetch(s.url.replace("/spend", "/api/spend-page" + query))).json() as { total: { tokens: number }; periods: { start: string; tokens: number }[]; rows: { project: string; tokens: number }[] };
@@ -1488,7 +1489,7 @@ spendTest("a click on a day shows its 24 hours with its total and its projects, 
   const one = await spendHours((x) => x.bars === 24);
   expect(one).toMatchObject({ title: spendName(day), when: null, back: "This week", day, project: null, span: null, hours: Array.from({ length: 24 }, (_, i) => String(i)), now: null, toNow: false, steps: [true, true], doubt: "", busy: false });
   expect(a.periods.reduce((n, p) => n + p.tokens, 0)).toBe(week.periods[1]!.tokens);
-  expect([one.big, one.rows[0]]).toEqual([expect.stringMatching(new RegExp(`^${(a.total.tokens / 1e9).toFixed(1)} B$|^${Math.round(a.total.tokens / 1e6)} M$`)), a.rows[0]!.project]);
+  expect([one.big, one.rows[0]]).toEqual([spendBig(a.total.tokens), a.rows[0]!.project]);
   expect(s.state.asked).toEqual(["?day=" + day]);
   // Its hours are read as the days are.
   await spendPoint(14, 24);
@@ -1575,7 +1576,7 @@ spendTest("a day and a project together, in either order: that project's hours o
   s.store.hours = () => true;
   await shared.goto(s.url);
   await spendSees((x) => x.rows.length > 0);
-  const day = spendDay(1), name = spendName(day), { rows } = await spendAnswerOf(s, "?day=" + day), orchard = rows.find((r) => r.project === "orchard")!.tokens, big = orchard >= 999.5e6 ? (orchard / 1e9).toFixed(1) + " B" : (orchard / 1e6).toFixed(0) + " M";
+  const day = spendDay(1), name = spendName(day), { rows } = await spendAnswerOf(s, "?day=" + day), big = spendBig(rows.find((r) => r.project === "orchard")!.tokens);
   await spendBar(1);
   await spendHours((x) => x.bars === 24);
   s.state.asked.length = 0;

@@ -47,7 +47,7 @@
   // ---------- an answer, checked ----------
   const bad = () => { throw TypeError("unusable answer"); };
   const isDay = (v) => typeof v === "string" && /^\d{4}-\d\d-\d\d$/.test(v) && Number.isFinite(noon(v)) && iso(noon(v)) === v;
-  /** The hours of a day as the answer names them, by the clock in Israel: "2026-12-31T09:00". */
+  /** The hours of a day as the answer names them, by the clock in Israel: the date, a T and "09:00". */
   const hoursOf = (day) => Array.from({ length: 24 }, (_, h) => `${day}T${String(h).padStart(2, "0")}:00`);
   const day = (v) => isDay(v) ? v : bad(), count = (v) => Number.isFinite(v) && v >= 0 ? v : bad(), text = (v) => typeof v === "string" ? v : bad();
   const flag = (v) => typeof v === "boolean" ? v : bad(), time = (v) => Number.isFinite(v) && v > 0 ? v : bad();
