@@ -40,12 +40,16 @@ function sourceOf(id: string, s: Shell): Source {
   if (id.startsWith("thread:import:")) return "moved";
   return s.linkOrigin ? "remote agent" : "outside";
 }
+// Migration 193 removed the full run indexes. Match the partial fold index and
+// keep the thread check as a filter so SQLite cannot walk a whole thread instead.
+const itemsOf = (owner: "r" | "s") =>
+  `i.run_id = ${owner}.run_id AND i.inline_work_output >= 0 AND +i.thread_id = ${owner}.thread_id`;
 /** Somebody pressed Stop, or an agent cancelled it: on this turn, or on the parent's turn that delegated the thread. */
 const STOP = `(EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i
-    WHERE i.thread_id = r.thread_id AND i.run_id = r.run_id AND i.type = 'run_interrupt_request' AND i.status <> 'cancelled')
+    WHERE ${itemsOf("r")} AND i.type = 'run_interrupt_request' AND i.status <> 'cancelled')
   OR EXISTS (SELECT 1 FROM orchestration_v2_projection_subagents s
     CROSS JOIN orchestration_v2_projection_turn_items i
-    WHERE s.child_thread_id = r.thread_id AND i.thread_id = s.thread_id AND i.run_id = s.run_id
+    WHERE s.child_thread_id = r.thread_id AND ${itemsOf("s")}
       AND i.type = 'run_interrupt_request' AND i.status <> 'cancelled')) AS stop`;
 const THREAD = `t.thread_id, t.title, p.title AS project, t.archived_at, t.payload_json AS payload,
   r.completed_at, json_extract(r.payload_json, '$.modelSelection.model') AS model`;
@@ -59,9 +63,10 @@ function threadOf(db: Database) {
 SELECT t.title, p.title AS project, t.archived_at, t.deleted_at, t.payload_json AS payload FROM orchestration_v2_projection_threads t
 LEFT JOIN projection_projects p ON p.project_id = t.project_id WHERE t.thread_id = ?`);
   // T3's event log says the same, but T3 empties it after a while.
+  // Sort the matching receipts locally. Unary + keeps SQLite from walking the global sequence index backwards.
   const settle = db.query<{ command_type: string }, [string]>(`
 SELECT command_type FROM orchestration_command_receipts WHERE aggregate_kind = 'thread' AND aggregate_id = ?
-  AND status = 'accepted' AND command_type IN ('thread.settle', 'thread.auto-settle') ORDER BY result_sequence DESC LIMIT 1`);
+  AND status = 'accepted' AND command_type IN ('thread.settle', 'thread.auto-settle') ORDER BY +result_sequence DESC LIMIT 1`);
   /**
    * T3 settles a delegated child by itself as soon as its parent has the result, also when that result is "failed". So its
    * own settle says that the run ended, not that the work is done; anybody else's does.
@@ -99,10 +104,19 @@ SELECT command_type FROM orchestration_command_receipts WHERE aggregate_kind = '
  */
 export function stoppedThreads(path: string, since: number, only?: string): Stopped[] {
   using db = new Database(path, { readonly: true });
+  const newest = "i.ordinal DESC, i.turn_item_id DESC";
+  // Intersect the status index with recent rowids before fetching payloads. Every failure
+  // qualifies for the partial last-executed index, whose date follows the null flag.
   const rows = db.query<Row & { run: number; started: string | null; later: number; unstarted: number; stop: number; message: string | null; code: string | null }, Record<string, string>>(`
 WITH f AS (
-  SELECT thread_id, max(ordinal) AS ordinal FROM orchestration_v2_projection_runs
-  WHERE status = 'failed' AND completed_at >= $since ${only === undefined ? "" : "AND thread_id = $only"} GROUP BY thread_id
+  SELECT k.thread_id, max(r.ordinal) AS ordinal
+  FROM orchestration_v2_projection_threads k
+  CROSS JOIN orchestration_v2_projection_runs r ON r.thread_id = k.thread_id
+  WHERE r.status = 'failed' ${only === undefined ? "" : "AND k.thread_id = $only"}
+  AND r.rowid IN (SELECT recent.rowid FROM orchestration_v2_projection_runs recent
+    WHERE recent.thread_id = k.thread_id AND (recent.completed_at IS NULL) = 0 AND recent.completed_at >= $since
+      AND recent.status <> 'queued' AND NOT (recent.status = 'cancelled' AND json_extract(recent.payload_json, '$.startedAt') IS NULL))
+  GROUP BY k.thread_id
 )
 SELECT ${THREAD}, r.ordinal AS run, json_extract(r.payload_json, '$.startedAt') AS started,
   EXISTS (SELECT 1 FROM orchestration_v2_projection_runs l WHERE l.thread_id = r.thread_id AND l.ordinal > r.ordinal) AS later,
@@ -110,9 +124,9 @@ SELECT ${THREAD}, r.ordinal AS run, json_extract(r.payload_json, '$.startedAt') 
     WHERE l.thread_id = r.thread_id AND l.ordinal > r.ordinal ORDER BY l.ordinal DESC LIMIT 1), 0) AS unstarted,
   ${STOP},
   (SELECT json_extract(i.payload_json, '$.text') FROM orchestration_v2_projection_turn_items i
-    WHERE i.thread_id = r.thread_id AND i.run_id = r.run_id AND i.type IN ('assistant_message', 'user_message') ORDER BY i.ordinal DESC LIMIT 1) AS message,
+    WHERE ${itemsOf("r")} AND i.type IN ('assistant_message', 'user_message') ORDER BY ${newest} LIMIT 1) AS message,
   (SELECT json_extract(i.payload_json, '$.failure.code') FROM orchestration_v2_projection_turn_items i
-    WHERE i.thread_id = r.thread_id AND i.run_id = r.run_id AND i.type = 'error' ORDER BY i.ordinal DESC LIMIT 1) AS code
+    WHERE ${itemsOf("r")} AND i.type = 'error' ORDER BY ${newest} LIMIT 1) AS code
 FROM f ${FROM}`).all({ $since: iso(since), ...(only === undefined ? {} : { $only: only }) });
   const thread = threadOf(db);
   return rows.flatMap((r): Stopped[] => {
@@ -133,21 +147,32 @@ const NOTE = "i.type = 'system_notice' AND i.turn_item_id LIKE '%:signal:server-
  */
 export function cutThreads(path: string, previous: number, startedAt: number, only?: string): (Cut & { earlierRestart: boolean; laterRestart: boolean })[] {
   using db = new Database(path, { readonly: true });
+  // Last-executed omits cancellations without a start. Instead enumerate each thread's
+  // provider instances from the covering index, then seek by date within each (including NULL).
   const rows = db.query<Row & { run: number; earlier: number; subsequent: number; later: number; continued: number; continuation: number; stop: number; turn: string | null; asked: number }, Record<string, string>>(`
 WITH f AS (
-  SELECT r.thread_id, max(r.ordinal) AS ordinal,
+  SELECT k.thread_id, max(r.ordinal) AS ordinal,
     max(CASE WHEN json_extract(i.payload_json, '$.title') = 'Server restarted'
       AND json_extract(r.payload_json, '$.startedAt') >= $boot
       AND json_extract(r.payload_json, '$.startedAt') < r.completed_at THEN r.ordinal END) AS subsequent,
     max(CASE WHEN r.completed_at < $started AND json_extract(i.payload_json, '$.title') = 'Server restarted' THEN r.ordinal END) AS earlier
-  FROM orchestration_v2_projection_runs r
-  CROSS JOIN orchestration_v2_projection_turn_items i ON i.thread_id = r.thread_id AND i.run_id = r.run_id AND ${NOTE}
-  WHERE r.status = 'cancelled' AND r.completed_at >= $previous ${only === undefined ? "" : "AND r.thread_id = $only"}
+  FROM orchestration_v2_projection_threads k
+  CROSS JOIN orchestration_v2_projection_runs r ON r.thread_id = k.thread_id
+  CROSS JOIN orchestration_v2_projection_turn_items i ON ${itemsOf("r")} AND ${NOTE}
+  WHERE r.status = 'cancelled' ${only === undefined ? "" : "AND k.thread_id = $only"}
+    AND r.rowid IN (
+      SELECT recent.rowid FROM (
+        SELECT DISTINCT provider_instance_id FROM orchestration_v2_projection_runs instances
+        WHERE instances.thread_id = k.thread_id
+      ) providers
+      CROSS JOIN orchestration_v2_projection_runs recent
+      WHERE recent.thread_id = k.thread_id AND recent.provider_instance_id IS providers.provider_instance_id
+        AND (recent.completed_at IS NULL) = 0 AND recent.completed_at >= $previous)
     AND (json_extract(i.payload_json, '$.title') = 'Server shut down' OR r.completed_at >= $started
       OR (json_extract(i.payload_json, '$.title') = 'Server restarted'
         AND json_extract(r.payload_json, '$.startedAt') >= $previous
         AND json_extract(r.payload_json, '$.startedAt') < r.completed_at))
-  GROUP BY r.thread_id
+  GROUP BY k.thread_id
 )
 SELECT ${THREAD}, r.ordinal AS run, f.earlier IS r.ordinal AS earlier, f.subsequent IS r.ordinal AS subsequent,
   EXISTS (SELECT 1 FROM orchestration_v2_projection_runs l WHERE l.thread_id = r.thread_id AND l.ordinal > r.ordinal) AS later,
@@ -157,7 +182,7 @@ SELECT ${THREAD}, r.ordinal AS run, f.earlier IS r.ordinal AS earlier, f.subsequ
   ${STOP},
   (SELECT v.status FROM orchestration_v2_projection_provider_turns v JOIN orchestration_v2_projection_run_attempts a ON a.attempt_id = v.run_attempt_id
     WHERE a.run_id = r.run_id ORDER BY a.attempt_ordinal DESC, v.ordinal DESC LIMIT 1) AS turn,
-  EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i WHERE i.thread_id = r.thread_id AND i.run_id = r.run_id AND i.status <> 'completed'
+  EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i WHERE ${itemsOf("r")} AND i.status <> 'completed'
     AND i.type IN ('approval_request', 'user_input_request', 'secret_request')) AS asked
 FROM f ${FROM}`).all({ $previous: iso(previous), $boot: iso(startedAt), $started: iso(Math.max(previous, startedAt - 5 * 60_000)), ...(only === undefined ? {} : { $only: only }) });
   const thread = threadOf(db);
