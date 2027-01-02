@@ -5,7 +5,7 @@
 import { page } from "../../../src/dashboard/page";
 import { createHandler } from "../../../src/dashboard/server";
 import { addDays, bucketOf } from "../../../src/dashboard/spend";
-import { israelDay } from "../../../src/usage-daily/types";
+import { israelDay, israelDayStartUtcMs } from "../../../src/usage-daily/types";
 import { fakeHub } from "../../fable/fixtures";
 import { SATURDAY } from "./limits";
 
@@ -62,15 +62,33 @@ export function history(today: string, days = 200, part = 0.7, projects = PROJEC
   return Array.from({ length: days }, (_, back) => dayRows(addDays(today, -back), back, back ? 1 : part, projects)).flat();
 }
 
+const wallHour = new Intl.DateTimeFormat("en", { timeZone: "Asia/Jerusalem", hourCycle: "h23", hour: "2-digit" });
+/** One row of a day in its hours, as usage_hourly has them: little by night, most in the afternoon, up to `now`, and to the
+ * token what the day has. The hour that comes twice in autumn is here twice, the one that spring skips is not. */
+function hoursOf(row: Record<string, unknown>, nth: number, day: string, now: number) {
+  const from = israelDayStartUtcMs(day), until = Math.min(now + 1, israelDayStartUtcMs(addDays(day, 1))), roll = dice(Date.parse(day) / DAY * 31 + nth * 7 + 3);
+  const hours = Array.from({ length: Math.ceil((until - from) / (60 * MIN)) }, (_, i) => Number(wallHour.format(from + i * 60 * MIN)));
+  const weights = hours.map((h) => (h > 1 && h < 7 ? 0.05 : 1 + 2 * Math.exp(-((h - 15) ** 2) / 18)) * (0.3 + roll())), all = weights.reduce((n, w) => n + w, 0);
+  let before = 0;
+  return hours.map((hour, i) => {
+    const upTo = i === hours.length - 1 ? 1 : before + weights[i]! / all, part = (k: string) => Math.round(Number(row[k]) * upTo) - Math.round(Number(row[k]) * before);
+    const out = { ...row, period: "hour:" + hour, input: part("input"), output: part("output"), cache_read: part("cache_read"), cache_write: part("cache_write") };
+    before = upTo;
+    return out;
+  });
+}
+
 export type Options = { scene?: SceneName; now?: () => number; origin?: string; page?: typeof page; createHandler?: typeof createHandler; login?: string; identityKey?: string | null;
   /** The store's own rows, and when each Mac was last heard, in place of a scene's. */
   rows?: Usage[]; heard?: Heard;
+  /** Which days have their hours stored; none without it. */
+  hours?: (day: string) => boolean;
   /** Runs before each store read, so a test can hold it back or fail it. */
   before?: (sql: string) => void | Promise<void> };
 /** The dashboard over one scene. `state` can be changed between reads: the next question sees the new one. */
 export function spendDashboard(o: Options = {}) {
   const clock = o.now ?? Date.now, made = new Map<string, Usage[]>();
-  const state = { scene: o.scene ?? "usual" as SceneName, rows: o.rows, heard: o.heard, asked: [] as string[] };
+  const state = { scene: o.scene ?? "usual" as SceneName, rows: o.rows, heard: o.heard, hours: o.hours ?? (() => false), asked: [] as string[] };
   const all = (now: number) => {
     if (state.rows) return state.rows;
     const today = israelDay(now), s: Scene = SCENES[state.scene], key = today + state.scene;
@@ -102,7 +120,9 @@ export function spendDashboard(o: Options = {}) {
         for (const [k, n] of Object.entries(tokens)) sum[k] = Number(sum[k] ?? 0) + n;
         sums.set(key, sum);
       }
-      return [...sums.values()] as T[];
+      if (!sql.includes("usage_hourly")) return [...sums.values()] as T[];
+      const days = [...new Set(rows.filter((r) => r.day >= from && r.day <= to && state.hours(r.day)).map((r) => r.day))], available = days.map((day) => ({ period: "available:" + day }));
+      return [...sums.values(), ...available, ...sql.includes("'hour:'") && days.length ? [...sums.values()].flatMap((r, i) => hoursOf(r, i, from, now)) : []] as T[];
     }
     if (sql.includes("ship_heartbeat")) return Object.entries(heard(now)).flatMap(([machine, t]) => t ? [{ machine, heard: t }] : []) as T[];
     return sql.includes("AS now") ? [{ now }] as T[] : [];
