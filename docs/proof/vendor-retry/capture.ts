@@ -1,5 +1,6 @@
 // The Usage limits page, Codex tab, before and after: each side's own collector stores the same invented readings.
-// From the repo root, first unpack the base source into the git-ignored .local folder:
+// Replay from cbccdb07514a0e0b6fc1eafcff15a4e00404eafa. The current server returns 404 for /api/vendors.
+// From that repo root, first unpack the base source into the git-ignored .local folder:
 //   mkdir -p .local/proof-base .local/home && git archive dc7b75b71006b3028de2276a340c8032ffb409ce | tar -x -C .local/proof-base
 // then, with an empty HOME so that no live file can be read:
 //   HOME=$PWD/.local/home PLAYWRIGHT_BROWSERS_PATH=<browsers> bun docs/proof/vendor-retry/capture.ts <installed playwright module>
@@ -38,7 +39,9 @@ try {
       const handler = createHandler({ page, path: resolve(".local/no-state.json"), hub: fakeHub(), ch: ch.client, vendorSnapshot: snapshot,
         origin: "https://dash.test", logins: ["fixture"], secret: "fixture", identityKey: null });
       const ask = (url: URL) => handler(new Request(url, { headers: { "Tailscale-User-Login": "fixture" } }));
-      const { history, history_coverage } = (await (await ask(new URL("https://dash.test/api/vendors"))).json()).vendors.codex;
+      const response = await ask(new URL("https://dash.test/api/vendors"));
+      assert.equal(response.status, 200, "Replay this capture at its historical revision. The vendor endpoint was retired.");
+      const { history, history_coverage } = (await response.json()).vendors.codex;
       assert(history.length > 100);
       if (side === "before") served = { history, history_coverage }; else assert.deepEqual({ history, history_coverage }, served);
       for (const width of [1440, 390]) {

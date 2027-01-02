@@ -69,8 +69,7 @@ as `No reading for 3 h (limit 10 min)`. Stale percentages remain last
 observations and must be displayed as stale by the UI.
 
 The Usage limits page now draws `GET /api/limits` (docs/dashboard-data.md). The
-rest of this section describes the table it had before; that code is still in
-`overview.js` until its clean-up PR, and no page shows it.
+rest of this section documents the retired table for historical reference.
 
 That table named each provider's own limits as its columns,
 longest period first (Codex "Monthly credit limit", "Weekly limit", "5-hour
@@ -256,6 +255,5 @@ explicit reveal; it does not migrate those separate Routing contracts.
 
 ## Dashboard windows after reset
 
-In the older cards (`overview.js`), which no page shows any more, Codex and Grok Build allowance tiles show **100% left, inferred** after their reported reset passes, even when the last measurement is stale. Each fixed duration (`5h`, `7d`, `14d`, or a minute duration) rolls forward by whole windows to the first future reset. A monthly/session name alone does not define a duration: the tile still shows inferred full capacity and says that the next reset is unknown. Grok Build's allowance disclosure uses that same inferred value and next reset. Stale measured siblings whose resets have not passed still say Not current.
-
-This inference is a dashboard presentation rule. Collection/binding and the menu-bar vendor API retain their current-reading contract; the latter still returns null for expired windows. Claude's dashboard and writer use the shared weekly inference rule.
+In Usage limits history, a vendor meter stays unknown after a reset until the next reading.
+The retired cards inferred a full allowance. BrainBar receives a null percentage for an expired window.

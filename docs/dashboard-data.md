@@ -310,8 +310,8 @@ The Spend and Agents pages use `/api/spend-page` and `/api/agents-page`. The old
 before reading data. The overview still includes the shared Claude `prediction`. It no longer reads the
 weekly scores or sends the per-meter `forecast`.
 
-Usage limits reads `/api/limits`. BrainBar reads `/api/usage`. The old `/api/vendors` address returns 404
-for an authenticated GET. No page loads `overview.js` or uses the `/api/tools` fallback.
+Usage limits reads `/api/limits`. BrainBar reads `/api/usage`. Authenticated requests for
+`GET /api/vendors` and `GET /overview.js` return 404. No page uses the `/api/tools` fallback.
 
 `GET /api/overview?window=3h` accepts `1h`, `3h`, `6h`, `24h` and `7d` (default `3h`); other windows return 400.
 `pace_span` in the response echoes the window it answered. Each window reads that much hub history. `7d` sends each
