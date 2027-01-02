@@ -1,7 +1,7 @@
 // GET /api/spend-page: what the Spend page draws, and nothing else. `?span=` is one of its four ranges, all of them ending
 // today; `?week=` with a Monday is a closed week. The counting, the split and the prices are spendAll's
 // (src/dashboard/spend.ts), so this page and /api/spend cannot disagree. A range is always whole Israel days.
-import { addDays, mondayOf, spendAll, spendDays, spendMetaSQL, type SpendMeta, type SpendQueryRow, type SpendView } from "../dashboard/spend";
+import { addDays, mondayOf, spendAll, spendDays, spendMetaSQL, spendParts, type SpendMeta, type SpendQueryRow, type SpendView } from "../dashboard/spend";
 import { pageBreakdown, pageRowsSQL } from "./hours";
 import type { ClickHouse } from "../lib/clickhouse";
 import { due } from "../limits/earlier";
@@ -44,8 +44,9 @@ async function readView(store: Store, what: { span: PageSpan } | { week: string 
   if ("week" in what && view.to >= meta.today) throw Error("This week is not over yet");
   const [raw, words] = await Promise.all([ask<SpendQueryRow>(pageRowsSQL(view, "day" in what)),
     ask<{ machine: string; heard: unknown }>(wordsSQL)]);
-  const { rows, hourly_days, hours } = pageBreakdown(raw, meta, view, "day" in what);
-  const all = spendAll(rows, meta, span, view), open = view.to >= meta.today;
+  const { rows, hourly_days, hours, hourRows } = pageBreakdown(raw, meta, view, "day" in what);
+  const all = spendAll(rows, meta, span, view), bars = hours ?? all.periods, open = view.to >= meta.today;
+  const parts = spendParts(hourRows ?? rows, bars.map(p => p.start)); // a project's bars are the page's own
   /** Macs that may still hold numbers of these days: no good word since the days' end, or for a while when today is one of them. */
   const until = open ? now - LATE : israelDayStartUtcMs(addDays(view.to, 1));
   const late = MACS.flatMap(mac => {
@@ -58,10 +59,10 @@ async function readView(store: Store, what: { span: PageSpan } | { week: string 
     unchanged: open && all.stale && all.updated_at ? Date.parse(all.updated_at) : null,
     total: { tokens: all.total.tokens, cost: all.total.cost, unpriced_tokens: all.total.unpriced_tokens },
     models: all.models.map(({ key, family, tokens, cost, unpriced_tokens }) => ({ key, family, tokens, cost, unpriced_tokens })),
-    periods: (hours ?? all.periods).map(({ start, end, from, in_progress, before_records, future, tokens, uncovered, agents, locations, models }) =>
+    periods: bars.map(({ start, end, from, in_progress, before_records, future, tokens, uncovered, agents, locations, models }) =>
       ({ start, end, from, in_progress, before_records, future, tokens, uncovered, agents, locations, models })),
     rows: all.rows.map(({ project, tokens, cost, unpriced_tokens, agents, locations, families }) =>
-      ({ project, tokens, cost, unpriced_tokens, agents, locations, families })),
+      ({ project, tokens, cost, unpriced_tokens, agents, locations, families, ...parts.get(project)! })),
     prices: all.prices,
   };
 }

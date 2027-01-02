@@ -36,11 +36,14 @@ export function pageBreakdown(raw: SpendQueryRow[], meta: SpendMeta, view: Spend
   }).format(Number(meta.now))) : 24;
   const groups = Array.from({ length: 24 }, (): SpendQueryRow[] => []);
   for (const r of raw) if (r.period.startsWith("hour:")) groups[Number(r.period.slice(5))]!.push({ ...r, period: view.from });
+  const label = (hour: number) => view.from + "T" + String(hour).padStart(2, "0") + ":00";
   const hours = groups.map((group, hour) => {
     const bar = spendAll(group, meta, "lastweek", view).periods[0]!;
-    const start = view.from + "T" + String(hour).padStart(2, "0") + ":00";
+    const start = label(hour);
     return { ...bar, start, end: start, from: start, in_progress: hour === current, future: hour > current,
       uncovered: hour > current ? [] : bar.uncovered };
   });
-  return { rows, hourly_days, hours };
+  // The same rows with the start of their bar, for the parts of each project.
+  const hourRows = groups.flatMap((group, hour) => group.map(r => ({ ...r, period: label(hour) })));
+  return { rows, hourly_days, hours, hourRows };
 }
