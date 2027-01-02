@@ -155,7 +155,8 @@
   function facts(a, failed) {
     if (!a) return { big: failed ? "No reading" : "", unit: "", none: true, cost: "" };
     if (!a.first_day || a.to < a.first_day) return { big: "No record", unit: "", none: true, cost: "", note: a.first_day ? `The first one is of ${dm(a.first_day)} ${a.first_day.slice(0, 4)}` : "" };
-    if (!a.total.tokens) return a.late.length || a.periods.some((p) => p.uncovered.length) ? { big: "None recorded", unit: "", none: true, cost: "" } : a.project === undefined ? { big: "0", unit: "tokens", cost: "" } : { big: "No tokens", unit: "", none: true, cost: "" };
+    if (!a.total.tokens && a.project !== undefined) return { big: "", unit: "", none: true, cost: "" }; // a project without tokens: the chart says so
+    if (!a.total.tokens) return a.late.length || a.periods.some((p) => p.uncovered.length) ? { big: "None recorded", unit: "", none: true, cost: "" } : { big: "0", unit: "tokens", cost: "" };
     return { big: tok(a.total.tokens), unit: "tokens", cost: a.total.cost === null ? "No price yet" : `${usd(a.total.cost, a.total.unpriced_tokens)} at API prices` };
   }
   /** The list as it stands, and `rest`, the projects behind "Show … smaller". On the page from the start are those with a
@@ -234,15 +235,13 @@
   let ranked = [], overall = []; // `overall`: those of all projects, in whose order every project of the list is read
   const inOrder = (list, order = ranked) => { const rank = ([k]) => order.findIndex(([x]) => x === k); return list.sort((x, y) => rank(x) - rank(y)); };
   /** How high each bar stands, by its start. After a choice they go to their new heights from where they are, also from the middle of a move. */
-  let heights = new Map(), slide = null;
+  let heights = new Map(), slide = null, scaled = ""; // `scaled`: the words of the scale beside them
   const SLIDE = 200;
-  function height(start, full) {
-    if (!slide || slide.key !== key()) return full;
-    const left = (1 - Math.min(1, (performance.now() - slide.at) / SLIDE)) ** 3; // fast at first, as every motion here
-    return full + ((slide.from.get(start) ?? 0) - full) * left;
-  }
-  function move(from) {
-    const mine = slide = { key: key(), from, at: performance.now() };
+  /** How much of the move is still to come, from 1 to 0: fast at first, as every motion here. */
+  const left = () => slide?.key === key() ? (1 - Math.min(1, (performance.now() - slide.at) / SLIDE)) ** 3 : 0;
+  const height = (start, full) => { const part = left(); return part ? full + ((slide.from.get(start) ?? 0) - full) * part : full; };
+  function move(from, scale) {
+    const mine = slide = { key: key(), from, scale, at: performance.now() };
     draw();
     requestAnimationFrame(function step() {
       if (slide !== mine) return; // another choice has taken over from here
@@ -288,17 +287,19 @@
     const hi = top ? bars.findIndex((p) => p.tokens === top) : -1, wide = Math.min(72, g.step * 0.62);
     // Every bar says its number where all of them fit, or else only the highest one does.
     const each = top > 0 && bars.every((p) => long(tok(p.tokens), 500) + 6 <= g.step);
+    scaled = top ? tok(max).replace(".0", "") : "";
     if (top) {
-      const scale = tok(max).replace(".0", ""), left = !g.x0 && !each ? long(scale, 400, 12) + 10 : g.x0;
-      if (g.x0) s += `<text class="y" x="${g.x0 - 9}" y="${TOP + 4}" text-anchor="end">${scale}</text><text class="y" x="${g.x0 - 9}" y="${g.base + 4}" text-anchor="end">0</text>`;
-      else if (!each) s += `<text class="y" x="0" y="${TOP - 6}">${scale}</text>`; // no room beside the bars: its own line, at the left end
+      // Another scale comes in while the bars go to it.
+      const scale = scaled, clear = !g.x0 && !each ? long(scale, 400, 12) + 10 : g.x0, seen = left() && slide.scale !== scale ? ` opacity="${(1 - left()).toFixed(2)}"` : "";
+      if (g.x0) s += `<text class="y" x="${g.x0 - 9}" y="${TOP + 4}" text-anchor="end"${seen}>${scale}</text><text class="y" x="${g.x0 - 9}" y="${g.base + 4}" text-anchor="end">0</text>`;
+      else if (!each) s += `<text class="y" x="0" y="${TOP - 6}"${seen}>${scale}</text>`; // no room beside the bars: its own line, at the left end
       bars.forEach((p, i) => {
         if (!p.tokens) return;
         const mid = g.x0 + (i + 0.5) * g.step, full = p.tokens * k, tall = height(p.start, full), y = g.base - tall - 7;
         stood.set(p.start, tall);
         data += `<g>${stack(mid - wide / 2, wide, g.base, k * tall / full, split3(p, by, family))}</g>`;
         if (!each && i !== hi) return;
-        const n = tok(p.tokens), half = long(n, 500) / 2 + 1, x = Math.max((y < TOP + 12 ? left : g.x0) + half, Math.min(g.w - half, mid));
+        const n = tok(p.tokens), half = long(n, 500) / 2 + 1, x = Math.max((y < TOP + 12 ? clear : g.x0) + half, Math.min(g.w - half, mid));
         words += `<text class="${i === hi ? "peak" : "soft"}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="middle">${n}</text>`;
       });
     }
@@ -309,7 +310,7 @@
     if (hand === null) {
       const f = facts(a, of(key()).failed);
       plot.setAttribute("aria-valuenow", Math.max(0, bars.length - 1));
-      plot.setAttribute("aria-valuetext", [$("h-total").textContent, project() !== null && title(span, week, shown(), today(now())), `${f.big} ${f.unit}`.trim() || "Reading", hi >= 0 ? `most on ${said(bars[hi], bucket, false)}: ${tok(top)}` : ""].filter(Boolean).join(", "));
+      plot.setAttribute("aria-valuetext", [$("h-total").textContent, project() !== null && title(span, week, shown(), today(now())), `${f.big} ${f.unit}`.trim() || (a ? "No tokens recorded" : "Reading"), hi >= 0 ? `most on ${said(bars[hi], bucket, false)}: ${tok(top)}` : ""].filter(Boolean).join(", "));
     }
   }
   function ruler() {
@@ -416,6 +417,7 @@
   function card() {
     const a = view, f = facts(a, of(key()).failed), big = $("big"), cost = $("money"), one = project();
     put($("h-total"), one === null ? title(span, week, a, today(now())) : projectName(one));
+    if (one === null) $("h-total").removeAttribute("title"); else $("h-total").title = projectName(one); // a long name is cut off
     $("whole").hidden = one === null;
     big.classList.toggle("none", !!f.none);
     const [n, unit] = f.none || f.big === "0" ? [f.big, ""] : tokParts(a.total.tokens);
@@ -696,12 +698,12 @@
   }
   /** One project alone; all of them again for null, and for the one that is chosen already. */
   function choose(name, moving) {
-    const from = heights, focused = document.activeElement === $("whole"), motion = moving && !calm();
+    const from = heights, scale = scaled, focused = document.activeElement === $("whole"), motion = moving && !calm();
     chosen.project = name === project() ? null : name;
     slide = null;
     address(true);
     tell();
-    if (motion) move(from);
+    if (motion) move(from, scale);
     if (focused) list.focus({ preventScroll: true }); // the button has gone
     // On a phone the list can fill the screen: what was chosen comes into sight.
     if (chosen.project !== null && plot.getBoundingClientRect().top < 44) $("card-total").scrollIntoView({ block: "start", behavior: motion ? "smooth" : "instant" });

@@ -71,7 +71,7 @@ test("copies of one project, a name with a slash or a quote, and a project that 
   const a = plain(TL.usable((await dashboard({ rows }).get()).a)), one = (project: string) => plain(TL.scope(a, { project }));
   expect([one("golems").total.tokens, one("golems").periods.map((p: any) => p.tokens).filter(Boolean), one("golems").periods[0].agents]).toEqual([123, [120, 3], { claude: 100, codex: 20 }]);
   expect([one(odd).total, one(odd).models]).toEqual([{ tokens: 7, cost: null, unpriced_tokens: 7 }, [{ key: "", family: "other", tokens: 7, cost: null, unpriced_tokens: 7 }]]);
-  expect([one("nowhere").total, TL.facts(one("nowhere"), false)].map(plain)).toMatchObject([{ tokens: 0, cost: null, unpriced_tokens: 0 }, { big: "No tokens", none: true }]);
+  expect([one("nowhere").total, TL.facts(one("nowhere"), false)].map(plain)).toMatchObject([{ tokens: 0, cost: null, unpriced_tokens: 0 }, { big: "", unit: "", none: true, cost: "" }]); // the chart says it
 });
 
 test("30 days are 30 calendar days in Israel, today included, one bar each; 90 are 90, by week", async () => {

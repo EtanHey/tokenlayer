@@ -1247,6 +1247,11 @@ spendTest("a click on a project shows that one alone, in every split, with no qu
   expect(one).toMatchObject({ title: "orchard", big: big("orchard"), chosen: ["orchard"], project: "orchard", list: before.list });
   // Today's reading of a row is still there, and the list is the one it was.
   expect(await spendRead()).toMatchObject({ rows: all.rows, more: all.more, row: expect.stringMatching(/^orchard\n/), cost: expect.stringContaining(all.rows.find(([n]) => n === "orchard")![2]!), wide: 0 });
+  // Only the chosen row stands out: one that is pointed at comes forward less far, and the others can still be told apart.
+  const other = JSON.parse(await shared.evaluate(`JSON.stringify(document.getElementById("p-${await spendRow("lighthouse")}").getBoundingClientRect())`));
+  await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: other.x + other.width / 2, y: other.y + other.height / 2 });
+  expect(await until(shared, `JSON.stringify(Object.fromEntries([...document.querySelectorAll("#list [data-i]")].map((r) => [r.querySelector(".name").textContent, getComputedStyle(r.querySelector(".track")).opacity])))`, (x) => x.lighthouse === "0.7" && x.harbour === "0.45")).toMatchObject({ orchard: "1" });
+  expect(await shared.evaluate(`document.getElementById("h-total").title`)).toBe("orchard");
   // Its bars, as the page reads them out, are its parts in the answer.
   await spendKey("plot", "Home");
   for (let i = 0; i < 4; i++) {
@@ -1264,7 +1269,7 @@ spendTest("a click on a project shows that one alone, in every split, with no qu
   await spendClick("lighthouse");
   expect(await spendOne((x) => x.title === "lighthouse")).toMatchObject({ big: big("lighthouse"), chosen: ["lighthouse"], list: before.list });
   // Out in three ways, each time to the page as it was.
-  const out = async () => { expect(await spendOne((x) => !x.whole && String(x.tall) === String(before.tall))).toMatchObject({ ...before, project: null, chosen: [] }); expect(await spendRead()).toMatchObject({ big: all.big, cost: all.cost, key: all.key, rows: all.rows, labels: all.labels }); };
+  const out = async () => { expect(await spendOne((x) => !x.whole && String(x.tall) === String(before.tall))).toMatchObject({ ...before, project: null, chosen: [] }); expect(await shared.evaluate(`document.getElementById("h-total").hasAttribute("title")`)).toBe(false); expect(await spendRead()).toMatchObject({ big: all.big, cost: all.cost, key: all.key, rows: all.rows, labels: all.labels }); };
   await spendClick("lighthouse"); await out();
   await spendClick("Other folders");
   expect(await spendOne((x) => x.whole)).toMatchObject({ title: "Other folders", project: "(other)", big: big("Other folders") });
@@ -1310,7 +1315,14 @@ spendTest("the address holds the project: a reload, a link, Back and Forward, an
   expect(await spendOne((x) => x.whole)).toMatchObject({ title: "only-last-week", big: "5.0 B tokens" });
   // It has nothing this week: that is said, and the project stays.
   await press("#to-now");
-  expect(await spendOne((x) => x.big === "No tokens")).toMatchObject({ title: "only-last-week", whole: true, chosen: [], tall: [], empty: "No tokens recorded", project: "only-last-week" });
+  const place = `JSON.stringify(["plot", "by", "list"].map((id) => Math.round(document.getElementById(id).getBoundingClientRect().top)))`;
+  expect(await spendOne((x) => x.empty !== null)).toMatchObject({ title: "only-last-week", big: "", whole: true, chosen: [], tall: [], empty: "No tokens recorded", project: "only-last-week" });
+  expect(await shared.evaluate(`document.getElementById("plot").getAttribute("aria-valuetext")`)).toBe("only-last-week, This week, No tokens recorded");
+  const quiet = await shared.evaluate(place);
+  await press("#earlier");
+  await spendOne((x) => x.tall.length === 1);
+  expect(await shared.evaluate(place)).toBe(quiet); // said once, and nothing moves for it
+  await press("#to-now");
   await press('#span [data-value="30d"]');
   expect(await spendOne((x) => x.tall.length === 1)).toMatchObject({ title: "only-last-week", big: "5.0 B tokens", chosen: ["only-last-week"] });
   await shared.evaluate("history.back(); true");
@@ -1361,24 +1373,30 @@ spendTest("the bars go to their new heights from where they stand, also in the m
   const at = (ms: number) => shared.evaluate(`window.moved = ${ms}; true`), tall = async () => (JSON.parse(await shared.evaluate(SPEND_ONE)) as SpendOne).tall;
   await shared.evaluate(`window.moved = 0; performance.now = () => window.moved; true`);
   const click = async (name: string, detail = 1) => shared.evaluate(`document.getElementById("p-${await spendRow(name)}").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: ${detail} })); true`);
-  const all = await tall(), near = (x: number[], y: number[]) => x.length === y.length && x.every((n, i) => Math.abs(n - y[i]!) <= 2);
+  /** The words of the scale, and how far they have come in. */
+  const scale = async () => JSON.parse(await shared.evaluate(`JSON.stringify((() => { const t = document.querySelector("#plot text.y"); return [t.textContent, +getComputedStyle(t).opacity]; })())`)) as [string, number];
+  const wide = await scale(), all = await tall(), near = (x: number[], y: number[]) => x.length === y.length && x.every((n, i) => Math.abs(n - y[i]!) <= 2);
   await click("orchard", 0);
-  const orchard = await tall(); // by keyboard: at once
+  const orchard = await tall(), small = await scale(); // by keyboard: at once
+  expect([wide[1], small[1], small[0] !== wide[0]]).toEqual([1, 1, true]);
   await click("lighthouse", 0);
   const lighthouse = await tall();
   await keyPress(shared, "Escape", 27);
   expect([near(await tall(), all), near(orchard, all), near(orchard, lighthouse)]).toEqual([true, false, false]);
   await click("orchard");
   expect(near(await tall(), all)).toBe(true); // its own parts, still as high as the bars were
+  expect(await scale()).toEqual([small[0], 0]); // the new scale comes in with them
   await at(60); await twoFrames();
-  const half = await tall();
+  const half = await tall(), coming = (await scale())[1];
+  expect([coming > 0.3, coming < 0.9]).toEqual([true, true]);
   expect([near(half, all), near(half, orchard)]).toEqual([false, false]);
   await click("lighthouse");
   expect(near(await tall(), half)).toBe(true); // from there on, no jump
   await at(300); await twoFrames();
   expect(near(await tall(), lighthouse)).toBe(true);
+  expect((await scale())[1]).toBe(1);
   await shared.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
-  try { await click("orchard"); expect(near(await tall(), orchard)).toBe(true); } finally { await shared.send("Emulation.setEmulatedMedia", { features: [] }); }
+  try { await keyPress(shared, "Escape", 27); await click("orchard"); expect(near(await tall(), orchard)).toBe(true); expect(await scale()).toEqual(small); } finally { await shared.send("Emulation.setEmulatedMedia", { features: [] }); }
 });
 
 spendTest("a finger chooses with a tap and reads with it, and sees what it chose; a second tap leaves", async (s) => {

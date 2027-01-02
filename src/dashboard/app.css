@@ -1056,7 +1056,8 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .spend .project :is(.name, .n, .c) { transition: color 120ms ease; }
 .spend .project .track { transition: opacity 120ms ease; }
 .spend .narrowed .project:not(.chosen, .on) :is(.name, .n, .c) { color: var(--ink-3); }
-.spend .narrowed .project:not(.chosen, .on) .track { opacity: 0.35; }
+.spend .narrowed .project:not(.chosen, .on) .track { opacity: 0.45; }
+.spend .narrowed .project.on:not(.chosen) .track { opacity: 0.7; } /* read, not chosen */
 .spend .project.chosen::before { content: ""; position: absolute; inset: 0 -10px; border-radius: 8px; background: rgba(255, 255, 255, 0.085); pointer-events: none; }
 /* Projects on their way: where their names will stand. */
 .spend .project .blank { width: 120px; height: 10px; border-radius: 3px; background: var(--ink); opacity: 0.035; animation: wait 900ms ease-in-out infinite alternate; }
