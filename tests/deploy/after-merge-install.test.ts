@@ -182,7 +182,7 @@ describe('order', () => {
     expect(plan(o).find(s => s.id === 'm1-drift')!.after).toContain('m1-m4-titles');
   });
 
-  for (const name of ['hubupdate', 'agy-quota', 'forecast', 'usage-daily', 'modelcheck'])
+  for (const name of ['hubupdate', 'agy-quota', 'usage-daily', 'modelcheck'])
     test(`the M1 ${name} job follows its template after the pin and before drift reads it`, () => {
       const id = `m1-${name}`;
       expect(at(id)).toBeGreaterThan(at('m1-pin'));

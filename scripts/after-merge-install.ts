@@ -121,15 +121,19 @@ export function prelude(mac: Mac, o: Options) {
     // Use the run-check windows, collector join, Git timeout, restart or query limits.
     `idle_waited=0
 wait_idle() {
-  local limit reason
+  local limit
   case "$1" in
     com.tokenlayer.usage) limit=90 ;;
     com.tokenlayer.ratchet-live) limit=300 ;;
     com.tokenlayer.agy-quota) limit=35 ;;
     com.tokenlayer.modelcheck) limit=30 ;;
-    com.tokenlayer.hubupdate|com.tokenlayer.forecast|com.tokenlayer.usage-daily) limit=60 ;;
+    com.tokenlayer.hubupdate|com.tokenlayer.usage-daily) limit=60 ;;
     *) return 2 ;;
   esac
+  wait_idle_for "$1" "\${2:-}" "$limit"
+}
+wait_idle_for() {
+  local limit=$3 reason
   until interval_sample "$1" idle; do
     case $? in
       1) reason="is running" ;;
@@ -372,6 +376,13 @@ export function drift(mac: Mac, allowClickhouse: boolean) {
   ].join('\n');
 }
 
+// Wait for the last run before bootout. Move the plist only after launchd confirms absence,
+// so an interrupted retirement can resume or bootstrap from the original path before drift.
+const forecast = job('forecast');
+const listed = `grep -Eq '[[:space:]]com[.]tokenlayer[.]forecast$' <<<"$jobs"`;
+const unloaded = `jobs=$(launchctl list) && ! ${listed} && ! launchctl print "$D/${forecast}" >/dev/null 2>&1`;
+const retired = `[[ ! -e "$LA/${forecast}.plist" ]] && ${unloaded}`;
+
 /** The steps, in the order they run. Every M1 step runs here; every M4 step over ssh macbook-pro. */
 export function plan(o: Options): Step[] {
   return buildPlan(o, '');
@@ -561,7 +572,20 @@ within 60 -every 2 burn_ok || burn_fail "$reason"
     }),
     launchJob(o, 'm1', 'hubupdate', { title: 'hubupdate on the pinned release (no run at load)', from: 'R10 §4 B', after: ['m1-pin'] }, 'interval'),
     launchJob(o, 'm1', 'agy-quota', { title: 'agy quota collector on the pinned release', from: 'docs/agy-quota.md', after: ['m1-pin'] }, 'interval'),
-    launchJob(o, 'm1', 'forecast', { title: 'weekly forecast on the pinned release if installed', from: 'docs/forecast.md', after: ['m1-pin'] }, 'optional'),
+    {
+      id: 'm1-forecast-retired', mac: 'm1', title: 'retire the weekly forecast check', from: 'docs/forecast.md', after: ['m1-pin'],
+      done: retired, markerValid: retired, verify: retired, checks: 'no forecast plist or loaded service',
+      apply: [
+        'jobs=$(launchctl list)',
+        `if ${listed} || launchctl print "$D/${forecast}" >/dev/null 2>&1; then
+  wait_idle_for ${forecast} quiet 60 || exit 1
+  launchctl bootout "$D/${forecast}"
+fi`,
+        `${unloaded} || exit 1`,
+        `if [[ -e "$LA/${forecast}.plist" ]]; then mkdir -m 700 -p "$B"; mv "$LA/${forecast}.plist" "$B/"; fi`,
+      ],
+      rollback: `if [[ ! -e "$LA/${forecast}.plist" && -f "$B/${forecast}.plist" ]]; then cp -p "$B/${forecast}.plist" "$LA/"; fi; if [[ -f "$LA/${forecast}.plist" ]] && ${unloaded}; then launchctl bootstrap "$D" "$LA/${forecast}.plist"; fi`,
+    },
     rollupJob(o),
     launchJob(o, 'm1', 'modelcheck', { title: 'model and account check rendered from its template if installed (keeps its outbox)', from: 'docs/pinned-installs.md', after: ['m1-pin'] }, 'optional'),
     ...(o.clickhouseWindow ? [launchJob(o, 'm1', 'clickhouse', {
@@ -657,7 +681,7 @@ fi`,
     ...(['m1', 'm4'] as const).map((mac): Step => ({
       id: `${mac}-drift`, mac, title: 'setup.sh drift reads 0', from: 'R10 §4, R11 §3–4',
       after: mac === 'm1'
-        ? ['m1-ship', 'm1-drain', 'm1-fable', 'm1-dashboard', 'm1-hubupdate', 'm1-agy-quota', 'm1-forecast', 'm1-usage-daily', 'm1-modelcheck', 'm1-jev-bundle', 'm1-ratchet-live', 'm1-drift-ignore', 'm1-m4-titles', ...(o.clickhouseWindow ? ['m1-clickhouse'] : [])]
+        ? ['m1-ship', 'm1-drain', 'm1-fable', 'm1-dashboard', 'm1-hubupdate', 'm1-agy-quota', 'm1-forecast-retired', 'm1-usage-daily', 'm1-modelcheck', 'm1-jev-bundle', 'm1-ratchet-live', 'm1-drift-ignore', 'm1-m4-titles', ...(o.clickhouseWindow ? ['m1-clickhouse'] : [])]
         : ['m4-ship', 'm4-jev-bundle', 'm4-usage-plist'],
       apply: [],
       verify: drift(mac, !o.clickhouseWindow && mac === 'm1'),
