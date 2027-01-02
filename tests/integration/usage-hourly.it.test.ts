@@ -44,7 +44,10 @@ test("hours survive growth, project moves, a stopped writer, both Israel clock c
     const page = (d: string) => spendAnswer(ch).day(d).then(r => r.answer);
     expect((await page(day)).periods[0]!.tokens).toBe(22);
     expect((await page(addDays(day, -1))).periods[23]!.tokens).toBe(22);
-    expect((await page(today)).periods.some(p => p.in_progress)).toBe(true);
+    const current = (await page(today)).periods;
+    const now = current.findIndex(p => p.in_progress);
+    expect(now).toBeGreaterThanOrEqual(0);
+    expect(current.map(p => p.future)).toEqual(current.map((_, i) => i > now));
     expect((await spendAnswer(ch).span("30d")).answer.hourly_days).toContain(old);
     for (const c of changes) {
       const p = await page(c.d);
@@ -87,5 +90,15 @@ test("hours survive growth, project moves, a stopped writer, both Israel clock c
       expect((await fake.ask("/api/spend-page?day=" + value)).status).toBe(400);
     }
     expect((await fake.ask("/api/spend-page?day=" + day)).status).toBe(200);
+
+    // Move the rollup clock until only the end of a machine's first Israel day survives.
+    const boundary = recentDay(5), at = Date.parse(boundary + "T12:00:00Z");
+    await ch.insert("session_events", [{ ...line(at), machine: "m4" }]);
+    await ch.exec(`INSERT INTO tokenlayer.usage_daily SELECT * REPLACE ('m4' AS machine, toDate('${boundary}') AS day)
+      FROM tokenlayer.usage_daily FINAL WHERE day='${today}' AND input_tokens > 0`);
+    const exec = ch.exec.bind(ch);
+    ch.exec = (sql, options) => exec(sql.replaceAll("now64(3)", `fromUnixTimestamp64Milli(${at + 30 * 86400000 - 1000})`), options);
+    await run();
+    expect(Number(await exec(`SELECT count() FROM tokenlayer.usage_hourly WHERE machine='m4' AND day='${boundary}'`))).toBe(0);
   } finally { await local.stop(); rmSync(dir, { recursive: true, force: true }); }
 }, 60000);

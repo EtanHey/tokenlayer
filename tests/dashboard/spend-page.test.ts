@@ -65,7 +65,7 @@ for (const [name, change] of [["spring", CHANGES[0]], ["autumn", CHANGES[1]]] as
 
 test("only what the page draws leaves the server: no counts of messages, no sessions, no client", async () => {
   const { a } = await dashboard().get();
-  expect(Object.keys(a).sort()).toEqual(["at", "bucket", "first_day", "from", "late", "models", "periods", "prices", "rows", "to", "total", "unchanged"]);
+  expect(Object.keys(a).sort()).toEqual(["at", "bucket", "first_day", "from", "hourly_days", "late", "models", "periods", "prices", "rows", "to", "total", "unchanged"]);
   expect(Object.keys(a.rows[0]!).sort()).toEqual(["agents", "cost", "families", "locations", "project", "tokens", "unpriced_tokens"]);
   expect(JSON.stringify(a)).not.toMatch(/messages|session|t3-stamped|codex-cli|machine/);
 });
@@ -249,7 +249,9 @@ test("the page is Spend's own, without overview.js; the live hub's old address l
 // ---------- the page's reading ----------
 test("the page takes a whole answer and its own copy of it, and no part of a broken one", async () => {
   const { a } = await dashboard().get(), copy = plain(TL.usable(a));
-  expect(copy).toEqual({ ...plain(a), models: a.models.map((m) => ({ ...m, family: m.key ? m.family : "other" })) }); // no model id: with the unknown models
+  const { hourly_days, ...visible } = plain(a); // The current page only consumes the range.
+  expect(hourly_days).toEqual([]);
+  expect(copy).toEqual({ ...visible, models: a.models.map((m) => ({ ...m, family: m.key ? m.family : "other" })) }); // no model id: with the unknown models
   expect(plain(TL.usable(copy))).toEqual(copy);
   const broken: [string, (x: any) => void][] = [["no time", (x) => delete x.at], ["a day that is none", (x) => { x.from = `${YEAR}-02-30`; }], ["tokens as words", (x) => { x.total.tokens = "12"; }],
     ["less than none", (x) => { x.rows[0].tokens = -1; }], ["no bars", (x) => { x.periods = []; }], ["bars out of order", (x) => x.periods.reverse()], ["no models", (x) => delete x.models],
