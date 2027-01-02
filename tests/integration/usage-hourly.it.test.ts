@@ -13,7 +13,8 @@ import { spendDashboard } from "../dashboard/fixtures/spend";
 test("hours survive growth, project moves, a stopped writer, both Israel clock changes and replacement", async () => {
   const local = await startLocalClickHouse({ prepare: applySchema }), ch = local.client;
   mkdirSync(".local", { recursive: true });
-  const dir = mkdtempSync(".local/hourly-"), run = () => rollupDaily(ch, { statePath: dir + "/state" });
+  const warnings: string[] = [];
+  const dir = mkdtempSync(".local/hourly-"), run = () => rollupDaily(ch, { statePath: dir + "/state", onWarning: msg => warnings.push(msg) });
   try {
     const day = recentDay(2), today = israelDay(Date.now()), old = recentDay(12);
     let n = 0;
@@ -65,10 +66,17 @@ test("hours survive growth, project moves, a stopped writer, both Israel clock c
       if (table === "usage_hourly") throw Error("cut");
       return insert(table, rows, token);
     };
-    await expect(run()).rejects.toThrow("cut");
+    expect(await run()).toMatchObject({ rowsWritten: 1, read: { fault: true } });
+    expect(warnings.pop()).toContain("cut");
     ch.insert = insert;
     expect(await page(day)).toMatchObject({ bucket: "day", total: { tokens: 44 } });
-    await run();
+    expect(await run()).toMatchObject({ rowsWritten: 0, read: { fault: false } });
+    await equal();
+    await ch.exec("DROP TABLE tokenlayer.usage_hourly");
+    expect(await run()).toMatchObject({ rowsWritten: 0, read: { fault: true } });
+    expect(warnings.pop()).toContain("usage_hourly");
+    await applySchema(ch);
+    expect((await run()).read.fault).toBe(false);
     await equal();
     await ch.exec(`ALTER TABLE tokenlayer.session_events UPDATE cwd = '${FIXTURE_HOME}/Gits/new' WHERE ts >= fromUnixTimestamp64Milli(${midnight}) AND harness='claude' SETTINGS mutations_sync=2`);
     await run();
