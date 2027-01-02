@@ -1538,7 +1538,9 @@ spendTest("while a day is on its way the range stays; of two fast clicks the las
   await spendBar(0);
   expect(await spendHours((x) => x.busy)).toMatchObject(still);
   await spendBar(2); // answered at once
-  const second = await spendHours((x) => x.bars === 24);
+  await spendHours((x) => x.bars === 24);
+  await Bun.sleep(250); // its bars have come to rest
+  const second = await spendHours(() => true);
   expect(second).toMatchObject({ title: spendName(spendDay(2)), day: spendDay(2) });
   s.release(); // and now the first one
   await until(shared, `JSON.stringify({ n: performance.getEntriesByType("resource").filter((e) => e.name.includes("?day=")).length })`, (x) => x.n === 2);
@@ -1712,7 +1714,8 @@ spendTest("a day by keyboard: Enter opens the one being read, at once and withou
   const there = (await spendHours(() => true)).at;
   await keyPress(shared, "Enter", 13);
   const one = await spendHours((x) => x.bars === 24);
-  expect([there, one.focus, one.at, Math.max(...one.tall) > 100]).toEqual([expect.stringMatching(/^\w{3} \d+/), "plot", null, true]);
+  // A motion would begin with all of them as high as the day.
+  expect([there, one.focus, one.at, new Set(one.tall).size > 5]).toEqual([expect.stringMatching(/^\w{3} \d+/), "plot", null, true]);
   expect((await spendRead()).said).toMatch(new RegExp(`^${one.title}, [\\d.]+ [MB] tokens, most from \\d\\d:00 to \\d\\d:00: `));
   await keyPress(shared, "ArrowLeft", 37);
   await spendHours((x) => x.at !== null);
