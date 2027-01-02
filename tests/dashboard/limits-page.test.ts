@@ -13,6 +13,17 @@ import { limit } from "../../src/limits/history";
 import { EMAILS, limitsDashboard, SATURDAY } from "./fixtures/limits";
 
 const H = 3_600_000, now = SATURDAY; // 17:00 in Israel
+
+test("the dashboard Saturday stays fixed when the real clock advances", () => {
+  // Load the fixture in a fresh process so the module cache cannot hide a moving date.
+  const later = Bun.spawnSync([process.execPath, "-e", `
+    Date.now = () => ${SATURDAY + 28 * 24 * H};
+    console.log((await import("./tests/dashboard/fixtures/limits")).SATURDAY);
+  `]);
+  expect(later.exitCode).toBe(0);
+  expect(Number(later.stdout.toString())).toBe(SATURDAY);
+});
+
 const context: any = createContext({ Intl });
 runInContext(limitsSource(readFileSync("src/dashboard/limits.js", "utf8")), context);
 const TL = context.TLLimits;
