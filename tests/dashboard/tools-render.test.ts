@@ -766,7 +766,7 @@ const SPEND_VIEW = `JSON.stringify((() => { const $ = (id) => document.getElemen
     rows: [...document.querySelectorAll("#list [data-i]")].map((r) => [...r.children].filter((c) => !c.matches(".track")).map(words)), empty: words(document.querySelector("#list .empty")) || null, blank: document.querySelectorAll("#list .blank").length, more: shown($("more")),
     val: document.querySelector("#plot .val")?.innerText ?? null, row: $("row-val").hidden ? null : $("row-val").innerText, at: $("at").hidden ? null : $("at").textContent, ruler: [...document.querySelectorAll(".limits .d")].map(words), days: $("shown").textContent,
     updated: words($("updated")), stale: $("updated").classList.contains("stale"), busy: $("refresh-now").getAttribute("aria-busy") === "true", wide: document.documentElement.scrollWidth - innerWidth, now: !$("to-now").hidden, earlier: on("earlier"), later: on("later"),
-    span: $("span").querySelector("[aria-pressed=true]").textContent, by: $("by").querySelector("[aria-pressed=true]").textContent, search: location.search, focus: document.activeElement?.id ?? "", panel: getComputedStyle($("prices")).visibility === "visible" ? words($("prices")) : null, said: $("plot").getAttribute("aria-valuetext") }; })())`;
+    span: $("span").querySelector("[aria-pressed=true]")?.textContent ?? "", by: $("by").querySelector("[aria-pressed=true]").textContent, search: location.search, focus: document.activeElement?.id ?? "", panel: getComputedStyle($("prices")).visibility === "visible" ? words($("prices")) : null, said: $("plot").getAttribute("aria-valuetext") }; })())`;
 const spendSees = (ok: (m: SpendView) => boolean) => until(shared, SPEND_VIEW, (m) => !!m.title && ok(m)) as Promise<SpendView>;
 const spendRead = async () => JSON.parse(await shared.evaluate(SPEND_VIEW)) as SpendView;
 const spendKey = (id: string, key: string) => shared.evaluate(`document.getElementById("${id}").dispatchEvent(new KeyboardEvent("keydown", { key: "${key}", bubbles: true, cancelable: true })); true`);
@@ -1449,6 +1449,347 @@ spendTest("a finger chooses with a tap and reads with it, and sees what it chose
     expect((await spendRead()).row).toBeNull();
   } finally { await shared.send("Emulation.setTouchEmulationEnabled", { enabled: false }); }
 }, { width: 390 });
+
+// ---------- one day in its hours, on the same page ----------
+/** What a day changes: the title and the way back, the day beside the number, the bars with the middle each stands at, the hours under them, and whether the bar being read can be opened. */
+const SPEND_HOURS = `JSON.stringify((() => { const $ = (id) => document.getElementById(id), q = new URLSearchParams(location.search), plot = $("plot").getBoundingClientRect(); if (!$("whole")) return {};
+  const bars = [...document.querySelectorAll("#plot g:has(> .part)")].map((g) => g.getBoundingClientRect());
+  return { title: $("h-total").textContent, big: $("big").innerText.replace(/\\s+/g, " ").trim(), when: $("when")?.hidden ?? true ? null : $("when").textContent, back: $("whole").hidden ? null : $("whole").textContent, bars: bars.length, tall: bars.map((r) => Math.round(r.height)), mid: bars.map((r) => Math.round(r.x + r.width / 2 - plot.x)),
+    day: q.get("day"), project: q.get("project"), span: $("span").querySelector("[aria-pressed=true]")?.textContent ?? null, hours: [...document.querySelectorAll("#days .d")].map((d) => d.textContent), now: document.querySelector("#days .is-now")?.textContent ?? null, doubt: $("doubt").hidden ? "" : $("doubt").innerText.trim(),
+    at: $("at").hidden ? null : $("at").textContent, val: document.querySelector("#plot .val")?.innerText ?? null, pointer: getComputedStyle($("plot")).cursor, rows: [...document.querySelectorAll("#list [data-i]")].map((r) => r.querySelector(".name").textContent), chosen: document.querySelector("#list .chosen .name")?.textContent ?? null,
+    steps: ["earlier", "later"].map((id) => $(id).getAttribute("aria-disabled") !== "true"), toNow: !$("to-now").hidden, soft: document.querySelector("#plot .soft")?.textContent ?? null, wait: document.querySelectorAll("#plot .wait").length, busy: $("refresh-now").getAttribute("aria-busy") === "true", updated: $("updated").innerText.trim(), stale: $("updated").classList.contains("stale"), focus: document.activeElement?.id ?? "" }; })())`;
+type SpendHours = { title: string; big: string; when: string | null; back: string | null; bars: number; tall: number[]; mid: number[]; day: string | null; project: string | null; span: string | null; hours: string[]; now: string | null; doubt: string; at: string | null; val: string | null; pointer: string; rows: string[]; chosen: string | null; steps: boolean[]; toNow: boolean; soft: string | null; wait: number; busy: boolean; updated: string; stale: boolean; focus: string };
+const spendHours = (ok: (m: SpendHours) => boolean) => until(shared, SPEND_HOURS, (m) => !!m.title && ok(m)) as Promise<SpendHours>;
+/** The pointer on the `i`th of `n` bars, and a press there. */
+async function spendPoint(i: number, n: number) {
+  const r = JSON.parse(await shared.evaluate(`JSON.stringify((() => { const p = document.getElementById("plot"), b = p.getBoundingClientRect(), gut = parseFloat(getComputedStyle(p).getPropertyValue("--gut")) || 0; return { x: b.x + gut, y: b.y + 90, w: b.width - gut }; })())`)), at = { x: r.x + r.w * (i + 0.5) / n, y: r.y };
+  await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at });
+  return at;
+}
+async function spendBar(i: number, n = 7) {
+  const at = await spendPoint(i, n);
+  for (const type of ["mousePressed", "mouseReleased"]) await shared.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
+}
+const spendName = (day: string) => new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }).format(Date.parse(day)).replace(",", "").replace("Sept", "Sep");
+/** The server's own answer, without counting as a question of the page. */
+async function spendAnswerOf(s: ReturnType<typeof serveSpend>, query: string) {
+  const a = await (await fetch(s.url.replace("/spend", "/api/spend-page" + query))).json() as { total: { tokens: number }; periods: { start: string; tokens: number }[]; rows: { project: string; tokens: number }[] };
+  s.state.asked.pop();
+  return a;
+}
+
+spendTest("a click on a day shows its 24 hours with its total and its projects, from one question; the way back and Escape bring the range, and a second look asks nothing", async (s) => {
+  s.store.hours = () => true;
+  await shared.goto(s.url);
+  await spendSees((x) => x.rows.length > 0);
+  const range = await spendHours(() => true), day = spendDay(1), a = await spendAnswerOf(s, "?day=" + day), week = await spendAnswerOf(s, "?span=week");
+  s.state.asked.length = 0;
+  await spendBar(1);
+  const one = await spendHours((x) => x.bars === 24);
+  expect(one).toMatchObject({ title: spendName(day), when: null, back: "This week", day, project: null, span: null, hours: Array.from({ length: 24 }, (_, i) => String(i)), now: null, toNow: false, steps: [true, true], doubt: "", busy: false });
+  expect(a.periods.reduce((n, p) => n + p.tokens, 0)).toBe(week.periods[1]!.tokens);
+  expect([one.big, one.rows[0]]).toEqual([expect.stringMatching(new RegExp(`^${(a.total.tokens / 1e9).toFixed(1)} B$|^${Math.round(a.total.tokens / 1e6)} M$`)), a.rows[0]!.project]);
+  expect(s.state.asked).toEqual(["?day=" + day]);
+  // Its hours are read as the days are.
+  await spendPoint(14, 24);
+  expect(await spendHours((x) => x.at !== null)).toMatchObject({ at: "14:00 to 15:00", pointer: "crosshair", val: expect.stringMatching(/^[\d.]+ [MB] tokens\n/) });
+  await keyPress(shared, "Escape", 27); // the pointer may lie anywhere: one press is enough
+  const back = { title: "This week", back: null, day: null, span: "Week", bars: range.bars, tall: range.tall, rows: range.rows, big: range.big, hours: range.hours, steps: range.steps, now: range.now };
+  expect(await spendHours((x) => x.day === null)).toMatchObject(back);
+  expect(await shared.evaluate(`document.getElementById("plot").matches(":focus-visible")`)).toBe(false);
+  await spendBar(1);
+  await spendHours((x) => x.bars === 24);
+  await press("#whole");
+  expect(await spendHours((x) => x.day === null)).toMatchObject(back);
+  expect(s.state.asked).toEqual(["?day=" + day]);
+});
+
+spendTest("only a day that has hours can be clicked, and shows it; a day to come, a week and a month read as ever", async (s) => {
+  s.store.hours = (day) => day !== spendDay(0);
+  await shared.goto(s.url);
+  await spendSees((x) => x.rows.length > 0);
+  s.state.asked.length = 0;
+  const pointer = async (i: number, n: number) => { await spendPoint(i, n); return (await spendHours((x) => x.at !== null)).pointer; };
+  expect([await pointer(0, 7), await pointer(1, 7), await pointer(3, 7), await pointer(5, 7)]).toEqual(["crosshair", "pointer", "pointer", "crosshair"]);
+  await spendBar(0); await spendBar(5);
+  await twoFrames();
+  expect([await spendHours(() => true), s.state.asked]).toMatchObject([{ day: null, title: "This week" }, []]);
+  for (const span of ["90d", "all"]) {
+    await press(`#span [data-value="${span}"]`);
+    await spendSees((x) => x.updated === "Updated 17:37" && x.blank === 0 && x.bars > 0);
+    s.state.asked.length = 0;
+    expect([span, await pointer(1, 2)]).toEqual([span, "crosshair"]);
+    await spendBar(1, 2);
+    await twoFrames();
+    expect([(await spendHours(() => true)).day, s.state.asked]).toEqual([null, []]);
+  }
+  await press('#span [data-value="30d"]');
+  await spendSees((x) => x.title === "Last 30 days" && x.blank === 0);
+  await spendBar(20, 30);
+  expect(await spendHours((x) => x.bars === 24)).toMatchObject({ title: spendName(spendAddDays(spendToday, -9)), back: "Last 30 days", day: spendAddDays(spendToday, -9) });
+});
+
+spendTest("while a day is on its way the range stays; of two fast clicks the last one counts, whichever answer comes last; Escape takes the wish back", async (s) => {
+  s.store.hours = () => true;
+  await shared.goto(s.url);
+  await spendSees((x) => x.rows.length > 0);
+  const range = await spendHours(() => true), still = { title: "This week", day: null, bars: range.bars, tall: range.tall, rows: range.rows, big: range.big, wait: 0 };
+  s.hold("?day=" + spendDay(0));
+  await spendBar(0);
+  expect(await spendHours((x) => x.busy)).toMatchObject(still);
+  await spendBar(2); // answered at once
+  const second = await spendHours((x) => x.bars === 24);
+  expect(second).toMatchObject({ title: spendName(spendDay(2)), day: spendDay(2) });
+  s.release(); // and now the first one
+  await until(shared, `JSON.stringify({ n: performance.getEntriesByType("resource").filter((e) => e.name.includes("?day=")).length })`, (x) => x.n === 2);
+  await twoFrames();
+  expect(await spendHours(() => true)).toMatchObject({ title: second.title, big: second.big, tall: second.tall, day: spendDay(2), busy: false });
+  await press("#whole");
+  await spendHours((x) => x.day === null);
+  s.hold("?day=" + spendDay(1));
+  await spendBar(1);
+  await spendHours((x) => x.busy);
+  await keyPress(shared, "Escape", 27);
+  s.release();
+  await until(shared, `JSON.stringify({ n: performance.getEntriesByType("resource").filter((e) => e.name.includes("?day=")).length })`, (x) => x.n === 3);
+  await twoFrames();
+  expect(await spendHours((x) => !x.busy)).toMatchObject(still);
+});
+
+spendTest("a day that cannot be read leaves the range as it was, says so, and can be tried again", async (s) => {
+  s.store.hours = () => true;
+  await shared.goto(s.url);
+  await spendSees((x) => x.rows.length > 0);
+  const range = await spendHours(() => true);
+  s.state.fail = true;
+  await spendBar(1);
+  expect(await spendHours((x) => x.doubt !== "")).toMatchObject({ doubt: `${spendName(spendDay(1))} could not be read`, title: "This week", day: null, bars: range.bars, tall: range.tall, rows: range.rows, big: range.big, busy: false, stale: false, updated: "Updated 17:37" });
+  s.state.fail = false;
+  await spendBar(1);
+  expect(await spendHours((x) => x.bars === 24)).toMatchObject({ doubt: "", day: spendDay(1) });
+});
+
+spendTest("a day and a project together, in either order: that project's hours of that day; Escape and the way back undo the last choice first", async (s) => {
+  s.store.hours = () => true;
+  await shared.goto(s.url);
+  await spendSees((x) => x.rows.length > 0);
+  const day = spendDay(1), name = spendName(day), { rows } = await spendAnswerOf(s, "?day=" + day), orchard = rows.find((r) => r.project === "orchard")!.tokens, big = orchard >= 999.5e6 ? (orchard / 1e9).toFixed(1) + " B" : (orchard / 1e6).toFixed(0) + " M";
+  await spendBar(1);
+  await spendHours((x) => x.bars === 24);
+  s.state.asked.length = 0;
+  await spendClick("orchard");
+  const both = { title: "orchard", when: name, big, bars: 24, chosen: "orchard", project: "orchard", day };
+  expect(await spendHours((x) => x.project !== null)).toMatchObject({ ...both, back: "All projects" });
+  expect(s.state.asked).toEqual([]);
+  await keyPress(shared, "Escape", 27);
+  expect(await spendHours((x) => x.project === null)).toMatchObject({ title: name, when: null, day, back: "This week", chosen: null });
+  await keyPress(shared, "Escape", 27);
+  expect(await spendHours((x) => x.day === null)).toMatchObject({ title: "This week", back: null });
+  // The other way round: the day goes first, and the project stays.
+  await spendClick("orchard");
+  await spendHours((x) => x.project !== null);
+  await spendBar(1);
+  expect(await spendHours((x) => x.day !== null)).toMatchObject({ ...both, back: "This week" });
+  const link = await shared.evaluate("location.href") as string;
+  await shared.goto(link);
+  expect(await spendHours((x) => x.bars === 24)).toMatchObject({ ...both, back: "This week" }); // the address knows which came last
+  await press("#whole");
+  expect(await spendHours((x) => x.day === null)).toMatchObject({ title: "orchard", when: null, back: "All projects", project: "orchard", span: "Week" });
+  // A range takes the day off and keeps the project, also the range it was opened from.
+  for (const [span, words] of [["30d", "30d"], ["week", "Week"]] as const) {
+    await shared.goto(link);
+    await spendHours((x) => x.bars === 24);
+    await press(`#span [data-value="${span}"]`);
+    expect(await spendHours((x) => x.day === null && x.rows.length > 0)).toMatchObject({ title: "orchard", span: words, project: "orchard", when: null });
+  }
+});
+
+spendTest("the address holds the day: a reload, Back, Forward; a day without hours is its one bar; one that is none, or still to come, opens the range", async (s) => {
+  s.store.hours = (day) => day >= spendDay(0);
+  await shared.goto(s.url);
+  await spendSees((x) => x.rows.length > 0);
+  await spendBar(1); await spendHours((x) => x.day === spendDay(1) && x.bars === 24);
+  await shared.evaluate("history.back(); true");
+  expect(await spendHours((x) => x.day === null)).toMatchObject({ title: "This week", bars: 4, back: null });
+  await shared.evaluate("history.forward(); true");
+  expect(await spendHours((x) => x.bars === 24)).toMatchObject({ title: spendName(spendDay(1)), day: spendDay(1) });
+  await shared.goto(await shared.evaluate("location.href") as string);
+  expect(await spendHours((x) => x.bars === 24)).toMatchObject({ title: spendName(spendDay(1)), back: "This week" });
+  // Without hours.
+  const day = spendDay(-3), { total } = await spendAnswerOf(s, "?day=" + day);
+  await shared.goto(s.url + "?day=" + day);
+  const bare = await spendHours((x) => x.bars === 1);
+  expect(bare).toMatchObject({ title: spendName(day), hours: [], doubt: "", stale: false });
+  expect(Math.abs(parseFloat(bare.big) * (bare.big.endsWith("B") ? 1e9 : 1e6) / total.tokens - 1)).toBeLessThan(0.05);
+  await spendPoint(0, 1);
+  expect(await spendHours((x) => x.at !== null)).toMatchObject({ at: spendName(day), pointer: "crosshair" });
+  // Before the first record there is nothing to draw, and that is said.
+  await shared.goto(s.url + "?day=" + spendDay(-700));
+  expect(await spendSees((x) => x.big === "No record")).toMatchObject({ note: expect.stringMatching(/^The first one is of /), bars: 0 });
+  for (const none of ["x", "", spendDay(5), spendDay(0).slice(0, 8) + "99"]) {
+    s.state.asked.length = 0;
+    await shared.goto(s.url + "?span=30d&day=" + none);
+    expect(await spendHours((x) => x.rows.length > 0 && !x.busy)).toMatchObject({ title: "Last 30 days", day: null, back: null });
+    expect([none, s.state.asked]).toEqual([none, ["?span=30d"]]);
+  }
+});
+
+spendTest("a link to a day and a project that has nothing that day keeps the project; a name no answer knows opens all of them", async (s) => {
+  const { history, usage } = await import("./fixtures/spend"), day = spendDay(1);
+  s.store.rows = [...history(spendToday, 30), usage(spendDay(0), "only-monday", "codex-cli", "gpt-6.1-sol", 5e9)];
+  s.store.hours = () => true;
+  for (const [name, title, when] of [["only-monday", "only-monday", spendName(day)], ["nobody", spendName(day), null]] as const) {
+    await shared.goto("about:blank");
+    await shared.goto(s.url); await shared.evaluate("localStorage.clear(); true");
+    await shared.goto(`${s.url}?project=${name}&day=${day}`);
+    const m = await spendHours((x) => !x.busy && x.rows.length > 0 && (name === "nobody" ? x.project === null : x.soft !== null));
+    expect(m).toMatchObject({ title, when, day, project: name === "nobody" ? null : name });
+    expect(m.bars).toBe(name === "nobody" ? 24 : 0);
+  }
+});
+
+spendTest("the arrows go a day back and forward, over the end of the week, to the first record and to today", async (s) => {
+  s.store.hours = (day) => day >= spendDay(-1);
+  await shared.goto(s.url);
+  await spendSees((x) => x.rows.length > 0);
+  const names = async () => JSON.parse(await shared.evaluate(`JSON.stringify(["earlier", "later"].map((id) => document.getElementById(id).getAttribute("aria-label")))`));
+  expect(await names()).toEqual(["One week earlier", "One week later"]);
+  await spendBar(0);
+  await spendHours((x) => x.bars === 24);
+  expect(await names()).toEqual(["One day earlier", "One day later"]);
+  await press("#earlier");
+  expect(await spendHours((x) => x.day === spendDay(-1))).toMatchObject({ title: spendName(spendDay(-1)), bars: 24, back: "This week" });
+  await press("#earlier");
+  expect(await spendHours((x) => x.day === spendDay(-2))).toMatchObject({ bars: 1 });
+  // Three fast presses are three days, also while their answers are out.
+  for (const i of [-1, 0, 1]) s.hold("?day=" + spendDay(i));
+  await shared.evaluate(`for (let i = 0; i < 3; i++) document.getElementById("later").click(); true`);
+  s.release();
+  expect(await spendHours((x) => x.day === spendDay(1))).toMatchObject({ title: spendName(spendDay(1)), bars: 24 });
+  await press("#later"); await spendHours((x) => x.day === spendDay(2));
+  await press("#later");
+  expect(await spendHours((x) => x.day === spendToday)).toMatchObject({ steps: [true, false] });
+  await press("#later");
+  await twoFrames();
+  expect((await spendHours(() => true)).day).toBe(spendToday);
+  await shared.evaluate("history.back(); true"); // the steps are one place, as the weeks' are
+  expect(await spendHours((x) => x.day === null)).toMatchObject({ title: "This week" });
+  expect(await names()).toEqual(["One week earlier", "One week later"]);
+});
+
+spendTest("today: the hour that runs is marked, those to come are empty, and after midnight the day is read anew to its end", async (s) => {
+  s.store.hours = () => true;
+  await shared.goto(s.url + "?day=" + spendToday);
+  const m = await spendHours((x) => x.bars > 1);
+  expect(m).toMatchObject({ bars: 18, now: "17", steps: [true, false], title: spendName(spendToday) });
+  await spendPoint(17, 24);
+  expect((await spendHours((x) => x.at !== null)).at).toBe("17:00 to now");
+  await spendPoint(20, 24);
+  expect(await spendHours((x) => x.at !== "17:00 to now")).toMatchObject({ at: "20:00 to 21:00", val: "Still to come" });
+  await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+  const rows = [...s.store.rows ?? (await import("./fixtures/spend")).history(spendToday, 30)], { usage } = await import("./fixtures/spend");
+  const later = israelDayStartUtcMs(spendAddDays(spendToday, 1)) + 5000 - SPEND_NOW;
+  s.swap("usual", later);
+  s.store.rows = [...rows, usage(spendToday, "late-evening", "claude-code", "claude-opus-5-5", 9e9)]; s.store.hours = () => true;
+  s.state.asked.length = 0;
+  await shared.evaluate(`{ const real = Date.now; Date.now = () => real() + ${later}; } window.minute(); true`);
+  expect(await spendHours((x) => x.rows[0] === "late-evening")).toMatchObject({ bars: 24, now: null, day: spendToday, steps: [true, true], title: spendName(spendToday), stale: false });
+  expect(s.state.asked).toEqual(["?day=" + spendToday]);
+  // It is over now: the next minutes ask nothing.
+  await shared.evaluate(`{ const real = Date.now; Date.now = () => real() + 5 * 60e3; } window.minute(); true`);
+  await twoFrames();
+  expect([s.state.asked.length, (await spendHours(() => true)).stale]).toEqual([1, false]);
+});
+
+spendTest("a day by keyboard: Enter opens the one being read, at once and without motion; Escape closes the hand, then the day", async (s) => {
+  s.store.hours = () => true;
+  await shared.goto(s.url);
+  await spendSees((x) => x.rows.length > 0);
+  const range = await spendHours(() => true);
+  await shared.evaluate(`window.moved = 0; performance.now = () => window.moved; document.getElementById("plot").focus(); true`); // its clock stands: a motion would never end
+  await keyPress(shared, "ArrowLeft", 37);
+  expect((await spendRead()).said).toMatch(/Enter shows its hours$/);
+  const there = (await spendHours(() => true)).at;
+  await keyPress(shared, "Enter", 13);
+  const one = await spendHours((x) => x.bars === 24);
+  expect([there, one.focus, one.at, Math.max(...one.tall) > 100]).toEqual([expect.stringMatching(/^\w{3} \d+/), "plot", null, true]);
+  expect((await spendRead()).said).toMatch(new RegExp(`^${one.title}, [\\d.]+ [MB] tokens, most from \\d\\d:00 to \\d\\d:00: `));
+  await keyPress(shared, "ArrowLeft", 37);
+  await spendHours((x) => x.at !== null);
+  await keyPress(shared, "Escape", 27);
+  expect(await spendHours((x) => x.at === null)).toMatchObject({ day: one.day });
+  await keyPress(shared, "Escape", 27);
+  expect(await spendHours((x) => x.day === null)).toMatchObject({ tall: range.tall });
+});
+
+spendTest("after a press the day's bar becomes its hours from where it stands, and they go back into it; with less motion they are there", async (s) => {
+  s.store.hours = () => true;
+  await shared.goto(s.url);
+  await spendSees((x) => x.rows.length > 0);
+  await spendBar(1); await spendHours((x) => x.bars === 24); await press("#whole"); // its answer is here now
+  const range = await spendHours((x) => x.day === null), read = async () => JSON.parse(await shared.evaluate(SPEND_HOURS)) as SpendHours;
+  await shared.evaluate(`window.moved = 0; performance.now = () => window.moved; true`);
+  await spendBar(1);
+  const first = await read();
+  expect(first.bars).toBe(24);
+  for (const [i, mid] of first.mid.entries()) expect([i, Math.abs(mid - range.mid[1]!) < 40, Math.abs(first.tall[i]! - range.tall[1]!) <= 3]).toEqual([i, true, true]);
+  await shared.evaluate("window.moved = 300; true"); await twoFrames();
+  const there = await read(), step = there.mid[1]! - there.mid[0]!;
+  expect([step > 25, there.mid[23]! - there.mid[0]! > 22 * step, new Set(there.tall).size > 5]).toEqual([true, true, true]);
+  await shared.evaluate(`document.getElementById("whole").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })); true`);
+  expect((await read()).tall).not.toEqual(range.tall);
+  await shared.evaluate("window.moved = 600; true"); await twoFrames();
+  expect(await read()).toMatchObject({ tall: range.tall, mid: range.mid });
+  await shared.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  try { await spendBar(1); expect(await read()).toMatchObject({ tall: there.tall, mid: there.mid }); } finally { await shared.send("Emulation.setEmulatedMedia", { features: [] }); }
+});
+
+spendTest("a finger reads a day with the first tap and opens it with the second; its hours are named where there is room", async (s) => {
+  s.store.hours = () => true;
+  await shared.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  try {
+    await shared.goto(s.url);
+    await spendSees((x) => x.rows.length > 0);
+    const tap = async (i: number, n: number) => {
+      const r = JSON.parse(await shared.evaluate(`JSON.stringify(document.getElementById("plot").getBoundingClientRect())`));
+      await shared.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: r.x + r.width * (i + 0.5) / n, y: r.y + 70 }] });
+      await shared.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    await tap(1, 7);
+    expect(await spendHours((x) => x.at !== null)).toMatchObject({ day: null, val: expect.stringMatching(/Tap again for its hours$/) });
+    await tap(2, 7); // another day is read, not opened
+    await spendHours((x) => x.at!.includes(String(Number(spendDay(2).slice(8)))));
+    await twoFrames();
+    expect((await spendHours(() => true)).day).toBeNull();
+    await tap(2, 7);
+    const one = await spendHours((x) => x.bars === 24);
+    expect(one).toMatchObject({ day: spendDay(2), hours: ["0", "6", "12", "18"], at: null });
+    expect(await shared.evaluate("document.documentElement.scrollWidth - innerWidth")).toBe(0);
+    await tap(14, 24); await tap(14, 24);
+    expect(await spendHours((x) => x.at !== null)).toMatchObject({ at: "14:00 to 15:00", day: spendDay(2), val: expect.not.stringContaining("Tap again") });
+    await press("#whole");
+    expect(await spendHours((x) => x.day === null)).toMatchObject({ title: "This week" });
+  } finally { await shared.send("Emulation.setTouchEmulationEnabled", { enabled: false }); }
+}, { width: 390 });
+
+spendTest("a day, alone and with the longest name, by every split: no words touch and nothing moves sideways, from 360 to 1920 px", async (s) => {
+  const wrong: string[] = [];
+  s.store.hours = (day) => day !== spendDay(0);
+  for (const width of [360, 390, 430, 600, 768, 1024, 1100, 1280, 1440, 1920]) {
+    await shared.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+    for (const day of [spendDay(0), spendDay(1), spendToday]) for (const project of ["", "&project=orchard", "&project=" + LONG_NAME]) {
+      await shared.goto(`${s.url}?span=30d&day=${day}${project}`);
+      await spendHours((x) => x.rows.length > 0 && !x.busy);
+      await twoFrames();
+      for (const by of ["agent", "location", "model"]) {
+        await press(`#by [data-by="${by}"]`);
+        for (const t of JSON.parse(await shared.evaluate(SPEND_TOUCH.replace(".seg, ", ".seg, .whole, #h-total, #unit, #when, ").replace(".plot text, .plot .val", ".plot text, #days .d, .plot .val"))) as string[]) wrong.push(`${width} ${day} ${project.slice(9, 20)} ${by}: ${t}`);
+        if ((await spendRead()).wide > 0) wrong.push(`${width} ${day} ${by}: sideways`);
+      }
+    }
+  }
+  expect([...new Set(wrong)]).toEqual([]);
+}, { ms: 120_000 });
 
 // ---------- the Usage limits page of today (limits.js), over invented readings (fixtures/limits.ts) ----------
 /** One origin over a dashboard that can be swapped for another scene; `hold` keeps the next answers back until it is let go. */
