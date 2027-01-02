@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { vendorCollector } from "../../src/dashboard/vendor-history";
 import { readVendorSnapshot } from "../../src/dashboard/vendors";
 import { shipEvents } from "../../src/fable/events";
-import { vendorLiveSQL, vendorSQL } from "../../src/forecast/history";
+import { vendorLiveSQL } from "../../src/forecast/history";
 import { readFinalCoverage } from "../../src/history-file-chunks/coverage";
 import { describe } from "../../src/history-file-chunks/durable";
 import { drainOnce } from "../../src/jev/drain";
@@ -124,13 +124,12 @@ for (const writer of ["collector", "backfill"]) test(`vendor ${writer} stores a 
     expect({ inserts, stored: await stored() }).toEqual({ inserts: 0, stored: copies });
 
     const answers = async () => ({
-      weekly: await ch.queryJSON(vendorSQL(now - 120000, now)),
       live: await ch.queryJSON(vendorLiveSQL(now - 120000, now)),
       backfill: await planVendorBackfill(ch, [reading]),
     });
     const one = await answers();
     const row = (pct: number) => [{ vendor: "codex", window: "7d", at, pct, reset: null }];
-    expect(one).toMatchObject({ weekly: row(12), live: row(12), backfill: { accepted: [] } });
+    expect(one).toMatchObject({ live: row(12), backfill: { accepted: [] } });
     // Two collectors can both look before either stores: this one saw no key.
     const late = (pct: number) => vendorCollector({ queryJSON: async () => [], insert: ch.insert.bind(ch) }, () => read(pct), () => now)();
     await late(12);
@@ -139,7 +138,7 @@ for (const writer of ["collector", "backfill"]) test(`vendor ${writer} stores a 
     // No version column: the copy inserted last wins.
     await late(42);
     expect(await stored()).toBe(copies + 2);
-    expect(await answers()).toMatchObject({ weekly: row(42), live: row(42), backfill: { accepted: [] } });
+    expect(await answers()).toMatchObject({ live: row(42), backfill: { accepted: [] } });
   } finally { await server.stop(); }
 }, 60_000);
 

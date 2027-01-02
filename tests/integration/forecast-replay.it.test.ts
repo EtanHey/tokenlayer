@@ -1,5 +1,5 @@
 import { afterAll, expect } from "bun:test";
-import { claudeLiveSQL, claudeSQL, type ClaudeRow } from "../../src/forecast/history";
+import { claudeLiveSQL, type ClaudeRow } from "../../src/forecast/history";
 import { startLocalClickHouse, type LocalClickHouse } from "../../src/lib/local-clickhouse";
 import { applySchema } from "../../src/lib/schema";
 import { toClickHouseTime } from "../../src/lib/time";
@@ -9,7 +9,7 @@ let ch: LocalClickHouse;
 beforeAll(async () => { ch = await startLocalClickHouse({ prepare: applySchema }); }, 40_000);
 afterAll(async () => { await ch?.stop(); });
 
-test("weekly replay never dates either Claude meter before its first receipt across a replacement merge", async () => {
+test("live history never dates either Claude meter before its first receipt across a replacement merge", async () => {
   const at = Date.now() - 120_000, first = at + 60_000, replay = at + 90_000;
   const row = {
     credential: "abcdefabcdefabcd", provider: "claude", execution_id: "a", ts: toClickHouseTime(at),
@@ -18,7 +18,7 @@ test("weekly replay never dates either Claude meter before its first receipt acr
       "anthropic-ratelimit-unified-7d_oi-utilization": "0.2",
     },
   };
-  const read = async (cutoff: number) => (await ch.client.queryJSON<ClaudeRow>(claudeSQL(at, cutoff)))
+  const read = async (cutoff: number) => (await ch.client.queryJSON<ClaudeRow>(claudeLiveSQL(at, cutoff + 1)))
     .map(r => [r.meter, Number(r.u), Number(r.available)]);
   const expected = (ms: number) => [["fable", 0.2, ms], ["weekly", 0.4, ms]];
   await ch.client.exec("SYSTEM STOP MERGES tokenlayer.proxy_usage");
@@ -50,8 +50,6 @@ test("a Claude reading delayed ten minutes is absent at the five-minute origin",
   const read = async (sql: string) => (await ch.client.queryJSON<ClaudeRow>(sql))
     .map(r => Number(r.available) - at);
   expect(await read(claudeLiveSQL(at, origin))).toEqual([]);
-  expect(await read(claudeSQL(at, origin))).toEqual([]);
-  expect(await read(claudeSQL(at, arrival - 1))).toEqual([]);
-  expect(await read(claudeSQL(at, arrival))).toEqual([arrival - at]);
+  expect(await read(claudeLiveSQL(at, arrival))).toEqual([]);
   expect(await read(claudeLiveSQL(at, arrival + 1))).toEqual([arrival - at]);
 }, 40_000);

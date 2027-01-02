@@ -1,4 +1,4 @@
-import { RESET_TOLERANCE_MS } from "../forecast/rough";
+const RESET_TOLERANCE_MS = 60_000;
 import { H, WEEK, dotted, nextReset, project, type Point, type Short, type Span, type Usual } from "./project";
 
 export type Sample = { at: number; left: number; reset: number | null };
