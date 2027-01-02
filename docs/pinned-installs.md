@@ -140,7 +140,7 @@ serves all of these:
 |---|---|
 | `setup.sh hub` | clickhouse (M1; also writes its config and applies the schema) |
 | `setup.sh ship m1` / `ship m4 <url>` | drain (M1) and ship (both) |
-| `setup.sh <job>` | agy-quota, dashboard, fable, forecast, hubupdate, modelcheck, ratchet-live, steer, usage-daily (M1); jev, [wake](hub-answers.md) (both); usage (M4) |
+| `setup.sh <job>` | agy-quota, dashboard, fable, hubupdate, modelcheck, ratchet-live, steer, usage-daily (M1); jev, [wake](hub-answers.md) (both); usage (M4) |
 
 Each renders the template, runs `plutil -lint`, then boots the job out and in. Values that stay out of this public
 repo (the dashboard's `TOKENLAYER_DASHBOARD_LOGINS` and `TOKENLAYER_DASHBOARD_ORIGIN`, ratchet-live's `TOKENLAYER_RATCHET_OUTBOX`) come from the
@@ -154,7 +154,7 @@ scripts/deploy/setup.sh drift [m1|m4]   # read-only; the Mac defaults to TOKENLA
 `drift` parses each `~/Library/LaunchAgents/com.tokenlayer.*.plist` with `plutil` and compares it with what this
 tree renders: key order, whitespace and comments are ignored, and every value must match. It prints `ok`, or
 `DRIFT` with each differing path, and exits 1 on any drift. It also fails for a missing required job and for a
-`com.tokenlayer.*` label with no template. A missing optional job (forecast, modelcheck, steer, wake or the M4 hub
+`com.tokenlayer.*` label with no template. A missing optional job (modelcheck, steer, wake or the M4 hub
 watchdog) is not named, so exit 0 does not show that it is installed. Each path reads `differs`, `only-live` or `only-template`, and its
 output is safe to log: nothing under `EnvironmentVariables` is ever printed, only key names; elsewhere a value is
 shown only when it is a number, a boolean, a path or a bare `--flag` (so `--password=…` and other words in

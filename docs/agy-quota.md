@@ -65,7 +65,7 @@ started a run.
   pace of the forecast, and while it is empty the forecast waits for its reset. The page does not use hand readings.
 - The history collector records numeric meters as used percentages (100 − left), dated at the CLI read time.
   It skips disabled and unreported meters.
-- `GET /api/vendors` carries the saved reading and per-pool history under `agy_quota`.
+- `GET /api/limits` uses the collected readings for each Antigravity pool on the Usage limits page.
 - `GET /api/usage` takes each window from this file while its reading is at most 30 minutes old, else from the M4
   transfer (T3 Code's own agy read). It uses a hand reading only when neither has a current percentage for any window,
   never to fill one missing window ([rules](dashboard-data.md#usage-summary-for-menu-bar-apps-get-apiusage-srcdashboardusage-apits)).
