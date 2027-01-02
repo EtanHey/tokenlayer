@@ -34,11 +34,14 @@ for (const schema of ["before", "after"] as const) {
       const aliases = new Set([...sql.matchAll(/projection_runs(?: (\w+))?/g)].map(m => m[1] ?? "orchestration_v2_projection_runs"));
       const runSteps = plan.filter(p => aliases.has(p.detail.split(" ")[1]!));
       for (const { detail } of runSteps) if (!detail.startsWith("SEARCH ")) bad.push(detail);
-      if (sql.includes("WITH f AS") && !runSteps[0]?.detail.includes("(thread_id=? AND status=?)")) {
-        bad.push(runSteps[0]?.detail ?? "missing runs search");
+      if (sql.includes("WITH f AS")) {
+        if (!runSteps[0]?.detail.includes("(thread_id=? AND status=?")) bad.push(runSteps[0]?.detail ?? "missing runs search");
+        if (!runSteps.some(p => p.detail.includes("completed_at>?"))) bad.push("missing time bound");
+        if (plan.some(p => p.detail.startsWith("SCAN k ") && !p.detail.includes("COVERING"))) bad.push("thread table scan");
       }
       if (sql.includes("orchestration_command_receipts")) {
-        expect(plan[0]?.detail).toContain("SEARCH orchestration_command_receipts USING INDEX idx_orch_command_receipts_aggregate (aggregate_kind=? AND aggregate_id=?)");
+        expect(plan[0]?.detail).toContain("idx_orch_command_receipts_aggregate (aggregate_kind=? AND aggregate_id=?)");
+        expect(plan.some(p => p.detail.includes("idx_orch_command_receipts_sequence"))).toBe(false);
       }
       for (const [, alias] of sql.matchAll(/projection_(?:turn_items|provider_turns|run_attempts|subagents) (\w+)/g)) {
         const steps = plan.filter(p => p.detail.split(" ")[1] === alias);

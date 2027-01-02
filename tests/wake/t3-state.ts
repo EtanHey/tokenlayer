@@ -89,6 +89,7 @@ export function t3State(path: string, threads: Fixture[], schema?: "before" | "a
       if (r.note) item(6, "system_notice", { title: r.note }, "completed", `turn-item:run:${run}:signal:server-recovery`);
     });
   }
+  db.exec(`ALTER TABLE ${v2}runs ADD COLUMN provider_instance_id TEXT`);
   // Keep the original minimal fixture for tests that assert display order for ties.
   if (!schema) return;
   // T3's complete index definitions on these tables (omit truncated and generated expressions).
@@ -97,7 +98,6 @@ export function t3State(path: string, threads: Fixture[], schema?: "before" | "a
     CREATE INDEX idx_orch_command_receipts_sequence ON orchestration_command_receipts(result_sequence);
     CREATE INDEX orchestration_command_receipts_legacy_thread_idx ON orchestration_command_receipts(command_type) WHERE command_type = 'legacy' AND aggregate_kind = 'thread';
     ALTER TABLE ${v2}runs ADD COLUMN provider_thread_id TEXT;
-    ALTER TABLE ${v2}runs ADD COLUMN provider_instance_id TEXT;
     ALTER TABLE ${v2}runs ADD COLUMN model_anchor INTEGER;
     ALTER TABLE ${v2}turn_items ADD COLUMN node_id TEXT;
     ALTER TABLE ${v2}turn_items ADD COLUMN updated_at TEXT;
