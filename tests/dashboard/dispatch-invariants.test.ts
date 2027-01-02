@@ -30,14 +30,16 @@ test('required-reset assertion kills removal of the entire refill block',()=>{
  const until=from+2*H;
  requireResets(dispatchPool(accounts,1,from,until),accounts,until);
  const mutant=mutatedDispatch(s=>s.replace(/if \(t === refill\) \{[\s\S]*?\n\s*push\(\);\n\s*\}/,''));
- expect(()=>requireResets(mutant(accounts,1,from,until),accounts,until)).toThrow();
+ const out=mutant(accounts,1,from,until); // run outside the expect: a mutant that cannot run at all proves nothing
+ expect(()=>requireResets(out,accounts,until)).toThrow();
 });
 test('first-exhaustion assertion kills isEmpty always false',()=>{
  const accounts=[{id:'account-a',used:98,enabled:true,cool:null,reset:from+24*H}];
  const until=from+4*H;
  requireEmptyAt(dispatchPool(accounts,1,from,until),accounts);
  const mutant=mutatedDispatch(s=>s.replace(/const isEmpty = \(\) => [^;]+;/,'const isEmpty = () => false;'));
- expect(()=>requireEmptyAt(mutant(accounts,1,from,until),accounts)).toThrow();
+ const out=mutant(accounts,1,from,until);
+ expect(()=>requireEmptyAt(out,accounts)).toThrow();
 });
 test('600 seeded dispatch scenarios conserve demand, follow rank and only refill at their own resets',()=>{
  for(let c=0;c<600;c++) {
