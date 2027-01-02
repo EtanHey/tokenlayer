@@ -54,7 +54,7 @@ export function t3State(path: string, threads: Fixture[], schema?: "before" | "a
   table(v2 + "run_attempts", "attempt_id TEXT PRIMARY KEY, run_id TEXT, attempt_ordinal INTEGER, status TEXT");
   table(v2 + "provider_turns", "provider_turn_id TEXT PRIMARY KEY, run_attempt_id TEXT, ordinal INTEGER, status TEXT");
   table(v2 + "subagents", "subagent_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, child_thread_id TEXT");
-  table("orchestration_command_receipts", "command_id TEXT PRIMARY KEY, aggregate_kind TEXT, aggregate_id TEXT, result_sequence INTEGER, status TEXT, command_type TEXT");
+  table("orchestration_command_receipts", "command_id TEXT PRIMARY KEY, aggregate_kind TEXT, aggregate_id TEXT, result_sequence INTEGER, status TEXT, command_type TEXT, accepted_at TEXT NOT NULL, error TEXT");
   const iso = (ms: number) => new Date(ms).toISOString();
   for (const t of threads) {
     const project = t.project ?? "work";
@@ -69,8 +69,8 @@ export function t3State(path: string, threads: Fixture[], schema?: "before" | "a
       }, (key, value) => t.without?.includes(key) ? undefined : value)]);
     // Newest first, so that only T3's own numbers tell the order.
     if (t.settled) (t.settledBy ?? ["somebody"]).map((by, i) => [by, i] as const).reverse().forEach(([by, i]) =>
-      db.run("INSERT INTO orchestration_command_receipts VALUES (?, 'thread', ?, ?, ?, ?)",
-        [`settle:${t.id}:${i}`, t.id, i + 1, by.endsWith("refused") ? "rejected" : "accepted", by === "T3" ? "thread.auto-settle" : "thread.settle"]));
+      db.run("INSERT INTO orchestration_command_receipts VALUES (?, 'thread', ?, ?, ?, ?, ?, NULL)",
+        [`settle:${t.id}:${i}`, t.id, i + 1, by.endsWith("refused") ? "rejected" : "accepted", by === "T3" ? "thread.auto-settle" : "thread.settle", iso(i)]));
     // The parent's first turn delegated it.
     if (t.parent) db.run(`INSERT INTO ${v2}subagents VALUES (?, ?, ?, ?)`, [`task:${t.id}`, t.parent, `${t.parent}:1`, t.id]);
     t.runs.forEach((r, i) => {
@@ -93,6 +93,9 @@ export function t3State(path: string, threads: Fixture[], schema?: "before" | "a
   if (!schema) return;
   // T3's complete index definitions on these tables (omit truncated and generated expressions).
   db.exec(`
+    CREATE INDEX idx_orch_command_receipts_aggregate ON orchestration_command_receipts(aggregate_kind, aggregate_id);
+    CREATE INDEX idx_orch_command_receipts_sequence ON orchestration_command_receipts(result_sequence);
+    CREATE INDEX orchestration_command_receipts_legacy_thread_idx ON orchestration_command_receipts(command_type) WHERE command_type = 'legacy' AND aggregate_kind = 'thread';
     ALTER TABLE ${v2}runs ADD COLUMN provider_thread_id TEXT;
     ALTER TABLE ${v2}runs ADD COLUMN provider_instance_id TEXT;
     ALTER TABLE ${v2}runs ADD COLUMN model_anchor INTEGER;

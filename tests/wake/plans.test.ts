@@ -12,23 +12,34 @@ const now = Date.now(), since = now - 60_000;
 const failed = { status: "failed", at: now, ...shown[429]() };
 for (const schema of ["before", "after"] as const) {
   const path = join(dir, schema);
-  test(`every large lookup searches a bound index prefix ${schema} migration`, () => {
-    t3State(path, [{ id: "one", runs: [failed, cut(now)] }], schema);
+  for (const analyze of [false, true]) test(`bound index searches ${schema} migration, ANALYZE=${analyze}`, () => {
+    const runs = [...Array(78).fill({ status: "completed", at: now }), failed, cut(now)];
+    t3State(path, Array.from({ length: 20 }, (_, i) => ({ id: String(i), settled: true, runs })), schema);
+    using db = new Database(path);
+    if (analyze) db.exec("ANALYZE");
     const capture = spyOn(Database.prototype, "query");
     let statements: string[];
     try {
-      for (const only of [undefined, "one"]) {
+      for (const only of [undefined, "1"]) {
         stoppedThreads(path, since, only);
         cutThreads(path, since, now, only);
       }
-      outcome(path, "one", 2);
+      outcome(path, "1", 80);
       statements = [...new Set(capture.mock.calls.map(([sql]) => sql))];
     } finally { capture.mockRestore(); }
-    using db = new Database(path, { readonly: true });
     const bad: string[] = [];
     expect(statements.length).toBeGreaterThanOrEqual(7);
     for (const sql of statements) {
       const plan = db.query<{ detail: string }, []>("EXPLAIN QUERY PLAN " + sql).all();
+      const aliases = new Set([...sql.matchAll(/projection_runs(?: (\w+))?/g)].map(m => m[1] ?? "orchestration_v2_projection_runs"));
+      const runSteps = plan.filter(p => aliases.has(p.detail.split(" ")[1]!));
+      for (const { detail } of runSteps) if (!detail.startsWith("SEARCH ")) bad.push(detail);
+      if (sql.includes("WITH f AS") && !runSteps[0]?.detail.includes("(thread_id=? AND status=?)")) {
+        bad.push(runSteps[0]?.detail ?? "missing runs search");
+      }
+      if (sql.includes("orchestration_command_receipts")) {
+        expect(plan[0]?.detail).toContain("SEARCH orchestration_command_receipts USING INDEX idx_orch_command_receipts_aggregate (aggregate_kind=? AND aggregate_id=?)");
+      }
       for (const [, alias] of sql.matchAll(/projection_(?:turn_items|provider_turns|run_attempts|subagents) (\w+)/g)) {
         const steps = plan.filter(p => p.detail.split(" ")[1] === alias);
         expect(steps.length).toBeGreaterThan(0);
