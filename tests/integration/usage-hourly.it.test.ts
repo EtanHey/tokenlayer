@@ -76,8 +76,11 @@ test("hours survive growth, project moves, a stopped writer, both Israel clock c
     expect((await page(day)).rows[0]!.project).toBe("new");
     const historic = recentDay(45);
     for (const table of ["usage_daily", "usage_hourly"]) {
-      await ch.exec(`INSERT INTO tokenlayer.${table} SELECT * REPLACE (toDate('${historic}') AS day) FROM tokenlayer.${table} FINAL WHERE day='${day}' AND input_tokens > 0`);
+      const seed = await ch.queryJSON<object>(`SELECT * EXCEPT updated_at FROM tokenlayer.${table} FINAL WHERE day='${day}' AND input_tokens > 0`);
+      await ch.insert(table, seed.map(row => ({ ...row, day: historic })));
+      expect(Number(await ch.exec(`SELECT sum(input_tokens) FROM tokenlayer.${table} FINAL WHERE day='${historic}'`))).toBe(20);
     }
+    expect((await page(historic)).bucket).toBe("hour");
     const root = dir + "/claude";
     mkdirSync(root + "/project", { recursive: true });
     writeFileSync(root + "/project/a.jsonl", JSON.stringify({ type: "assistant", sessionId: "s", cwd: FIXTURE_HOME + "/Gits/other",
@@ -91,11 +94,20 @@ test("hours survive growth, project moves, a stopped writer, both Israel clock c
     }
     expect((await fake.ask("/api/spend-page?day=" + day)).status).toBe(200);
 
+    // Outside the daily rewrite window a partial source must not replace a complete breakdown.
+    const prior = await page(old);
+    expect(prior.bucket).toBe("hour");
+    await ch.exec(`ALTER TABLE tokenlayer.session_events UPDATE input_tokens = 1
+      WHERE ts = fromUnixTimestamp64Milli(${israelDayStartUtcMs(old)}) AND harness='claude' SETTINGS mutations_sync=2`);
+    expect((await run()).read.pathsRead).toBe(1);
+    expect((await page(old)).periods).toEqual(prior.periods);
+
     // Move the rollup clock until only the end of a machine's first Israel day survives.
     const boundary = recentDay(5), at = Date.parse(boundary + "T12:00:00Z");
     await ch.insert("session_events", [{ ...line(at), machine: "m4" }]);
-    await ch.exec(`INSERT INTO tokenlayer.usage_daily SELECT * REPLACE ('m4' AS machine, toDate('${boundary}') AS day)
-      FROM tokenlayer.usage_daily FINAL WHERE day='${today}' AND input_tokens > 0`);
+    const [sample] = await ch.queryJSON<object>(`SELECT * EXCEPT updated_at FROM tokenlayer.usage_daily FINAL WHERE day='${today}' AND input_tokens > 0 AND harness='claude'`);
+    await ch.insert("usage_daily", [{ ...sample, machine: "m4", day: boundary, project: "old" }]);
+    expect(Number(await ch.exec(`SELECT sum(input_tokens) FROM tokenlayer.usage_daily FINAL WHERE machine='m4' AND day='${boundary}' AND project='old'`))).toBe(10);
     const exec = ch.exec.bind(ch);
     ch.exec = (sql, options) => exec(sql.replaceAll("now64(3)", `fromUnixTimestamp64Milli(${at + 30 * 86400000 - 1000})`), options);
     await run();
