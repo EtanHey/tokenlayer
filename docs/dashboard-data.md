@@ -261,7 +261,8 @@ the total, its price, one bar per day, week or month, and the projects.
   same totals, projects and prices. A test holds both to that for every range.
 - Each project also has its smallest `parts`: agent, place and model, with `bars` as pairs of a bar's place in `periods` and its
   tokens (`spendParts`), and the price of each of its models (`costs`). However they are split they add up to the project's row,
-  so the page shows one project alone without another question and always from the same count as the list. On invented rows
+  so the page shows one project alone without another question and always from the same count as the list. On a day by hour
+  the bars of `parts` are its 24 hours. On invented rows
   (`docs/proof/spend-project/size.ts`) they add 3 KB to a usual week and 10 KB to 30 days, compressed, and 52 KB to the whole
   history of a large store. `/api/spend` does not have them.
 - A project is chosen with `?project=` in the page's own address, by its name in `rows`; `/api/spend-page` takes no such

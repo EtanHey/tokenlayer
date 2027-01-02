@@ -329,13 +329,14 @@ export type SpendAll = ReturnType<typeof spendAll>;
 export type SpendPart = { agent: AgentKey; location: LocationKey; model: string; bars: [bar: number, tokens: number][] };
 /** Each project's tokens in their smallest parts, so the page can draw one project alone without asking again. They are
  * counted by spendAll's rules over the same rows, so they add up to that project's row whichever way they are split.
- * `costs` has the price of each of its models, null for one without a price. `starts`: the bars of spendAll, oldest first. */
-export function spendParts(rows: SpendQueryRow[], starts: string[], bucket: SpendView["bucket"]) {
+ * `costs` has the price of each of its models, null for one without a price. `starts`: the bars on the page,
+ * oldest first; the `period` of a row is the start of its bar. */
+export function spendParts(rows: SpendQueryRow[], starts: string[]) {
   type Part = Omit<SpendPart, "bars"> & { at: Map<number, number> };
   const bars = new Map(starts.map((start, i) => [start, i]));
   const projects = new Map<string, { costs: Map<string, number | null>; parts: Map<string, Part> }>();
   for (const r of rows) {
-    const t = tokensOf(r), tokens = t.input + t.output + t.cacheRead + t.cacheWrite, bar = bars.get(bucketOf(String(r.period).slice(0, 10), bucket));
+    const t = tokensOf(r), tokens = t.input + t.output + t.cacheRead + t.cacheWrite, bar = bars.get(r.period);
     if (tokens <= 0 || bar === undefined) continue;
     const name = projectOf(r), [agent, location] = whose(r), key = `${agent} ${location} ${r.model}`, price = priceFor(r.model);
     const p = projects.get(name) ?? { costs: new Map(), parts: new Map() };

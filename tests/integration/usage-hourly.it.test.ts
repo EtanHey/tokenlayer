@@ -55,6 +55,10 @@ test("hours survive growth, project moves, a stopped writer, both Israel clock c
       expect(p.periods).toHaveLength(24);
       expect(p.periods[c.hours === 25 ? 1 : 2]!.tokens).toBe(c.hours === 25 ? 44 : 0);
       expect(p.total.tokens).toBe(22 * c.hours);
+      // One project is all of that day, so its own hours are the bars.
+      const own = Array<number>(24).fill(0);
+      for (const part of p.rows[0]!.parts) for (const [bar, tokens] of part.bars) own[bar]! += tokens;
+      expect([p.rows.length, own]).toEqual([1, p.periods.map(x => x.tokens)]);
     }
     const physical = () => ch.exec("SELECT count() FROM tokenlayer.usage_hourly");
     const before = await physical();
