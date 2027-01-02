@@ -51,8 +51,8 @@ under ~/.config/tokenlayer. It uses umask 077, explicitly sets mode 600, then
 renames the file to vendors-m4.json in the same directory. A trap removes an
 unfinished temporary file. The previous complete snapshot survives a failed send.
 
-`GET /api/vendors` is read-only and uses the dashboard's existing login allowlist.
-Its JSON contains `observed_at`, `file_age_s`, `limits`, and `vendors` keyed by
+The dashboard reads snapshots internally. The former `GET /api/vendors` route is gone.
+`readVendorSnapshot` returns `observed_at`, `file_age_s`, `limits`, and `vendors` keyed by
 provider id (`codex`, `cursor`, `antigravity`). Vendor rows include `name` (the
 name a person sees: `cursor` is "Grok Build"), `pct`, `window`, `resets_at`,
 `observed_at`, `stale`, `stale_reason` (null when fresh) and, when sent,
@@ -100,8 +100,7 @@ meter separate. Under the meters an "Allowances (n of 3 reported)" disclosure
 lists each allowance by name with its own figure (two decimals), reset and
 cycle, or "Not reported" for one T3 Code did not send (never a zero), or "Not
 current". Its open state survives the minute's
-re-render. `/api/vendors` and `/api/usage` keep every window with its own id
-and exact value; the forecast binds the same window as before.
+re-render. `/api/usage` keeps the individual windows and their identifiers.
 
 Proof: fail-first module test failed before implementation. The targeted usage
 and dashboard suites pass with stubbed SSH and isolated temporary files; no
@@ -144,11 +143,6 @@ Each tick looks up the existing keys and inserts only the missing ones. A retry
 after an unclear failure does the same, and `FINAL` hides the extra copy that
 overlapping processes can store. Failures log only `Vendor history collection
 unavailable` and collection retries on the next minute.
-
-`GET /api/vendors` remains read-only. Each vendor's `history` contains
-`{hour, read_at, pct, reset_at, window}` in hour order, using the last
-observation per hour. A history read failure produces
-`history: {error: "Vendor history unavailable"}` alongside the latest reading.
 
 The Usage limits page draws its lines from these stored readings
 ([what it draws](dashboard-data.md#usage-limits-get-apilimits)).
@@ -214,9 +208,9 @@ dedupe evidence, not authentication or installed-dashboard proof.
 The same collector also reads the M1's own `~/.config/tokenlayer/agy-quota.json` (docs/agy-quota.md) and inserts its
 four meters as `antigravity-gemini-weekly`, `antigravity-gemini-5h`, `antigravity-other-weekly` and
 `antigravity-other-5h`. Values are USED percentages (100 − left), with window `7d` or `5h`. They are dated at the
-panel's read time, so the minute-by-minute sampling records each 10-minute read once. `GET /api/vendors` returns
-these lines as `agy_quota.history.<pool>.<weekly|five_hour>` beside the file's values, even when the M4 snapshot is
-missing.
+panel's read time, so the minute-by-minute sampling records each 10-minute read once.
+Collection continues even when the M4 snapshot is missing. Usage limits reads the stored meters through
+`vendorLiveSQL`. BrainBar gets current readings through `/api/usage`.
 
 Backfilled rows expire on the normal 30-day TTL (about 21–30 Dec for this import); by then the live sampler supplies its own history.
 

@@ -305,15 +305,13 @@ the total, its price, one bar per day, week or month, and the projects.
 
 ## The older Spend reads
 
-`GET /api/overview?agents=7d&section=agents` and `GET /api/overview?spend=week&section=spend` return only
-`as_of` and the requested part of the overview. They skip the hub, routing state and forecasts.
-`GET /api/spend?span=week&section=spend` keeps the daily history and its agent, location and model splits,
-omitting unused fields such as app and family totals. Each section uses its own span parameter and cache entry.
-An unknown section or a conflicting span parameter returns 400. Without `section`, the full answers are unchanged.
+The Spend and Agents pages use `/api/spend-page` and `/api/agents-page`. The older full reads
+`GET /api/overview` and `GET /api/spend` still work. Both reject any `section` parameter with HTTP 400
+before reading data. The overview still includes the shared Claude `prediction`. It no longer reads the
+weekly scores or sends the per-meter `forecast`.
 
-`GET /api/overview` and `overview.js` served the older Spend and Agents pages; no page loads them any more. Its account, meter and forecast fields, and
-`/api/vendors` with `/api/tools`, served the Usage limits page before `/api/limits`. No page reads those two any more;
-they still answer. BrainBar reads `/api/usage`, which is worked out from the same readings and is unchanged.
+Usage limits reads `/api/limits`. BrainBar reads `/api/usage`. The old `/api/vendors` address returns 404
+for an authenticated GET. No page loads `overview.js` or uses the `/api/tools` fallback.
 
 `GET /api/overview?window=3h` accepts `1h`, `3h`, `6h`, `24h` and `7d` (default `3h`); other windows return 400.
 `pace_span` in the response echoes the window it answered. Each window reads that much hub history. `7d` sends each
@@ -493,55 +491,6 @@ Raw dependency errors are suppressed to keep private paths and query details out
 `/api/agents` returns 503 if any of its own queries fail; hub or overview-only failures do not affect it.
 Heartbeat reads look back one day; older/missing heartbeats have null age and stale status.
 Both query lookbacks are stated in `limits`.
-
-The overview also returns `forecast` (cut D; omitted in lean reads), the usual-week line per Claude account:
-`{method:"hour-of-week", accounts:[{credential, weekly, fable}]}`. Each meter is either
-`{method, origin, points:[{t,v}], stop:{at, why:"reset"|"support"|"horizon"}, weeks:{min,max}, history_days, measured}`
-or `{method, points:null, reason, history_days, measured}`. `origin` is the serving time; the line starts there at the
-latest recorded reading. A meter abstains with a reason when it has no readings, when its latest reading is over 10
-minutes old (30 for Antigravity), when its reset is not reported or has passed, or when an hour lacks two earlier weeks
-of readings; there is never a flat fill-in. `measured` is that meter's own row from the weekly check (docs/forecast.md):
-`{scored_at, failed_at?, qualified, horizons:{"6h"|"24h"|"reset": {eligible, targets, predicted, n, mae, target_coverage,
-prediction_coverage, paired, paired_mae, pace1_mae, pace3_mae, pace6_mae, pace_mae, completed_cycles, thin}}}`, or
-`{scored_at:null, reason}` when it was not scored. The pooled total is never scored. A failed history read gives
-`forecast: {error: "Forecast history unavailable"}`. `/api/vendors` adds `forecasts` per vendor entry, one line per window
-the feed reports (keyed by window, so the page draws the window it binds at its own clock), and
-`agy_quota.forecast[pool][weekly|five_hour]`. When the vendor history read fails, those are absent and
-`forecasts_error` / `agy_quota.forecast_error` say so: `{error: "Forecast history unavailable", failed_at}`; the current
-meter values are still served. Absent with no error is an older server. Every earlier field is unchanged, so older
-clients read the same response.
-
-U2 adds, to every abstaining meter: `cause` (`no-readings`, `stale`, `unknown-reset`, `past-reset`, `short-history`,
-`sparse-hour`), `last_at` (the newest reading known at the origin, or null), `hour_weeks` (earlier weeks with a usable
-pair at the origin's hour) and `next` (the evidence that would bring the line back, in words). Every meter, line or
-not, also carries `rough` (`src/forecast/rough.ts`): `{method:"recent-pace", origin, points:[{t,v}], stop:{at,
-why:"full"|"reset"|"horizon"}, rate_per_hour, lookback_hours, span_hours, readings, anchor:"fresh"|"held"}`, or
-`{method:"recent-pace", points:null, cause, reason}`. It is a straight line at the meter's average pace over the last
-24 h of its current reset cycle, never across a reset or drop, from a fresh reading or (Claude only) a held one the hub
-proved unchanged since. The held proof counts only when the hub's reading matches the history's last one in time, value
-and reset (within a minute); an unknown or different reset abstains as `stale`. Every rough line is also checked
-against the reset the card's current reading shows for the same account, pool and window (the hub's reading for Claude
-weekly and Fable, the snapshot's `resets_at` per window for Codex and Grok Build, each pool meter's `refreshes_at` for
-Antigravity): a current reset more than a minute from the recorded one abstains as `reset-mismatch`, none as
-`unknown-reset`, one already passed as `past-reset`; within the minute, the line stops by the earlier of the two.
-History stores only the binding allowance's readings, by length, so a vendor window's current reset is the binding
-allowance's own (`resets_at` on the vendor entry, after the reader re-chooses the binding at its clock), never the first
-listed window of that length. Each vendor line carries `current_reset`, the reset it was made for. A non-binding length
-shared by allowances that reset more than a minute apart has no line at all (`cause: "ambiguous-allowance"`,
-`current_reset: null`): the readings cannot say whose they were. The page draws a line only when `current_reset` is
-exactly the reset of the meter it shows, after its own rebind (no minute's grace: two allowances of one length can
-reset seconds apart, and one's line is never relabelled as the other's); otherwise it says the line was made for
-another allowance, or, when the meter shows no reset, that it cannot tell whose the line is. With no
-known current level, no known reset ahead, or under an hour of readings it abstains.
-It is not scored and the page draws it only when the usual week has no line, dotted and named "Rough estimate".
-
-The line is computed from the readings the weekly check replays (`src/forecast/history.ts`, `forecastBasis` in
-`src/forecast/seasonal.ts`): the same columns, the same 30-day window, every intrahour drop and reset, and only readings
-already ingested. Claude's history is read in full every 15 minutes and topped up with newly ingested rows on each
-overview; a late reading dated inside the cached history forces a full read. The dashboard's query drops only repeated
-readings that are not their hour's last (`liveOnly`), which leaves the line at the present unchanged; on synthetic
-data at one reading per 10 s for two accounts, it returned 3,940 rows in about 300 ms against 1.04 million raw rows.
-Vendor readings (about 26 ms) are read on every refresh. The chart's recorded lines keep their hourly display queries.
 
 `GET /api/agents` (read by BrainBar) returns
 `{as_of, macs:[{mac, running_now, last_hour, heartbeat_age_s, heartbeat_result, stale}]}` for m1 and m4.
@@ -766,8 +715,7 @@ URLs revalidate with an ETag.
 
 The dashboard process keeps a short per-login cache, keyed by endpoint and validated window.
 Sessions use 15 seconds. Routing metrics use 15 seconds for 48 hours, 60 for 7 days and 120 for 30 days. Overview uses 20
-seconds, and vendors and the tools fallback use 25 seconds
-(the vendor collector and M4 reader run at minute-scale). This shares work across nearby navigations
+seconds, and the tools fallback uses 25 seconds. This shares work across nearby navigations
 and overlapping requests. Each key has one refresh in flight. Between one and two TTLs, the server
 can serve the prior response with `X-Tokenlayer-Data-Stale: refreshing`. At two TTLs, or when the
 page's refresh button sends `X-Tokenlayer-Refresh: 1`, the request waits for that refresh. Returned
@@ -778,7 +726,7 @@ the end of the read. It is an age and not a clock time, so a browser whose clock
 The server waits five seconds before retrying a failed refresh when it has a fallback. Dashboard
 routing writes clear the overview cache for every login and window when they persist state.
 Routing state, account readback, recommendation and writes stay uncached. A finished Refresh usage
-(`POST /api/refresh`, below) drops every login's vendors copy and the `/api/usage` copy.
+(`POST /api/refresh`, below) drops the cached `/api/usage` response.
 
 ## Refresh usage (`POST /api/refresh`)
 
@@ -797,8 +745,8 @@ scheduled job holds the lock, the request waits up to 35 seconds for that run an
 as `joined: "scheduled"` without starting agy again; if it is still running then, the outcome is
 `busy`. A failure keeps the last good reading.
 
-A read of `/api/vendors` or `/api/usage` that started before a refresh finished still answers its own
-caller, but it never refills either server copy and no request that arrives after the refresh joins it.
+A read of `/api/usage` that started before a refresh finished still answers its own
+caller, but it never refills the cache and no request that arrives after the refresh joins it.
 
 After the POST the page only looks at whether the HTTP answer was a success. It reads `/api/limits` when you press, and once
 more after a success. It shows none of the fields above, so a finished Refresh does not prove a new reading: for that, look
@@ -819,8 +767,7 @@ bin/tokenlayer hand-reading antigravity --show
 
 A write replaces `~/.config/tokenlayer/hand-readings.json` atomically with a mode-600 file and prints
 the stored values. `--show` prints the current file's validated values and exits nonzero when no valid
-reading exists. The authenticated `GET /api/vendors` response includes the validated Antigravity
-entry as `hand_reading`, even when the M4 snapshot is missing. `GET /api/usage` falls back to it when no automatic reading
+reading exists. `GET /api/usage` falls back to the validated hand reading when no automatic reading
 is current ([rules](#usage-summary-for-menu-bar-apps-get-apiusage-srcdashboardusage-apits)). Each window expires at its
 entered reset time or after its full length (five hours or seven days), whichever comes first.
 Hand readings do not enter quota history or pace calculations, so the Usage limits page does not show them.
