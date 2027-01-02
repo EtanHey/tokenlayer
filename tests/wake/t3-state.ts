@@ -90,6 +90,7 @@ export function t3State(path: string, threads: Fixture[], schema?: "before" | "a
     });
   }
   db.exec(`ALTER TABLE ${v2}runs ADD COLUMN provider_instance_id TEXT`);
+  db.exec(`ALTER TABLE ${v2}turn_items ADD COLUMN inline_work_output INTEGER NOT NULL DEFAULT 0`);
   // Keep the original minimal fixture for tests that assert display order for ties.
   if (!schema) return;
   // T3's complete index definitions on these tables (omit truncated and generated expressions).
@@ -161,15 +162,15 @@ export function t3State(path: string, threads: Fixture[], schema?: "before" | "a
     CREATE INDEX IF NOT EXISTS ${v2}subagents_running_native_idx ON ${v2}subagents(thread_id) WHERE origin = 'provider_native' AND status = 'running';
     CREATE INDEX IF NOT EXISTS ${v2}subagents_id_thread_idx ON ${v2}subagents(subagent_id, thread_id);
   `);
-  db.exec(schema === "before" ? `
+  if (schema === "before") db.exec(`
     CREATE INDEX ${v2}turn_items_recovery_idx ON ${v2}turn_items(thread_id) WHERE type IN ('command_execution', 'dynamic_tool', 'subagent') AND status IN ('pending', 'running', 'waiting');
     CREATE INDEX ${v2}turn_items_thread_run_idx ON ${v2}turn_items(thread_id, run_id);
     CREATE INDEX ${v2}turn_items_thread_ordinal_idx ON ${v2}turn_items(thread_id, ordinal, turn_item_id);
     CREATE INDEX ${v2}turn_items_run_ordinal_idx ON ${v2}turn_items(run_id, ordinal);
     CREATE INDEX ${v2}turn_items_provider_turn_idx ON ${v2}turn_items(provider_turn_id);
     CREATE INDEX ${v2}turn_items_active_run_idx ON ${v2}turn_items(thread_id, run_id) WHERE status IN ('pending', 'running', 'waiting');
-  ` : `
-    ALTER TABLE ${v2}turn_items ADD COLUMN inline_work_output INTEGER DEFAULT 0;
+  `);
+  db.exec(`
     CREATE INDEX IF NOT EXISTS ${v2}turn_items_window_ordinal_idx ON ${v2}turn_items( thread_id, ordinal, turn_item_id, run_id, type, status, node_id, inline_work_output ) WHERE inline_work_output >= 0;
     CREATE INDEX IF NOT EXISTS ${v2}turn_items_fold_run_idx ON ${v2}turn_items( run_id, ordinal, turn_item_id, thread_id, type, status, node_id, parent_item_id, inline_work_output ) WHERE inline_work_output >= 0;
   `);

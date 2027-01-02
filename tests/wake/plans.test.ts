@@ -43,10 +43,11 @@ for (const schema of ["before", "after"] as const) {
         expect(plan[0]?.detail).toContain("idx_orch_command_receipts_aggregate (aggregate_kind=? AND aggregate_id=?)");
         expect(plan.some(p => p.detail.includes("idx_orch_command_receipts_sequence"))).toBe(false);
       }
-      for (const [, alias] of sql.matchAll(/projection_(?:turn_items|provider_turns|run_attempts|subagents) (\w+)/g)) {
+      for (const [, table, alias] of sql.matchAll(/projection_(turn_items|provider_turns|run_attempts|subagents) (\w+)/g)) {
         const steps = plan.filter(p => p.detail.split(" ")[1] === alias);
         expect(steps.length).toBeGreaterThan(0);
         for (const { detail } of steps) {
+          if (table === "turn_items" && !detail.includes("run_id=?")) bad.push(detail);
           const index = /^SEARCH \w+ USING (?:COVERING )?INDEX (\w+) /.exec(detail)?.[1];
           const first = index && db.query<{ name: string }, [string]>("SELECT name FROM pragma_index_info(?) WHERE seqno=0").get(index)?.name;
           if (!first || !detail.includes("(" + first + "=?")) bad.push(detail);
@@ -54,6 +55,15 @@ for (const schema of ["before", "after"] as const) {
       }
     }
     expect([...new Set(bad)]).toEqual([]);
+  });
+
+  test(`equal message ordinals keep the previous winner ${schema} migration`, () => {
+    t3State(path, [{ id: "one", runs: [failed] }], schema);
+    using db = new Database(path);
+    db.exec(`INSERT INTO orchestration_v2_projection_turn_items
+      (turn_item_id, thread_id, run_id, ordinal, type, status, payload_json, inline_work_output)
+      VALUES ('z', 'one', 'one:1', 1002, 'assistant_message', 'completed', '{"text":"ok"}', 1)`);
+    expect(stoppedThreads(path, since)).toHaveLength(schema === "before" ? 0 : 1);
   });
 
   test(`three reads over 200k items ${schema} migration`, () => {
