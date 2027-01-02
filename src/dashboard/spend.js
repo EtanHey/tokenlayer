@@ -283,14 +283,15 @@
     const part = left(), from = part && (slide.from.get(start) ?? { ...to, tall: 0 }), at = (k) => to[k] + (from[k] - to[k]) * part;
     return part ? { mid: at("mid"), wide: at("wide"), tall: at("tall") } : to;
   }
-  /** A day's bar cut into its hours, side by side and each as high as it; and the other way, its hours as the one bar they make. */
+  /** A day's bar cut into its hours, side by side and each as high as it. And the way back: the bars of the range, each as high
+   * as the hour that stood in its place, so nothing crosses anything. */
   function apart(day) {
     const bar = places.get(day), step = bar && bar.wide / 24;
     return new Map(bar ? hoursOf(day).map((start, i) => [start, { mid: bar.mid - bar.wide / 2 + (i + 0.5) * step, wide: step, tall: bar.tall }]) : []);
   }
-  function together(day) {
-    const all = [...places.values()], a = Math.min(...all.map((p) => p.mid - p.wide / 2)), z = Math.max(...all.map((p) => p.mid + p.wide / 2));
-    return new Map(all.length ? [[day, { mid: (a + z) / 2, wide: z - a, tall: Math.max(...all.map((p) => p.tall)) }]] : []);
+  function together(hours) {
+    const at = (mid) => [...hours.values()].reduce((best, p) => !best || Math.abs(p.mid - mid) < Math.abs(best.mid - mid) ? p : best, null)?.tall ?? 0;
+    return new Map([...places].map(([start, p]) => [start, { ...p, tall: at(p.mid) }]));
   }
   function move(from, scale) {
     const mine = slide = { key: key(), from, scale, at: performance.now() };
@@ -835,14 +836,15 @@
     tell();
   }
   function land(day, moving, side) {
-    const was = chosen.day, scale = scaled, focused = document.activeElement === $("whole"), motion = moving && !calm(), from = day === null ? together(was) : was === null ? apart(day) : null;
+    const was = chosen.day, scale = scaled, focused = document.activeElement === $("whole"), motion = moving && !calm(), stood = places, hours = was === null ? apart(day) : null;
     want = lost = slide = null;
     set("day", day);
     address(day === null || was === null); // steps from day to day are one place in the browser's history, as those of the weeks
     judge();
     point(-1);
     turnTo();
-    if (from && motion && shown()) move(from, scale); else if (!from) fade({ detail: moving ? 1 : 0 }, side);
+    if (day !== null && was !== null) fade({ detail: moving ? 1 : 0 }, side);
+    else if (motion && shown()) move(hours ?? together(stood), scale);
     if (focused && $("whole").hidden) plot.focus({ preventScroll: true }); // the button has gone
   }
   /** Takes the last choice off, or the wish for a day that is still on its way. */

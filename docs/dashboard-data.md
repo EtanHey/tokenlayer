@@ -268,6 +268,14 @@ the total, its price, one bar per day, week or month, and the projects.
 - A project is chosen with `?project=` in the page's own address, by its name in `rows`; `/api/spend-page` takes no such
   parameter. A name that no answer knows leads back to all projects; once one has known it, it stays, also over the turn of the week. One without tokens in the days shown stays chosen, and
   the page says so. The browser's back button goes back through the choices.
+- A day is chosen with `?day=` in the page's own address, beside `?project=`; the one that comes last in the address was chosen
+  last, and Escape and the way back take it off first. The page asks the API's `?day=` once and keeps the answer. Until it is
+  there the range stays on the page, and when it cannot be read the page says which day. Only a bar of one day that stands in
+  `hourly_days` opens. The arrows then step by days; a day without hours is its one bar. A day that is no date or still to come
+  is dropped from the address. When a day's answer does not know the project in the address, the range is asked too, because a
+  project can rest for a day.
+- An answer by hour is taken only with its 24 hours in order, which add up to the total, and with projects that make up each of them.
+  Read before its midnight it is asked for again right after it; a closed day is good for as long as a closed week.
 - `late` names the Macs whose numbers may be missing in these days: those with no good status word for 20 minutes, or, for a week
   that is over, none since it ended. `unchanged` says since when nothing has moved, once that is 6 hours.
 - Bars say what they are: `in_progress` is the one of today, `future` is still to come, `before_records` lies before the

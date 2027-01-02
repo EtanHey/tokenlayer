@@ -1740,7 +1740,12 @@ spendTest("after a press the day's bar becomes its hours from where it stands, a
   const there = await read(), step = there.mid[1]! - there.mid[0]!;
   expect([step > 25, there.mid[23]! - there.mid[0]! > 22 * step, new Set(there.tall).size > 5]).toEqual([true, true, true]);
   await shared.evaluate(`document.getElementById("whole").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })); true`);
-  expect((await read()).tall).not.toEqual(range.tall);
+  const out = await read(); // each day in its own place from the start, as high as the hour that stood there: none crosses another
+  expect(out.mid).toEqual(range.mid);
+  for (const [i, mid] of range.mid.entries()) {
+    const near = there.mid.map((x) => Math.abs(x - mid)), hour = near.indexOf(Math.min(...near));
+    expect([i, Math.abs(out.tall[i]! - there.tall[hour]!) <= 2]).toEqual([i, true]);
+  }
   await shared.evaluate("window.moved = 600; true"); await twoFrames();
   expect(await read()).toMatchObject({ tall: range.tall, mid: range.mid });
   await shared.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
