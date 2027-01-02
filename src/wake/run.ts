@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Serving } from "../fable/serving";
 import { parseServing } from "../fable/serving";
+import { clockStart, readClocks } from "./clock-start";
 import { backLine, dueTitles, heldOf, byHandOf, needsPerson, newestReturn, NOBODY, parseBack, SAME_MS, validKeys, wokenFor, type Back } from "./back";
 import { BATCH, EXCLUDE, judge, planReturns, type Exclude, type Source, type Stopped, type Verdict, type Woken } from "./filter";
 import { judgeCut, line, notice, parseSeen, sameServer, tally, type Continued, type Cut, type CutVerdict, type Interval, type OpenCuts, type Relaunch, type Seen, type Server } from "./relaunch";
@@ -79,6 +80,7 @@ export type Deps = {
   other?: () => Promise<string>;
   /** Add one line to the inbox, which must exist. */
   post: (inbox: string, text: string) => void;
+  log?: (message: string) => void;
   dryRun?: boolean;
 };
 type Memory = {
@@ -174,7 +176,31 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
   };
 
   let config: ReturnType<typeof readConfig>;
-  try { memory = readMemory(path("memory")); config = readConfig(join(d.dir, "wake.json")); }
+  try { config = readConfig(join(d.dir, "wake.json")); }
+  catch (error) { trouble(error, "wake config unreadable"); return done(); }
+  if (d.machine === "m4" && config.inbox) {
+    const warn = (message: string) => { if (!d.dryRun) d.log?.("wake: " + message); };
+    let problem = "usage.json could not be read";
+    try {
+      const usage = read(join(d.dir, "usage.json"));
+      problem = "wake-clocks.json could not be read";
+      const previous = readClocks(read(path("clocks")));
+      problem = "usage.json has no readable usage";
+      const clocks = clockStart(usage, previous, d.now());
+      for (const [key, text] of clocks.due) {
+        try {
+          if (!d.dryRun) d.post(config.inbox, `\n${text}\n`);
+          posted.push(text);
+        } catch {
+          clocks.memory[key] = previous[key]!;
+          warn("clock notice could not be posted");
+        }
+      }
+      problem = "wake-clocks.json could not be saved";
+      if (JSON.stringify(previous) !== JSON.stringify(clocks.memory)) save("clocks", clocks.memory);
+    } catch { warn(problem); }
+  }
+  try { memory = readMemory(path("memory")); }
   catch (error) { trouble(error, "wake memory unreadable"); return done(); }
   const { exclude } = config;
   const [serving, other] = await Promise.all([

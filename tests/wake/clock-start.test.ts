@@ -53,6 +53,16 @@ for (const offset of [0, -1]) test(`standing reset, week began ${-offset} minute
   expect(lines).toEqual([]);
   await look(week); await look(week + 4); expect(lines).toHaveLength(1);
 });
+test("a standing reset clears the reminder even when use still rounds to zero", async () => {
+  await look(0); await look(4);
+  await look(5, codex(5, iso(week + 4)));
+  await look(6, codex(6, null)); await look(10, codex(10, null));
+  expect(lines).toHaveLength(2);
+});
+test("small movements on frequent polls must add up to the time between readings", async () => {
+  for (const m of [0, 1, 2, 3, 4]) await look(m, codex(m, iso(week + m / 10)));
+  expect(lines).toEqual([]);
+});
 test("a reset must track the reading and stay within ten minutes of a week", async () => {
   await look(0); await look(5, codex(5, iso(week + 1))); expect(lines).toEqual([]);
   await look(10, codex(10, iso(week + 21))); await look(15, codex(15, iso(week + 26)));
@@ -90,7 +100,9 @@ test("use clears the pair and the next week needs two new readings", async () =>
 test("failed post leaves memory unchanged for the very next pass", async () => {
   await look(0);
   const before = readFileSync(memory, "utf8");
-  const result = await look(4, codex(4), { post: () => { throw Error("full"); } });
+  const log: string[] = [];
+  const result = await look(4, codex(4), { post: () => { throw Error("full"); }, log: message => log.push(message) });
+  expect(log).toEqual(["wake: clock notice could not be posted"]);
   expect(result.status.problem).toBeNull();
   expect(result.posted).toEqual([]);
   expect(readFileSync(memory, "utf8")).toBe(before);
