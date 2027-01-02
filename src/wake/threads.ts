@@ -41,8 +41,12 @@ function sourceOf(id: string, s: Shell): Source {
   return s.linkOrigin ? "remote agent" : "outside";
 }
 /** Somebody pressed Stop, or an agent cancelled it: on this turn, or on the parent's turn that delegated the thread. */
-const STOP = `EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i WHERE i.type = 'run_interrupt_request' AND i.status <> 'cancelled'
-    AND (i.run_id = r.run_id OR i.run_id IN (SELECT s.run_id FROM orchestration_v2_projection_subagents s WHERE s.child_thread_id = r.thread_id))) AS stop`;
+const STOP = `(EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i
+    WHERE i.thread_id = r.thread_id AND i.run_id = r.run_id AND i.type = 'run_interrupt_request' AND i.status <> 'cancelled')
+  OR EXISTS (SELECT 1 FROM orchestration_v2_projection_subagents s
+    CROSS JOIN orchestration_v2_projection_turn_items i
+    WHERE s.child_thread_id = r.thread_id AND i.thread_id = s.thread_id AND i.run_id = s.run_id
+      AND i.type = 'run_interrupt_request' AND i.status <> 'cancelled')) AS stop`;
 const THREAD = `t.thread_id, t.title, p.title AS project, t.archived_at, t.payload_json AS payload,
   r.completed_at, json_extract(r.payload_json, '$.modelSelection.model') AS model`;
 const FROM = `JOIN orchestration_v2_projection_runs r ON r.thread_id = f.thread_id AND r.ordinal = f.ordinal
@@ -106,9 +110,9 @@ SELECT ${THREAD}, r.ordinal AS run, json_extract(r.payload_json, '$.startedAt') 
     WHERE l.thread_id = r.thread_id AND l.ordinal > r.ordinal ORDER BY l.ordinal DESC LIMIT 1), 0) AS unstarted,
   ${STOP},
   (SELECT json_extract(i.payload_json, '$.text') FROM orchestration_v2_projection_turn_items i
-    WHERE i.run_id = r.run_id AND i.type IN ('assistant_message', 'user_message') ORDER BY i.ordinal DESC LIMIT 1) AS message,
+    WHERE i.thread_id = r.thread_id AND i.run_id = r.run_id AND i.type IN ('assistant_message', 'user_message') ORDER BY i.ordinal DESC LIMIT 1) AS message,
   (SELECT json_extract(i.payload_json, '$.failure.code') FROM orchestration_v2_projection_turn_items i
-    WHERE i.run_id = r.run_id AND i.type = 'error' ORDER BY i.ordinal DESC LIMIT 1) AS code
+    WHERE i.thread_id = r.thread_id AND i.run_id = r.run_id AND i.type = 'error' ORDER BY i.ordinal DESC LIMIT 1) AS code
 FROM f ${FROM}`).all({ $since: iso(since), ...(only === undefined ? {} : { $only: only }) });
   const thread = threadOf(db);
   return rows.flatMap((r): Stopped[] => {
@@ -137,7 +141,7 @@ WITH f AS (
       AND json_extract(r.payload_json, '$.startedAt') < r.completed_at THEN r.ordinal END) AS subsequent,
     max(CASE WHEN r.completed_at < $started AND json_extract(i.payload_json, '$.title') = 'Server restarted' THEN r.ordinal END) AS earlier
   FROM orchestration_v2_projection_runs r
-  JOIN orchestration_v2_projection_turn_items i ON i.run_id = r.run_id AND ${NOTE}
+  CROSS JOIN orchestration_v2_projection_turn_items i ON i.thread_id = r.thread_id AND i.run_id = r.run_id AND ${NOTE}
   WHERE r.status = 'cancelled' AND r.completed_at >= $previous ${only === undefined ? "" : "AND r.thread_id = $only"}
     AND (json_extract(i.payload_json, '$.title') = 'Server shut down' OR r.completed_at >= $started
       OR (json_extract(i.payload_json, '$.title') = 'Server restarted'
@@ -153,7 +157,7 @@ SELECT ${THREAD}, r.ordinal AS run, f.earlier IS r.ordinal AS earlier, f.subsequ
   ${STOP},
   (SELECT v.status FROM orchestration_v2_projection_provider_turns v JOIN orchestration_v2_projection_run_attempts a ON a.attempt_id = v.run_attempt_id
     WHERE a.run_id = r.run_id ORDER BY a.attempt_ordinal DESC, v.ordinal DESC LIMIT 1) AS turn,
-  EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i WHERE i.run_id = r.run_id AND i.status <> 'completed'
+  EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i WHERE i.thread_id = r.thread_id AND i.run_id = r.run_id AND i.status <> 'completed'
     AND i.type IN ('approval_request', 'user_input_request', 'secret_request')) AS asked
 FROM f ${FROM}`).all({ $previous: iso(previous), $boot: iso(startedAt), $started: iso(Math.max(previous, startedAt - 5 * 60_000)), ...(only === undefined ? {} : { $only: only }) });
   const thread = threadOf(db);

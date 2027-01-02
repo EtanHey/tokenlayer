@@ -10,7 +10,7 @@ import { writeErr, writeOut } from "../lib/egress";
 import { hubSSH } from "../usage/vendor-transfer";
 import { readServer } from "./relaunch";
 import { describe, NotStarted, pass } from "./run";
-import { cutThreads, outcome, stoppedThreads } from "./threads";
+import { reader } from "./reader";
 
 const args = process.argv.slice(2), dryRun = args.includes("--dry-run"), env = process.env;
 if (args.some(a => a !== "--dry-run")) { writeErr("wake: only --dry-run"); process.exit(2); }
@@ -41,13 +41,12 @@ if (!dryRun) {
 const state = join(base, "userdata/statev2.sqlite");
 // The hub and its controller run on the M1. The M4 reads the files there over ssh, the way it already sends usage readings.
 const fromM1 = (command: string) => run(hubSSH(`cd "$HOME/.config/tokenlayer" && ${command}`), 20_000);
+const reads = reader(state);
 const result = await pass({
   now: Date.now, machine, dir, dryRun, save, log: writeErr,
   server: () => readServer(join(base, "userdata/server-runtime.json"), state, Date.now()),
   serving: async () => machine === "m1" || env.TOKENLAYER_SERVING_FILE ? readFileSync(servingPath(), "utf8") : fromM1("cat hub-serving.json"),
-  threads: (since, only) => stoppedThreads(state, since, only),
-  cuts: (previous, startedAt, only) => cutThreads(state, previous, startedAt, only),
-  outcome: (id, run) => outcome(state, id, run),
+  ...reads,
   send: async (id, message) => { await run([env.TOKENLAYER_WAKE_T3 ?? join(base, "bin/t3"), "thread", "send", id, message, "--base-dir", base], 30_000); },
   // The M1's own outbox reaches the M4 once an hour, so the M4 reads the M1's files itself and posts for both Macs.
   ...(machine === "m4" ? { other: async () => env.TOKENLAYER_WAKE_M1_RECORD ? readFileSync(env.TOKENLAYER_WAKE_M1_RECORD, "utf8") : fromM1("cat wake-relaunch.json && { cat wake-back.json 2>/dev/null || true; }") } : {}),
@@ -56,7 +55,7 @@ const result = await pass({
     const fd = openSync(inbox, constants.O_WRONLY | constants.O_APPEND);
     try { appendFileSync(fd, text); } finally { closeSync(fd); }
   },
-});
+}).finally(() => reads[Symbol.asyncDispose]());
 const { status, posted } = result;
 if (dryRun) for (const text of describe(result)) writeOut(text);
 else if (status.woke || status.problem || status.waiting || status.held || posted.length) writeOut(JSON.stringify({ ...status, posted: posted.length }));
