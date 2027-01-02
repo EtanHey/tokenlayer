@@ -72,10 +72,10 @@
     "reason": "Dated OAuth beta protocol identifier; never parsed as a session timestamp."
   },
   {
-    "path": "src/hubupdate/README.md",
-    "sha256": "2cbb12d1fdb7886e236a2feb56bc6b010805bf4f35966cf85dac8b8dabc65dc2",
-    "classification": "docs/provenance",
-    "reason": "Recorded toolchain version, design history or fixture-shape provenance; not an event timestamp."
+    "path": "tests/dashboard/fixtures/saturday.ts",
+    "sha256": "b7858226628c773c64ec541a1796717839f1cf560ac1ba0d195e5b8e88ffb30b",
+    "classification": "TTL-exempt fixture",
+    "reason": "Invented dashboard clock for in-memory readings and page labels. No rows reach a store or expire."
   },
   {
     "path": "src/hubupdate/probe.ts",
