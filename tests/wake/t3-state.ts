@@ -41,7 +41,7 @@ type Run = {
 };
 /** A turn that a relaunch cut, as seen on a real throwaway T3. */
 export const cut = (at: number, note: Run["note"] = "Server shut down"): Run => ({ status: "cancelled", at, note });
-export function t3State(path: string, threads: Fixture[], schema: "before" | "after" = "after") {
+export function t3State(path: string, threads: Fixture[], schema?: "before" | "after") {
   mkdirSync(dirname(path), { recursive: true });
   using db = new Database(path, { create: true });
   db.run("PRAGMA journal_mode = WAL");
@@ -89,9 +89,12 @@ export function t3State(path: string, threads: Fixture[], schema: "before" | "af
       if (r.note) item(6, "system_notice", { title: r.note }, "completed", `turn-item:run:${run}:signal:server-recovery`);
     });
   }
+  // Keep the original minimal fixture for tests that assert display order for ties.
+  if (!schema) return;
   // T3's complete index definitions on these tables (omit truncated and generated expressions).
   db.exec(`
     ALTER TABLE ${v2}runs ADD COLUMN provider_thread_id TEXT;
+    ALTER TABLE ${v2}runs ADD COLUMN provider_instance_id TEXT;
     ALTER TABLE ${v2}runs ADD COLUMN model_anchor INTEGER;
     ALTER TABLE ${v2}turn_items ADD COLUMN node_id TEXT;
     ALTER TABLE ${v2}turn_items ADD COLUMN updated_at TEXT;
@@ -104,6 +107,9 @@ export function t3State(path: string, threads: Fixture[], schema: "before" | "af
     ALTER TABLE ${v2}provider_turns ADD COLUMN node_id TEXT;
     ALTER TABLE ${v2}provider_turns ADD COLUMN payload_json TEXT;
     ALTER TABLE ${v2}subagents ADD COLUMN started_at TEXT;
+    ALTER TABLE ${v2}subagents ADD COLUMN provider_thread_id TEXT;
+    CREATE INDEX ${v2}subagents_provider_thread_idx ON ${v2}subagents(provider_thread_id, thread_id);
+    CREATE INDEX ${v2}runs_thread_instance_idx ON ${v2}runs(thread_id, provider_instance_id, (completed_at IS NULL) DESC, completed_at DESC, ordinal DESC, run_id DESC);
     ALTER TABLE ${v2}subagents ADD COLUMN parent_node_id TEXT;
     ALTER TABLE ${v2}subagents ADD COLUMN status TEXT;
     ALTER TABLE ${v2}subagents ADD COLUMN completion_delivery_state TEXT;

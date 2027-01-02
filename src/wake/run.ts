@@ -14,6 +14,7 @@ export type Machine = "m1" | "m4";
  */
 export type Status = {
   version: 1; at: string;
+  retryT3At?: string;
   /** Does T3 run here? When it does not, nothing here can be continued or judged. */
   t3: boolean;
   /** What this pass could not read or do, and since when passes have had a problem; null when there was none. */
@@ -39,6 +40,7 @@ export function parseStatus(text: string): Status {
   const s = JSON.parse(text) as Status, orNull = (v: unknown) => v === null || time(v);
   const ok = s?.version === 1 && time(s.at) && typeof s.t3 === "boolean" && (s.problem === null || typeof s.problem === "string" && s.problem !== "") &&
     orNull(s.problemSince) && (s.problem === null) === (s.problemSince === null) &&
+    (s.retryT3At === undefined || time(s.retryT3At)) &&
     [s.waiting, s.unsure, s.held, s.woke, s.byHand].every(n => Number.isInteger(n) && n >= 0) &&
     orNull(s.waitingSince) && (s.waiting === 0) === (s.waitingSince === null) &&
     orNull(s.heldUntil) && (s.held > 0 || s.heldUntil === null) && orNull(s.upSince) && (!s.t3 || s.upSince !== null);
@@ -63,6 +65,8 @@ const STALE_MS = 3 * 60_000;
 /** Passes further apart than this do not continue one problem: the Mac slept between them. */
 const APART_MS = 5 * 60_000;
 
+type Reading<T> = T | Promise<T>;
+const SLOW = "T3 state too slow";
 export type Deps = {
   now: () => number; machine: Machine;
   /** The job's own folder: wake.json (settings), wake-memory.json, wake-status.json, wake-relaunch.json and wake-back.json. */
@@ -70,9 +74,9 @@ export type Deps = {
   /** Who runs T3 here; throws when that cannot be told. */
   server: () => Server | "off";
   serving: () => Promise<string>;
-  threads: (since: number, only?: string) => Stopped[];
-  cuts: (previous: number, startedAt: number, only?: string) => (Cut & { earlierRestart?: boolean; laterRestart?: boolean })[];
-  outcome: (id: string, run: number) => "continued" | "ended" | "unconfirmed";
+  threads: (since: number, only?: string) => Reading<Stopped[]>;
+  cuts: (previous: number, startedAt: number, only?: string) => Reading<(Cut & { earlierRestart?: boolean; laterRestart?: boolean })[]>;
+  outcome: (id: string, run: number) => Reading<"continued" | "ended" | "unconfirmed">;
   save: (path: string, text: string) => void;
   /** `t3 thread send`; throws when T3 did not take it, and NotStarted only when the program never ran. */
   send: (id: string, message: string) => Promise<void>;
@@ -149,6 +153,23 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
   /** The pass before this one, unless the Mac slept or the job did not run in between. */
   const before = last && time(last.at) && Math.abs(d.now() - Date.parse(last.at!)) < APART_MS ? last : undefined;
   let ongoingProblemSince = before?.problemSince;
+  // This deadline outlives the five-minute continuity window and unrelated problems.
+  if (last?.retryT3At && Date.parse(last.retryT3At) > d.now()) {
+    status.retryT3At = last.retryT3At;
+    status.problem = SLOW;
+    ongoingProblemSince = last.problemSince;
+  }
+  async function state<T>(read: () => Reading<T>): Promise<T> {
+    if (status.retryT3At) throw Error(SLOW);
+    try { return await read(); }
+    catch (error) {
+      if (error instanceof Error && error.message === SLOW) {
+        status.problem = SLOW;
+        status.retryT3At = new Date(d.now() + 10 * 60_000).toISOString();
+      }
+      throw error;
+    }
+  }
   status.upSince = before?.upSince ?? status.at;
   let verdicts: Verdict[] = [], cuts: CutVerdict[] = [];
   const posted: string[] = [];
@@ -214,11 +235,11 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
 
   // Did T3 start anew here?
   let relaunch: Relaunch | null = null, known = false, off = false;
-  const reconcile = () => {
+  const reconcile = async () => {
     let changed = false;
     for (const [id, attempt] of unresolved()) {
-      let result: ReturnType<Deps["outcome"]>;
-      try { result = d.outcome(id, attempt.run!); }
+      let result: Awaited<ReturnType<Deps["outcome"]>>;
+      try { result = await state(() => d.outcome(id, attempt.run!)); }
       catch (error) { trouble(error, "T3 state unreadable"); continue; }
       if (result === "unconfirmed") continue;
       // The previous clock belonged to this send. A different problem cannot inherit it.
@@ -232,8 +253,8 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
   const failed: Interval[] = [];
   let returns: ReturnType<typeof planReturns> | undefined;
   const staleLegacy = new Map<string, OpenCuts[string]>();
-  const look = (r: Relaunch, only?: string, pending: Interval[] = []) => {
-    const current = d.cuts(Date.parse(r.previous), Date.parse(r.at), only);
+  const look = async (r: Relaunch, only?: string, pending: Interval[] = []) => {
+    const current = await state(() => d.cuts(Date.parse(r.previous), Date.parse(r.at), only));
     const open: OpenCuts = { ...memory.open };
     const reports: CutVerdict[] = [];
     const report = (thread: Cut) => reports.push({ thread, relaunch: r.at, kind: "left", wake: false, reason: UNSEEN_REASON });
@@ -250,7 +271,7 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
       return true;
     };
     for (const interval of pending) try {
-      for (const t of d.cuts(Date.parse(interval.previous), Date.parse(interval.at))) {
+      for (const t of await state(() => d.cuts(Date.parse(interval.previous), Date.parse(interval.at)))) {
         // A run begun on this boot and recovered by a later one belongs to the next
         // interval, even when that scan is still unreadable.
         if (t.laterRestart || current.some(c => c.id === t.id) || reportOnly(t, interval)) continue;
@@ -270,18 +291,18 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     const candidates = new Map<string, Cut>();
     if (older.size) {
       const from = Math.min(...Array.from(older.values(), c => c.cutAt));
-      const refresh = (since: number, id?: string) => {
-        for (const t of d.cuts(since, since, id)) {
+      const refresh = async (since: number, id?: string) => {
+        for (const t of await state(() => d.cuts(since, since, id))) {
           if (older.get(t.id)?.run !== t.run) continue;
           if (staleLegacy.get(t.id)?.run === t.run) report(t);
           else candidates.set(t.id, t);
         }
       };
-      try { refresh(from, only); }
+      try { await refresh(from, only); }
       catch (error) {
         trouble(error, "T3 state unreadable");
         // A broken row in the wider scan must not hide the other known turns.
-        if (!only) for (const [id, c] of older) try { refresh(c.cutAt, id); }
+        if (!only) for (const [id, c] of older) try { await refresh(c.cutAt, id); }
         catch { /* Keep the missing turn open for the next pass. */ }
       }
     }
@@ -330,12 +351,12 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
       }
       const retry = pending.filter(i => recent(i.at));
       try {
-        reconcile();
+        await reconcile();
         if (serving) try {
-          returns = planReturns(d.threads(d.now() - LOOK_BACK_MS), serving, memory.woken, exclude, d.now());
+          returns = planReturns(await state(() => d.threads(d.now() - LOOK_BACK_MS)), serving, memory.woken, exclude, d.now());
         } catch (error) { trouble(error, "T3 state unreadable"); }
         if (seen && relaunch && recent(relaunch.at)) {
-          const scan = look(relaunch, undefined, retry);
+          const scan = await look(relaunch, undefined, retry);
           cuts = scan.verdicts;
           // A replay can find a turn even when neither refresh can read it again.
           const open: OpenCuts = Object.fromEntries(Object.entries(scan.open).filter(([, c]) =>
@@ -483,7 +504,7 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
   try {
     // Each thread is looked at once more right before its message: somebody may have opened, snoozed or settled it.
     if (!d.dryRun) for (const { wake, thread } of cuts) if (wake && relaunch) {
-      const again = look(relaunch, thread.id).verdicts.find(v => v.thread.id === thread.id);
+      const again = (await look(relaunch, thread.id)).verdicts.find(v => v.thread.id === thread.id);
       if (again?.wake && again.thread.run === thread.run && again.thread.cutAt === thread.cutAt) {
         if (!stillRunning()) return finish();
         await send(thread.id, () => memory.continued[thread.id] = { at: iso(), relaunch: again.relaunch, run: thread.run, cutAt: thread.cutAt });
@@ -503,7 +524,8 @@ export async function pass(d: Deps): Promise<{ verdicts: Verdict[]; cuts: CutVer
     const checking: string[] = [];
     if (!d.dryRun) for (const { wake, thread, since } of verdicts) if (wake) {
       checking.push(thread.id); // Include earlier wakes in this batch in case one already failed.
-      const fresh = checking.flatMap(id => d.threads(d.now() - LOOK_BACK_MS, id));
+      const fresh: Stopped[] = [];
+      for (const id of checking) fresh.push(...await state(() => d.threads(d.now() - LOOK_BACK_MS, id)));
       const again = judge(fresh, serving, memory.woken, exclude, d.now()).find(v => v.thread.id === thread.id);
       if (again?.wake && again.since === since && again.thread.refusedAt === thread.refusedAt) {
         if (!stillRunning()) return finish();

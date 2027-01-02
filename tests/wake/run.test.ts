@@ -1,4 +1,6 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { reader, READ_MS } from "../../src/wake/reader";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -47,6 +49,55 @@ async function relaunched(threads: Fixture[], o: Partial<Deps> = {}) {
 const reasons = (r: Awaited<ReturnType<typeof pass>>) => Object.fromEntries(r.cuts.map(v => [v.thread.id, v.reason]));
 
 const interrupted = (): Fixture => ({ id: "work", runs: [cut(start - 5000)] });
+test("one reader returns the same answers, including fresh pre-send checks", async () => {
+  t3State(state, [interrupted(), { id: "two", runs: [{ status: "failed", at: now, ...shown[429]() }] }], "after");
+  const since = start - 2 * hour;
+  const before = performance.now();
+  const stopped = stoppedThreads(state, since), cuts = cutThreads(state, since, start), result = outcome(state, "two", 1);
+  const direct = performance.now() - before;
+  const began = performance.now();
+  await using reads = reader(state);
+  expect(await reads.threads(since)).toEqual(stopped);
+  expect(await reads.cuts(since, start)).toEqual(cuts);
+  expect(await reads.outcome("two", 1)).toEqual(result);
+  console.info("three direct / child reads (ms)", direct, performance.now() - began);
+  t3State(state, []);
+  expect(await reads.threads(since, "two")).toEqual([]);
+  expect(await reads.cuts(since, start, "work")).toEqual([]);
+});
+
+test("a nonterminating SQLite read is killed and releases its WAL snapshot", async () => {
+  expect(READ_MS).toBe(20_000);
+  t3State(state, [{ id: "a", runs: [cut(now)] }], "after");
+  await pass(deps());
+  runs(202, start); alive = [202]; now = start + 30_000;
+  using db = new Database(state);
+  db.exec(`ALTER TABLE orchestration_v2_projection_runs RENAME TO runs;
+    CREATE VIEW orchestration_v2_projection_runs AS
+    WITH RECURSIVE forever(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM forever)
+    SELECT max(x) AS ordinal, 'failed' AS status, 'z' AS completed_at, 'a' AS thread_id,
+      'b' AS run_id, '{}' AS payload_json FROM forever`);
+  await using reads = reader(state, 1000);
+  const began = performance.now();
+  const pending = pass(deps(reads));
+  // A concurrent WAL writer still succeeds. An active snapshot prevents truncation.
+  const checkpoint = () => db.query<{ busy: number }, []>("PRAGMA wal_checkpoint(TRUNCATE)").get()!.busy;
+  db.exec("CREATE TABLE writer (x INTEGER)");
+  let busy = 0;
+  while (!busy && performance.now() - began < 900) {
+    await Bun.sleep(20);
+    db.exec("INSERT INTO writer VALUES (1)");
+    busy = checkpoint();
+  }
+  db.exec("INSERT INTO writer VALUES (2)");
+  expect((await pending).status.problem).toBe("T3 state too slow");
+  expect(performance.now() - began).toBeLessThan(3000);
+  expect(busy).toBe(1);
+  expect(checkpoint()).toBe(0);
+  expect(json("wake-status.json").problem).toBe("T3 state too slow");
+  expect(posts()).toHaveLength(1);
+});
+
 test("a slow read leaves the relaunch warning and holds every lookup for ten minutes", async () => {
   let reads = 0;
   const slow = () => { reads++; throw Error("T3 state too slow"); };
