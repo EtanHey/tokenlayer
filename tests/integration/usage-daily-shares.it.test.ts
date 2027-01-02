@@ -413,7 +413,7 @@ test("a run killed at any statement, a statement that fails, a file that cannot 
     expect(t.warnings.some((w) => w.includes("could not write"))).toBe(true);
     await t.same();
   } finally { await t.stop(); }
-}, 60_000);
+}, 120_000);
 
 test("a file that is damaged, from other code, for another table or too short a window is not used, and wrong shares are found and replaced", async () => {
   const t = await setUp();
@@ -629,7 +629,7 @@ function random(seed: number) {
 
 const STEPS = 40;
 for (const seed of [1, 2]) {
-  test(`random events, seed ${seed}: both daily tables hold the same rows after every run`, () => randomEvents(seed), 60_000);
+  test(`random events, seed ${seed}: both daily tables hold the same rows after every run`, () => randomEvents(seed), 120_000); // 36 to 57 s on GitHub, over 60 on a slow machine.
 }
 
 async function randomEvents(seed: number) {

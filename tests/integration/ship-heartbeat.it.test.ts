@@ -161,7 +161,7 @@ describe.skipIf(!clickhouseBinary())("ship heartbeat â†’ real local ClickHouse â
     expect(failing("m1")).toBe("skip");
     await insertBeats("m4", Array(15).fill("file_errors"));
     expect(failing("m4", { TOKENLAYER_M4_HOST: "h2-unreachable.invalid" })).toBe("skip");
-  });
+  }, 30_000); // ssh looks the invented name up for real; once the test took over 5 s on GitHub.
 });
 
 traceFileTiming(import.meta.path);
