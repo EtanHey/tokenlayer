@@ -70,7 +70,8 @@ After a real 429, T3 itself starts no delegated child on that account until the 
 message. Restarting T3 frees such a child within a second. The job counts these children apart (`held`), so they are no
 fault in the live check; one that has not started when the announced time is over is.
 
-On the M4, two fresh weekly readings at least four minutes apart at 0% trigger a “reset landed, clock not started”
+The M4 checks Codex and both Antigravity pools (Gemini and Claude/GPT) for idle weeks. Direct Claude accounts are excluded.
+Two fresh weekly readings at least four minutes apart at 0% trigger a “reset landed, clock not started”
 inbox line if both lack a reset or the reset moves with the readings about seven days ahead.
 The job remembers each pool in `wake-clocks.json` and reminds orc every two hours while the week remains idle, leaving the first message to orc.
 
