@@ -1,10 +1,7 @@
-// The page frame's script (src/dashboard/shell.js), run in <head> order in a vm: what it leaves in the address for the
-// real reader of it (overview.js), and the saved sidebar state. The DOM here holds only what the two scripts touch.
+// The shell cleans legacy links and restores sidebar state before the page is drawn.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
-import { overviewSource } from "../../src/dashboard/overview-source";
-import { viewFor } from "../../src/dashboard/page";
 
 const source = (name: string) => readFileSync(`src/dashboard/${name}`, "utf8");
 
@@ -28,16 +25,10 @@ function element(dataset: Record<string, string> = {}) {
   };
 }
 
-/** Open an address: shell.js in <head> before there is a body, then (`read`) the page's own scripts. */
+/** Run the shell in the document head before there is a body. */
 function open(link: string, opts: { storage?: () => Pick<Storage, "getItem" | "setItem">; rail?: boolean } = {}) {
   let url = new URL(link, "https://dash.test");
-  const html = element(), rail = element(), ready: (() => void)[] = [], moves: string[] = [], reads: string[] = [];
-  const view = viewFor(url.pathname);
-  // The two pickers' buttons, as the old Usage limits page had them.
-  const segments = [
-    ...["usual", "pace"].map(view => ({ id: "forecast-view", el: element({ view }) })),
-    ...["1h", "3h", "6h", "24h", "7d"].map(window => ({ id: "burn-window", el: element({ window }) })),
-  ];
+  const html = element(), rail = element(), ready: (() => void)[] = [], moves: string[] = [];
   const elements = new Map<string, ReturnType<typeof element>>();
   const document: Record<string, unknown> = {
     documentElement: html,
@@ -48,16 +39,12 @@ function open(link: string, opts: { storage?: () => Pick<Storage, "getItem" | "s
       return elements.get(id);
     },
     querySelector: () => element(),
-    querySelectorAll: (selector: string) => segments.filter((s) => selector === `#${s.id} button`).map((s) => s.el),
   };
   const context = createContext({
-    document, URL, URLSearchParams, Response, AbortController, clearTimeout, setInterval() {}, scrollTo() {}, addEventListener() {},
-    setTimeout: () => 0, // the picker's "taking longer" and give-up timers: no read here is ever answered
+    document, URL, URLSearchParams, addEventListener() {},
     location: { get pathname() { return url.pathname; }, get search() { return url.search; }, get hash() { return url.hash; },
       replace: (to: string) => { moves.push(to); } },
     history: { scrollRestoration: "auto", replaceState: (_state: unknown, _title: string, to: string) => { url = new URL(to, url); } },
-    ResizeObserver: class { observe() {} }, MutationObserver: class { observe() {} },
-    fetch: (path: string) => { reads.push(path); return new Promise(() => {}); },
   });
   Object.defineProperty(context, "localStorage", { get: opts.storage ?? (() => ({ getItem: () => null, setItem() {} })) });
   runInContext(source("shell.js"), context);
@@ -65,30 +52,16 @@ function open(link: string, opts: { storage?: () => Pick<Storage, "getItem" | "s
     html, rail, moves,
     address: () => url.pathname + url.search + url.hash,
     ready: () => { for (const run of ready) run(); },
-    /** What the page's own reader makes of the address: the pressed prediction, the lookback, and the read it sends. */
-    read: () => {
-      document.body = { dataset: { page: view } };
-      runInContext(source("span-picker.js"), context);
-      runInContext(overviewSource(source("overview.js")), context);
-      return { reads, pressed: segments.filter((s) => s.el.getAttribute("aria-pressed") === "true").map((s) => s.el.dataset.view ?? s.el.dataset.window) };
-    },
   };
 }
 
 test("an old #limits link keeps the prediction and lookback it carries", () => {
   const p = open("/?forecast=pace&pace=24h#limits");
-  const { reads, pressed } = p.read();
-  expect(reads).toContain("/api/overview?window=24h"); // the page asks for the 24 h recent pace, not the default's 3 h
-  expect(pressed).toEqual(["pace", "24h"]);
   expect(p.address()).toBe("/?forecast=pace&pace=24h"); // only the fragment went
 });
 
-test("an old #limits link without a choice opens the usual week at a clean address", () => {
+test("an old #limits link without a choice leaves a clean address", () => {
   const p = open("/#limits");
-  expect(p.address()).toBe("/");
-  const { reads, pressed } = p.read();
-  expect(reads).toContain("/api/overview?window=3h");
-  expect(pressed).toEqual(["usual", "3h"]);
   expect(p.address()).toBe("/");
 });
 

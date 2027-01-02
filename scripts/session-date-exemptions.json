@@ -439,7 +439,7 @@
   },
   {
     "path": "tests/dashboard/meter-proofs.test.ts",
-    "sha256": "8fcc5358551e594d5724d7008d3f3f1b10f2faa48ef87465b56a242a4d39968c",
+    "sha256": "30825e424705611fdb88b66c9693e67bdbc5c75944de0203193b6d021a6d4537",
     "classification": "pure synthetic meter clock",
     "reason": "Pinned deterministic in-memory meter arithmetic and VM fixtures; no ClickHouse, session_events, ship pipeline or real event writes. The reference clock is independent of wall time; the audit reruns this test at +5 years."
   }

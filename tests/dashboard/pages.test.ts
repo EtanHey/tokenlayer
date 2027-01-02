@@ -1,4 +1,3 @@
-import { overviewSource } from "../../src/dashboard/overview-source";
 // V2-NAV: every sidebar item is a real page with its own URL, the Tokenlayer name goes home from every page, the
 // old one-page anchors land on their pages.
 import { expect, test } from "bun:test";
@@ -84,8 +83,8 @@ test("old one-page anchors move to their pages; any other address is left alone"
 // ghost from landing/logos/kiro.svg (byte-identical to kiro.dev/icon.svg), so a retyped or swapped path fails here.
 test("every lab wears BrainBar's mark: exact paths, viewBoxes, fill rules and logo colours; no external fetch", () => {
   const context: any = createContext({ Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, isFinite });
-  runInContext(overviewSource(readFileSync("src/dashboard/overview.js", "utf8")), context);
-  const { markSvg, MARKS } = context.TL;
+  runInContext(readFileSync("src/dashboard/marks.js", "utf8"), context);
+  const { markSvg, MARKS } = context.TLMarks;
   const sha = (d: string) => createHash("sha256").update(d).digest("hex").slice(0, 16);
   const want: Record<string, [string, string, string]> = { // viewBox, fill rule, path hash
     claude: ["0 0 256 257", "nonzero", "e30df8236d015012"], codex: ["100 100 411 411", "evenodd", "78046aa9c64d9f1c"],
@@ -120,11 +119,7 @@ test("every lab wears BrainBar's mark: exact paths, viewBoxes, fill rules and lo
   expect(markSvg("unknown-lab")).toContain("<rect"); // a neutral glyph, never an invented brand mark
 });
 
-test("Antigravity is the lab name and Gemini names only its model pool", () => {
-  const overview = overviewSource(readFileSync("src/dashboard/overview.js", "utf8"));
-  const pool = '"gemini", "Gemini models"';
-  expect(overview).toContain(pool);
-  expect(overview.replace(pool, "")).not.toMatch(/gemini/i);
+test("the vendor names, page and styles do not call Antigravity Gemini", () => {
   for (const file of ["src/dashboard/vendors.ts", "src/dashboard/page.ts", "src/dashboard/app.css"])
     expect(readFileSync(file, "utf8")).not.toMatch(/gemini/i);
 });

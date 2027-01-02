@@ -6,21 +6,8 @@ import { createHash } from 'node:crypto';
 const root = resolve(import.meta.dir, '..');
 const out = resolve(process.argv[2] ?? 'docs.local/meter-mutations.json');
 const tests = ['tests/dashboard/meter-proofs.test.ts'];
-const vendor = 'src/dashboard/overview.js', claude = 'src/usage/claude-meter.ts';
+const claude = 'src/usage/claude-meter.ts';
 const mutants: [string, string, string, string][] = [
- ['vendor-reset-boundary', vendor, 'const reset = ms(w.resets_at);\n    if (Number.isFinite(reset) && reset <= now)', 'const reset = ms(w.resets_at);\n    if (Number.isFinite(reset) && reset < now)'],
- ['vendor-one-window-only', vendor, 'reset + (Math.floor((now - reset) / length) + 1) * length', 'reset + length'],
- ['vendor-roll-ceil', vendor, 'Math.floor((now - reset) / length)', 'Math.ceil((now - reset) / length)'],
- ['vendor-week-for-every-window', vendor, 'const next = length > 0 ?', 'const next = (length = 7 * D) > 0 ?'],
- ['vendor-no-refill', vendor, 'return { pct: 0, state: "inferred-full"', 'return { pct: 100, state: "inferred-full"'],
- ['vendor-stale-before-reset', vendor, 'const reset = ms(w.resets_at);\n    if (Number.isFinite(reset) && reset <= now)', 'const reset = ms(w.resets_at);\n    if (!lab.stale && Number.isFinite(reset) && reset <= now)'],
- ['vendor-unclamped', vendor, 'Math.max(0, Math.min(100, w.pct))', 'w.pct'],
- ['vendor-unknown-guessed-week', vendor, ': { weekly: 7 * D, daily: D }[w.window] || (w.kind === "weekly" ? 7 * D : null)', ': 7 * D'],
- ['vendor-allowance-old-reset', vendor, 'pct: m.pct, reset_at: m.state === "inferred-full" ? m.reset_at : w.resets_at ?? null', 'pct: m.pct, reset_at: w.resets_at ?? null'],
- ['vendor-inference-labelled-measured', vendor, 'state: "inferred-full", basis: "inferred"', 'state: "inferred-full", basis: "measured"'],
- ['vendor-inferred-binds', vendor, 'const measured = limits.filter((l) => l.m.state === "fresh" && l.m.basis === "measured");', 'const measured = limits;'],
- ['vendor-future-inferred', vendor, 'Number.isFinite(observed) && observed > now + MIN', 'false'],
- ['vendor-future-no-skew', vendor, 'observed > now + MIN) return', 'observed > now) return'],
  ['claude-reset-boundary', claude, 'selected.reset <= now', 'selected.reset < now'],
  ['claude-drop-week-roll', claude, '(Math.floor((now-selected.reset!)/WEEK)+1)*WEEK', 'Math.floor((now-selected.reset!)/WEEK)*WEEK'],
  ['claude-one-week-only', claude, '(Math.floor((now-selected.reset!)/WEEK)+1)*WEEK', 'WEEK'],
@@ -35,7 +22,7 @@ const mutants: [string, string, string, string][] = [
  ['summary-full-count-reversed', claude, 'known.filter(a=>a.left_pct===100)', 'known.filter(a=>a.left_pct===0)'],
 ];
 const hash = (p: string) => createHash('sha256').update(readFileSync(join(root, p))).digest('hex');
-const pins = Object.fromEntries([vendor, claude, ...tests].map(p => [p, hash(p)]));
+const pins = Object.fromEntries([claude, ...tests].map(p => [p, hash(p)]));
 const scratchParent = join(root, 'docs.local', 'meter-mutation-scratch');
 mkdirSync(scratchParent, { recursive: true });
 const scratch = mkdtempSync(join(scratchParent, 'run-'));
@@ -70,9 +57,7 @@ try {
   if (original.split(before).length !== 2) throw Error('mutation anchor must match exactly once: ' + id);
   // One mutation at a time, restoring even if the test invocation fails.
   try {
-   // Assignment to a const would test a crash, so explicitly make this one binding mutable in the isolated copy.
-   const source = id === 'vendor-week-for-every-window' ? original.replace('const length = n ?', 'let length = n ?') : original;
-   writeFileSync(join(scratch, path), source.replace(before, after));
+   writeFileSync(join(scratch, path), original.replace(before, after));
    const r = await run();
    const status = r.errors || r.pass + r.fail !== baseline.pass ? 'ERROR' : r.exit !== 0 && r.fail > 0 ? 'KILLED' : r.exit === 0 ? 'SURVIVED' : 'ERROR';
    receipt.results.push({ id, path, status, exit: r.exit, pass: r.pass, fail: r.fail, failed_tests: r.failed_tests });
