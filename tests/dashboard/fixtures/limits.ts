@@ -41,14 +41,7 @@ export const SCENES = {
 } satisfies Record<string, Scene>;
 export type SceneName = keyof typeof SCENES;
 
-const israel = (t: number, o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", hourCycle: "h23", ...o }).format(t);
-const hourAt = (t: number) => Number(israel(t, { hour: "2-digit" }));
-/** A fixed point to say weekdays and hours from: the last Saturday, 17:00 in Israel, with no clock change in the page's two weeks. */
-export const SATURDAY = (() => {
-  let t = Math.floor(Date.now() / H) * H;
-  while (israel(t, { weekday: "short" }) !== "Sat" || hourAt(t) !== 17 || hourAt(t - 7 * 24 * H) !== 17 || hourAt(t + 14 * 24 * H) !== 17) t -= H;
-  return t;
-})();
+export { SATURDAY } from "./saturday";
 
 export const EMAILS = { a: "north@harbor.example", b: "south@lantern.example", c: "east@mill.example", codex: "north@harbor.example", cursor: "west@quarry.example" };
 /** The week's use, heavier by day than by night, as a share of the use between two times. */
