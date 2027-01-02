@@ -262,10 +262,9 @@
    * still a project, also when a new week has replaced the only answer with it. */
   const met = new Set();
   const known = (name) => met.has(name) || [...held.values()].some(({ a }) => a?.rows.some((r) => r.project === name)) && !!met.add(name);
-  /** Whether the range behind the day has its answer of now. A copy kept from before may be older than a project. */
-  const rangeRead = () => { const e = of(rangeKey()); return !!e.a && e.asked > 0 && !e.running && !e.failed && (rangeKey() !== "week" || e.a.from === thisMonday()); };
-  /** Whether enough is read to say that a name is nobody's. A day alone is not: a project can rest for a day. */
-  const judged = () => !!shown() && (chosen.day === null || rangeRead());
+  /** Whether enough is read to say that a name is nobody's: the range has an answer of now, whether a day is shown or not. A day
+   * alone is not enough, a project can rest for a day; nor is a copy kept from before, which may be older than the project. */
+  const judged = () => { const e = of(rangeKey()); return !!shown() && !!e.a && !e.running && !e.failed && Date.now() - e.asked < goodFor(e, week, now()); };
   /** The project the page shows alone, or null for all. A name from the address counts once an answer knows it. */
   const project = () => chosen.project !== null && (known(chosen.project) || !judged()) ? chosen.project : null;
   /** The range in words, as the title says it and the way back to it. */
@@ -728,7 +727,8 @@
     plot.classList.toggle("opening", want !== null);
   }
   let busy = false; // a Refresh, or the first question, is out: the minute's own questions turn no icon
-  /** A name in the address that no answer knows: all projects, and the address says so too. Where a day alone cannot tell, its range is asked. */
+  /** A name in the address that no answer knows: all projects, and the address says so too. Until its range can tell, that is asked,
+   * and by the page's minute again. */
   function judge() {
     if (chosen.project === null || known(chosen.project)) return;
     if (judged()) { set("project", null); address(); }
@@ -774,6 +774,7 @@
   /** The page's minute: its clock moves on, whether or not an answer comes. */
   const minute = () => {
     if (document.hidden) return;
+    judge();
     tell();
     const e = of(key());
     if (!e.running && Date.now() - e.asked >= good(e)) void ask(key(), false);
