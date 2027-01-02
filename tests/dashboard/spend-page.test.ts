@@ -33,13 +33,45 @@ test("the same totals, projects, models and prices as /api/spend for every range
     expect([query, status, a.from, a.to, a.first_day]).toEqual([query, 200, b.from, b.to, b.first_day]);
     expect(a.total.tokens).toBeGreaterThan(1000 * M);
     expect(a.total).toEqual({ tokens: b.total.tokens, cost: b.total.cost, unpriced_tokens: b.total.unpriced_tokens });
-    expect(a.rows).toEqual(b.rows.map(({ project, tokens, cost, unpriced_tokens, agents, locations, families }: any) => ({ project, tokens, cost, unpriced_tokens, agents, locations, families })));
+    expect(a.rows.map(({ parts, costs, ...row }) => row)).toEqual(b.rows.map(({ project, tokens, cost, unpriced_tokens, agents, locations, families }: any) => ({ project, tokens, cost, unpriced_tokens, agents, locations, families })));
     expect(a.models).toEqual(b.models.map(({ key, family, tokens, cost, unpriced_tokens }: any) => ({ key, family, tokens, cost, unpriced_tokens })));
     expect(a.prices).toEqual(b.prices);
     // Its bars add up to its total, however wide they are.
     expect(a.periods.reduce((n, p) => n + p.tokens, 0)).toBe(b.total.tokens);
     if (old !== "30d") expect(a.periods.map((p) => [p.start, p.tokens])).toEqual(b.periods.map((p: any) => [p.start, p.tokens]));
   }
+});
+
+test("a chosen project's bars, agents, places, models and prices each add up to its row, and all projects together to the page", async () => {
+  const d = dashboard(), sum = (o: object) => Object.values(o).reduce((n, x) => n + x, 0);
+  for (const query of ["", "?span=30d", "?span=90d", "?span=all", `?week=${week(1)}`]) {
+    const { a } = await d.get(query), page = plain(TL.usable(a)), before = JSON.stringify(page), bars = a.periods.map(() => 0);
+    for (const row of page.rows) {
+      const one = plain(TL.scope(page, { project: row.project })), total = (key: string) => one.periods.reduce((all: any, p: any) => { for (const [k, n] of Object.entries(p[key])) all[k] = (all[k] ?? 0) + Number(n); return all; }, {});
+      expect([query, row.project, one.periods.reduce((n: number, p: any) => n + p.tokens, 0), one.total]).toEqual([query, row.project, row.tokens, { tokens: row.tokens, cost: row.cost, unpriced_tokens: row.unpriced_tokens }]);
+      expect([total("agents"), total("locations")]).toEqual([row.agents, row.locations]);
+      const families: Record<string, number> = {};
+      for (const m of one.models) families[m.family] = (families[m.family] ?? 0) + m.tokens;
+      expect([families, one.models.reduce((n: number, m: any) => n + m.tokens, 0)]).toEqual([row.families, row.tokens]);
+      expect(Object.fromEntries(one.models.map((m: any) => [m.key, m.tokens]))).toEqual(total("models"));
+      expect(Math.abs(one.models.reduce((n: number, m: any) => n + (m.cost ?? 0), 0) - (row.cost ?? 0))).toBeLessThan(0.05); // each is rounded to its cent
+      expect(one.models.reduce((n: number, m: any) => n + m.unpriced_tokens, 0)).toBe(row.unpriced_tokens);
+      for (const p of one.periods) expect([sum(p.agents), sum(p.locations), sum(p.models)]).toEqual([p.tokens, p.tokens, p.tokens]);
+      one.periods.forEach((p: any, i: number) => { bars[i]! += p.tokens; });
+      expect(one.rows).toEqual(page.rows);
+    }
+    expect(bars).toEqual(a.periods.map((p) => p.tokens));
+    // Choosing and leaving changes nothing of the page's own answer.
+    expect([JSON.stringify(page), TL.scope(page, { project: null }) !== undefined]).toEqual([before, true]);
+  }
+});
+
+test("copies of one project, a name with a slash or a quote, and a project that is not in these days", async () => {
+  const odd = `a/b "c" 'd' & <e>`, rows = [usage(MONDAY, "golems", "claude-code", "claude-opus-5-5", 100), usage(MONDAY, "golems.wt", "codex-cli", "gpt-6.1-sol", 20), usage(TODAY, "golems-slot2", "claude-code", "claude-opus-5-5", 3), usage(TODAY, odd, "claude-code", "", 7)];
+  const a = plain(TL.usable((await dashboard({ rows }).get()).a)), one = (project: string) => plain(TL.scope(a, { project }));
+  expect([one("golems").total.tokens, one("golems").periods.map((p: any) => p.tokens).filter(Boolean), one("golems").periods[0].agents]).toEqual([123, [120, 3], { claude: 100, codex: 20 }]);
+  expect([one(odd).total, one(odd).models]).toEqual([{ tokens: 7, cost: null, unpriced_tokens: 7 }, [{ key: "", family: "other", tokens: 7, cost: null, unpriced_tokens: 7 }]]);
+  expect([one("nowhere").total, TL.facts(one("nowhere"), false)].map(plain)).toMatchObject([{ tokens: 0, cost: null, unpriced_tokens: 0 }, { big: "No tokens", none: true }]);
 });
 
 test("30 days are 30 calendar days in Israel, today included, one bar each; 90 are 90, by week", async () => {
@@ -66,7 +98,7 @@ for (const [name, change] of [["spring", CHANGES[0]], ["autumn", CHANGES[1]]] as
 test("only what the page draws leaves the server: no counts of messages, no sessions, no client", async () => {
   const { a } = await dashboard().get();
   expect(Object.keys(a).sort()).toEqual(["at", "bucket", "first_day", "from", "late", "models", "periods", "prices", "rows", "to", "total", "unchanged"]);
-  expect(Object.keys(a.rows[0]!).sort()).toEqual(["agents", "cost", "families", "locations", "project", "tokens", "unpriced_tokens"]);
+  expect(Object.keys(a.rows[0]!).sort()).toEqual(["agents", "cost", "costs", "families", "locations", "parts", "project", "tokens", "unpriced_tokens"]);
   expect(JSON.stringify(a)).not.toMatch(/messages|session|t3-stamped|codex-cli|machine/);
 });
 
@@ -255,14 +287,16 @@ test("the page takes a whole answer and its own copy of it, and no part of a bro
     ["less than none", (x) => { x.rows[0].tokens = -1; }], ["no bars", (x) => { x.periods = []; }], ["bars out of order", (x) => x.periods.reverse()], ["no models", (x) => delete x.models],
     ["a price page that is no web page", (x) => { x.prices[0].url = "javascript:alert(1)"; }], ["a Mac it does not know", (x) => { x.late = [{ mac: "x", heard: null }]; }], ["a project without a name", (x) => { x.rows[0].project = null; }],
     ["a bar without its agents", (x) => { x.periods[0].agents = {}; }], ["a bar with too few places", (x) => { x.periods[0].locations.terminal -= 1000; }], ["a bar with a model too many", (x) => { x.periods[0].models.more = 5; }],
-    ["a project without its parts", (x) => { x.rows[0].families = {}; }],
+    ["a project without its parts", (x) => { x.rows[0].families = {}; }], ["a project of an older answer", (x) => { delete x.rows[0].parts; }], ["a part that lost a bar", (x) => { x.rows[0].parts[0].bars.pop(); }],
+    ["a part on a bar that is not there", (x) => { x.rows[0].parts[0].bars[0][0] = 99; }], ["a part of another agent", (x) => { x.rows[0].parts[0].agent = "antigravity"; }], ["a project without its prices", (x) => { x.rows[0].costs = []; }],
     ["one token of two", (x) => { Object.assign(x.periods[0], { tokens: 2, agents: { claude: 1 }, locations: { t3: 2 }, models: { a: 2 } }); }],
     ["one token of no agent", (x) => { Object.assign(x.periods[0], { tokens: 1, agents: {}, locations: { t3: 1 }, models: { a: 1 } }); }]];
   for (const [what, brk] of broken) { const x = plain(a); brk(x); expect([what, TL.usable(x)]).toEqual([what, null]); }
   for (const x of [null, 1, "", [], { error: "Spend source unavailable" }]) expect(TL.usable(x)).toBeNull();
   // Parts it has no name for are unknown ones, never a class of the answer's choosing.
   const odd = plain(a);
-  Object.assign(odd.rows[0], { tokens: 13, agents: { claude: 5, '" onload=': 7, grok: 1 }, locations: { moon: 13 }, families: { opus: 13 } });
+  Object.assign(odd.rows[0], { tokens: 13, agents: { claude: 5, '" onload=': 7, grok: 1 }, locations: { moon: 13 }, families: { opus: 13 }, costs: [["claude-opus-5-5", 1]],
+    parts: [["claude", 5], ['" onload=', 7], ["grok", 1]].map(([agent, n]) => ({ agent, location: "moon", model: "claude-opus-5-5", bars: [[0, n]] })) });
   Object.assign(odd.periods[0], { tokens: 7, agents: { claude: 7 }, locations: { t3: 7 }, models: JSON.parse('{"__proto__": 3, "constructor": 4}') });
   const read = plain(TL.usable(odd));
   expect([read.rows[0].agents, read.rows[0].locations]).toEqual([{ claude: 5, other: 8 }, { unknown: 13 }]);
@@ -324,5 +358,9 @@ test("small projects wait behind a button: those with a hundredth of the total s
     const { rows: on, rest } = TL.arrange(few, all);
     expect([on.length, on.slice(-3).map((r: any) => r.project), on[0].tokens, rest.length, rest.some((r: any) => names.includes(r.project))]).toEqual([all ? 24 : 11, names, 1000, 13, false]);
   }
+  // A small project that was chosen stays in the list, in its place, and is not counted among those held back.
+  const kept = TL.arrange(few, false, "p15");
+  expect([kept.rows.map((r: any) => r.project).slice(7), kept.rest.length, kept.rest.some((r: any) => r.project === "p15")]).toEqual([["p7", "p15", ...names], 12, false]);
+  expect(TL.arrange(few, false, "p2").rows).toHaveLength(11);
   expect(history(TODAY, 1).some((r) => r.project === LONG_NAME)).toBe(true);
 });

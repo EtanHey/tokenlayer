@@ -1146,6 +1146,18 @@ spendTest("no words touch and nothing moves sideways, from 360 to 1920 px, in ev
       }
       for (const key of ["ArrowDown", "End"]) { await spendKey("list", key); await check(`${scene} ${width} project ${key}`, true); }
       await spendKey("list", "Escape");
+      // One project alone, the one with the longest name too: the list stays where it is in every split.
+      for (const name of scene === "none" ? [] : ["harbour", LONG_NAME]) {
+        for (const by of ["agent", "location", "model"]) {
+          await shared.evaluate(`scrollTo(0, 0); document.querySelector('#by [data-by="${by}"]').click(); true`);
+          const top = () => shared.evaluate(`Math.round(document.getElementById("list").getBoundingClientRect().top + scrollY)`) as Promise<number>, was = await top(), at = `${scene} ${width} ${name.slice(0, 9)} by ${by}`;
+          await shared.evaluate(`document.getElementById("p-${await spendRow(name)}").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 })); true`);
+          await spendKey("list", "End"); await shared.evaluate(`document.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); scrollTo(0, 0); true`).catch(() => {});
+          await check(at, true);
+          if (await top() !== was) wrong.push(`${at}: the list moves by ${await top() - was} px`);
+          await shared.evaluate(`document.getElementById("whole").click(); true`);
+        }
+      }
       await shared.evaluate("scrollTo(0, 0); true"); // the last project was scrolled to; the ruler lies over what scrolls under it
       if ((await spendRead()).earlier) { await press("#earlier"); await spendSees((m) => m.now && m.blank === 0); await twoFrames(); await check(`${scene} ${width} a week back`); await press("#to-now"); }
     }
@@ -1210,6 +1222,189 @@ spendTest("other days slide in for a pointer, and are just there by keyboard and
   await shared.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
   try { expect(await moving(1)).toBe(0); } finally { await shared.send("Emulation.setEmulatedMedia", { features: [] }); }
 });
+
+// ---------- one project alone, on the same page ----------
+/** What a choice changes: the chosen row, the way back, and how high the bars stand (px) with their tokens as the keyboard reads them. */
+const SPEND_ONE = `JSON.stringify((() => { const $ = (id) => document.getElementById(id), rows = [...document.querySelectorAll("#list [data-i]")]; if (!$("whole")) return {};
+  return { title: $("h-total").textContent, big: document.querySelector(".left").innerText.replace(/\\s+/g, " ").trim(), whole: !$("whole").hidden, chosen: rows.filter((r) => r.getAttribute("aria-selected") === "true").map((r) => r.querySelector(".name").textContent), project: new URLSearchParams(location.search).get("project"),
+    tall: [...document.querySelectorAll("#plot g:has(> .part)")].map((g) => Math.round(g.getBoundingClientRect().height)), list: Math.round($("list").getBoundingClientRect().top + scrollY), key: [...document.querySelectorAll("#key li")].map((e) => e.innerText), busy: $("refresh-now").getAttribute("aria-busy") === "true", empty: document.querySelector("#plot .soft")?.textContent ?? null }; })())`;
+type SpendOne = { title: string; big: string; whole: boolean; chosen: string[]; project: string | null; tall: number[]; list: number; key: string[]; busy: boolean; empty: string | null };
+const spendOne = (ok: (m: SpendOne) => boolean) => until(shared, SPEND_ONE, (m) => !!m.title && ok(m)) as Promise<SpendOne>;
+const spendRow = (name: string) => shared.evaluate(`[...document.querySelectorAll("#list [data-i]")].findIndex((r) => r.querySelector(".name").textContent === ${JSON.stringify(name)})`) as Promise<number>;
+async function spendClick(name: string) {
+  const r = JSON.parse(await shared.evaluate(`JSON.stringify(document.getElementById("p-${await spendRow(name)}").getBoundingClientRect())`)), at = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  await shared.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at });
+  for (const type of ["mousePressed", "mouseReleased"]) await shared.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
+}
+
+spendTest("a click on a project shows that one alone, in every split, with no question; another click, All projects and Escape lead on and out", async (s) => {
+  await shared.goto(s.url);
+  const all = await spendSees((x) => x.rows.length > 0), before = await spendOne(() => true);
+  const { rows } = await (await fetch(s.url.replace("/spend", "/api/spend-page"))).json() as { rows: { project: string; tokens: number; parts: { bars: [number, number][] }[] }[] };
+  const asked = s.state.asked.length, big = (name: string) => all.rows.find(([n]) => n === name)![1] + " tokens";
+  await spendClick("orchard");
+  const one = await spendOne((x) => x.whole);
+  expect(one).toMatchObject({ title: "orchard", big: big("orchard"), chosen: ["orchard"], project: "orchard", list: before.list });
+  // Today's reading of a row is still there, and the list is the one it was.
+  expect(await spendRead()).toMatchObject({ rows: all.rows, more: all.more, row: expect.stringMatching(/^orchard\n/), cost: expect.stringContaining(all.rows.find(([n]) => n === "orchard")![2]!), wide: 0 });
+  // Its bars, as the page reads them out, are its parts in the answer.
+  await spendKey("plot", "Home");
+  for (let i = 0; i < 4; i++) {
+    const want = rows.find((r) => r.project === "orchard")!.parts.reduce((n, p) => n + p.bars.reduce((m, [bar, x]) => m + (bar === i ? x : 0), 0), 0), said = (await spendRead()).val!.split("\n")[0]!;
+    expect([i, Math.abs(Number(said.split(" ")[0]) * (said.includes("B") ? 1000 : 1) * 1e6 / want - 1) < 0.08]).toEqual([i, true]);
+    await spendKey("plot", "ArrowRight");
+  }
+  await spendKey("plot", "Escape"); // the hand only
+  expect(await spendOne(() => true)).toMatchObject({ title: "orchard" });
+  for (const [by, part] of [["model", "GPT"], ["location", "In T3"]] as const) {
+    await press(`#by [data-by="${by}"]`);
+    expect(await spendOne((x) => x.key.some((k) => k.startsWith(part)))).toMatchObject({ title: "orchard", big: big("orchard"), list: expect.any(Number) });
+  }
+  await press('#by [data-by="agent"]');
+  await spendClick("lighthouse");
+  expect(await spendOne((x) => x.title === "lighthouse")).toMatchObject({ big: big("lighthouse"), chosen: ["lighthouse"], list: before.list });
+  // Out in three ways, each time to the page as it was.
+  const out = async () => { expect(await spendOne((x) => !x.whole && String(x.tall) === String(before.tall))).toMatchObject({ ...before, project: null, chosen: [] }); expect(await spendRead()).toMatchObject({ big: all.big, cost: all.cost, key: all.key, rows: all.rows, labels: all.labels }); };
+  await spendClick("lighthouse"); await out();
+  await spendClick("Other folders");
+  expect(await spendOne((x) => x.whole)).toMatchObject({ title: "Other folders", project: "(other)", big: big("Other folders") });
+  await press("#whole"); await out();
+  await spendClick("harbour"); await spendOne((x) => x.whole);
+  await keyPress(shared, "Escape", 27); await out();
+  expect(await shared.evaluate(`document.getElementById("list").matches(":focus-visible")`)).toBe(false); // no ring around the list after a mouse
+  expect(s.state.asked).toHaveLength(asked);
+});
+
+spendTest("the address holds the project: a reload, a link, Back and Forward, and names that are odd or unknown", async (s) => {
+  const { history, usage } = await import("./fixtures/spend"), odd = `a/b "c" 'd' & <i>e`;
+  s.store.rows = [...history(spendToday, 30), usage(spendDay(0), odd, "claude-code", "claude-opus-5-5", 40e9), usage(spendDay(-7), "only-last-week", "codex-cli", "gpt-6.1-sol", 5e9)];
+  await shared.goto(s.url);
+  await spendSees((m) => m.rows.length > 0);
+  await press('#by [data-by="model"]');
+  await spendClick(odd);
+  expect(await spendOne((x) => x.whole)).toMatchObject({ title: odd, project: odd, chosen: [odd], big: "40.0 B tokens" });
+  await spendClick("harbour");
+  await spendOne((x) => x.title === "harbour");
+  const link = await shared.evaluate("location.href") as string;
+  await shared.evaluate("history.back(); true");
+  expect(await spendOne((x) => x.title === odd)).toMatchObject({ chosen: [odd], project: odd });
+  await shared.evaluate("history.back(); true");
+  expect(await spendOne((x) => !x.whole)).toMatchObject({ title: "This week", chosen: [], project: null });
+  await shared.evaluate("history.go(2); true");
+  expect(await spendOne((x) => x.title === "harbour")).toMatchObject({ chosen: ["harbour"] });
+  await shared.goto(link); // from the kept copy, with the answer still out
+  expect(await spendRead()).toMatchObject({ title: "harbour", by: "Model" });
+  await shared.evaluate("localStorage.clear(); true");
+  await shared.goto(s.url + "?project=" + encodeURIComponent(odd)); // and with nothing kept
+  expect(await spendOne((x) => x.chosen.length > 0 && !x.busy)).toMatchObject({ title: odd, chosen: [odd] });
+  for (const name of ["nobody", "toString", ""]) {
+    await shared.goto(s.url + "?span=30d&project=" + name);
+    expect(await spendOne((x) => x.key.length > 0 && !x.busy && x.project === null)).toMatchObject({ title: "Last 30 days", whole: false, chosen: [] });
+  }
+  // A step to another week stays where it was when Back leads to it.
+  await shared.goto(s.url);
+  await spendSees((m) => m.rows.length > 0);
+  await press("#earlier");
+  await spendSees((m) => m.title === "Last week" && m.rows.length > 0);
+  await spendClick("only-last-week");
+  expect(await spendOne((x) => x.whole)).toMatchObject({ title: "only-last-week", big: "5.0 B tokens" });
+  // It has nothing this week: that is said, and the project stays.
+  await press("#to-now");
+  expect(await spendOne((x) => x.big === "No tokens")).toMatchObject({ title: "only-last-week", whole: true, chosen: [], tall: [], empty: "No tokens recorded", project: "only-last-week" });
+  await press('#span [data-value="30d"]');
+  expect(await spendOne((x) => x.tall.length === 1)).toMatchObject({ title: "only-last-week", big: "5.0 B tokens", chosen: ["only-last-week"] });
+  await shared.evaluate("history.back(); true");
+  expect(await spendOne((x) => !x.whole)).toMatchObject({ title: "Last week", project: null });
+});
+
+spendTest("a saved link with a split of no known name opens the page by agent", async (s) => {
+  for (const by of ["toString", "constructor", "x"]) {
+    await shared.goto(s.url + "?by=" + by);
+    expect(await spendSees((m) => m.rows.length > 0)).toMatchObject({ by: "Agent", title: "This week" });
+  }
+});
+
+spendTest("a project by keyboard, and a small one from behind the button, which stays in the list", async (s) => {
+  await shared.goto(s.url);
+  const m = await spendSees((x) => x.rows.length > 0);
+  await twoFrames();
+  await shared.evaluate(`document.getElementById("list").focus(); true`);
+  await spendKey("list", "ArrowDown"); await spendKey("list", "ArrowDown");
+  await keyPress(shared, "Enter", 13);
+  expect(await spendOne((x) => x.whole)).toMatchObject({ title: m.rows[1]![0]!, chosen: [m.rows[1]![0]!] });
+  await spendKey("list", "ArrowDown"); await spendKey("list", " ");
+  expect(await spendOne((x) => x.title === m.rows[2]![0])).toMatchObject({ chosen: [m.rows[2]![0]!] });
+  // The prices first, then the choice.
+  await shared.evaluate(`document.getElementById("money").focus(); document.getElementById("money").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 })); true`);
+  if ((await spendRead()).panel === null) await shared.evaluate(`document.getElementById("money").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 })); true`);
+  await spendSees((x) => x.panel !== null);
+  await keyPress(shared, "Escape", 27);
+  expect(await spendSees((x) => x.panel === null)).toMatchObject({ title: m.rows[2]![0]! });
+  await keyPress(shared, "Escape", 27);
+  expect(await spendOne((x) => !x.whole)).toMatchObject({ title: "This week", chosen: [] });
+  await press("#more");
+  const long = await spendSees((x) => x.more === "Show fewer"), small = long.rows.map(([n]) => n!).find((n) => !m.rows.some(([x]) => x === n))!;
+  await spendKey("list", "Home");
+  await shared.evaluate(`document.getElementById("p-${await spendRow(small)}").click(); true`);
+  await spendOne((x) => x.title === small);
+  await press("#more");
+  const few = await spendSees((x) => x.more !== "Show fewer");
+  expect([few.rows.length, few.rows.some(([n]) => n === small), few.title]).toEqual([m.rows.length + 1, true, small]);
+  await shared.evaluate(`document.getElementById("whole").focus(); document.getElementById("whole").click(); true`);
+  expect(await spendSees((x) => x.title === "This week")).toMatchObject({ focus: "list" });
+});
+
+spendTest("the bars go to their new heights from where they stand, also in the middle of a move; by keyboard and with less motion they are there", async (s) => {
+  await shared.goto(s.url);
+  await spendSees((m) => m.rows.length > 0);
+  // The page's own clock for the motion, moved by hand.
+  const at = (ms: number) => shared.evaluate(`window.moved = ${ms}; true`), tall = async () => (JSON.parse(await shared.evaluate(SPEND_ONE)) as SpendOne).tall;
+  await shared.evaluate(`window.moved = 0; performance.now = () => window.moved; true`);
+  const click = async (name: string, detail = 1) => shared.evaluate(`document.getElementById("p-${await spendRow(name)}").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: ${detail} })); true`);
+  const all = await tall(), near = (x: number[], y: number[]) => x.length === y.length && x.every((n, i) => Math.abs(n - y[i]!) <= 2);
+  await click("orchard", 0);
+  const orchard = await tall(); // by keyboard: at once
+  await click("lighthouse", 0);
+  const lighthouse = await tall();
+  await keyPress(shared, "Escape", 27);
+  expect([near(await tall(), all), near(orchard, all), near(orchard, lighthouse)]).toEqual([true, false, false]);
+  await click("orchard");
+  expect(near(await tall(), all)).toBe(true); // its own parts, still as high as the bars were
+  await at(60); await twoFrames();
+  const half = await tall();
+  expect([near(half, all), near(half, orchard)]).toEqual([false, false]);
+  await click("lighthouse");
+  expect(near(await tall(), half)).toBe(true); // from there on, no jump
+  await at(300); await twoFrames();
+  expect(near(await tall(), lighthouse)).toBe(true);
+  await shared.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  try { await click("orchard"); expect(near(await tall(), orchard)).toBe(true); } finally { await shared.send("Emulation.setEmulatedMedia", { features: [] }); }
+});
+
+spendTest("a finger chooses with a tap and reads with it, and sees what it chose; a second tap leaves", async (s) => {
+  await shared.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  try {
+    await shared.goto(s.url);
+    const m = await spendSees((x) => x.rows.length > 0), last = m.rows.at(-3)![0]!;
+    const tap = async (name: string) => {
+      const i = await spendRow(name);
+      await shared.evaluate(`document.getElementById("p-${i}").scrollIntoView({ block: "center" }); true`);
+      const r = JSON.parse(await shared.evaluate(`JSON.stringify(document.getElementById("p-${i}").getBoundingClientRect())`));
+      await shared.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: r.x + 60, y: r.y + 14 }] });
+      await shared.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    await shared.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 500, deviceScaleFactor: 1, mobile: true });
+    await twoFrames();
+    await tap(last);
+    expect(await spendOne((x) => x.whole)).toMatchObject({ title: last, chosen: [last] });
+    expect((await spendRead()).row).toStartWith(last);
+    await until(shared, `JSON.stringify({ y: Math.round(document.getElementById("h-total").getBoundingClientRect().top) })`, (v) => v.y >= 38 && v.y < 120);
+    expect(JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll("#projects-view button")].filter((b) => !b.closest("[hidden]")).map((b) => [b.id || b.textContent, b.getBoundingClientRect()]).filter(([, r]) => r.height < 44 || r.width < 44).map(([n]) => n))`))).toEqual([]);
+    await tap(last);
+    expect(await spendOne((x) => !x.whole)).toMatchObject({ title: "This week" });
+    expect((await spendRead()).row).toBeNull();
+  } finally { await shared.send("Emulation.setTouchEmulationEnabled", { enabled: false }); }
+}, { width: 390 });
 
 // ---------- the Usage limits page of today (limits.js), over invented readings (fixtures/limits.ts) ----------
 /** One origin over a dashboard that can be swapped for another scene; `hold` keeps the next answers back until it is let go. */

@@ -59,6 +59,23 @@
   const whole = (x, ...ways) => { for (const way of ways) if (sum(Object.values(way), Number) !== x.tokens) bad(); return x; };
   // Model ids are any words at all, "__proto__" too: no prototype.
   const ids = (o) => { const out = Object.create(null); for (const [k, n] of Object.entries(o)) out[k] = count(n); return out; };
+  /** A project's smallest parts, and its models' prices. However they are split they make its row, or the answer is a broken one. */
+  function inside(r, row, bars, family) {
+    const named = (v, by) => Object.keys(split({ [text(v)]: 0 }, by))[0];
+    const costs = r.costs.map(([id, cost]) => [text(id), cost === null ? null : count(cost)]), price = new Map(costs);
+    const parts = r.parts.map((p) => ({ agent: named(p.agent, "agent"), location: named(p.location, "location"), model: text(p.model), bars: p.bars.map(([i, n]) => [Number.isInteger(i) && i >= 0 && i < bars ? i : bad(), count(n)]) }));
+    const sums = { agents: {}, locations: {}, families: {} };
+    let unpriced = 0;
+    for (const p of parts) {
+      const n = sum(p.bars, ([, x]) => x);
+      if (!price.has(p.model)) bad();
+      if (price.get(p.model) === null) unpriced += n;
+      for (const [way, k] of [["agents", p.agent], ["locations", p.location], ["families", family(p.model)]]) sums[way][k] = (sums[way][k] ?? 0) + n;
+    }
+    for (const way of Object.keys(sums)) for (const k of Object.keys({ ...sums[way], ...row[way] })) if ((sums[way][k] ?? 0) !== (row[way][k] ?? 0)) bad();
+    if (unpriced !== row.unpriced_tokens) bad();
+    return { ...row, costs, parts };
+  }
   /** A copy of the answer with only what this page draws; null when any of it is missing or not a value it can have, so a
    * half answer never reaches the page. */
   function usable(a) {
@@ -66,7 +83,8 @@
       const models = a.models.map((m) => ({ key: text(m.key), family: SPLITS.model.some(([k]) => k === m.family) ? m.family : "other", ...money(m) }));
       const periods = a.periods.map((p) => ({ start: day(p.start), end: day(p.end), from: day(p.from), in_progress: flag(p.in_progress), before_records: flag(p.before_records), future: flag(p.future),
         tokens: count(p.tokens), uncovered: p.uncovered.filter((k) => SPLITS.agent.some(([x]) => x === k)), agents: split(p.agents, "agent"), locations: split(p.locations, "location"), models: ids(p.models) }));
-      const rows = a.rows.map((r) => ({ project: text(r.project), ...money(r), agents: split(r.agents, "agent"), locations: split(r.locations, "location"), families: split(r.families, "model") }));
+      const families = new Map(models.map((m) => [m.key, m.family])), family = (id) => families.get(id) ?? "other";
+      const rows = a.rows.map((r) => inside(r, { project: text(r.project), ...money(r), agents: split(r.agents, "agent"), locations: split(r.locations, "location"), families: split(r.families, "model") }, periods.length, family));
       for (const p of periods) whole(p, p.agents, p.locations, p.models);
       for (const r of rows) whole(r, r.agents, r.locations, r.families);
       if (!periods.length || periods.length > 1000 || periods.some((p, i) => i && p.start <= periods[i - 1].start) || !Object.values(BARS).includes(a.bucket)) bad();
@@ -75,6 +93,23 @@
         unchanged: a.unchanged === null ? null : time(a.unchanged), total: money(a.total), models, periods, rows,
         prices: a.prices.map((p) => ({ vendor: text(p.vendor), url: /^https:\/\//.test(p.url) ? p.url : bad(), checked: day(p.checked) })) };
     } catch { return null; }
+  }
+  /** The answer narrowed to what was chosen: its total, its bars and its models are then that project's alone, and its list
+   * stays whole. Nothing chosen: the answer itself. Each filter is one field, so another one can stand beside this. */
+  function scope(a, { project }) {
+    if (project === null) return a;
+    const row = a.rows.find((r) => r.project === project), add = (o, k, n) => { o[k] = (o[k] ?? 0) + n; };
+    const periods = a.periods.map((p) => ({ ...p, tokens: 0, agents: {}, locations: {}, models: Object.create(null) }));
+    const tokens = new Map(), families = new Map(a.models.map((m) => [m.key, m.family]));
+    for (const p of row ? row.parts : []) for (const [i, n] of p.bars) {
+      const bar = periods[i];
+      bar.tokens += n;
+      add(bar.agents, p.agent, n); add(bar.locations, p.location, n); add(bar.models, p.model, n);
+      tokens.set(p.model, (tokens.get(p.model) ?? 0) + n);
+    }
+    const models = (row ? row.costs : []).map(([key, cost]) => { const n = tokens.get(key) ?? 0; return { key, family: families.get(key) ?? "other", tokens: n, cost, unpriced_tokens: cost === null ? n : 0 }; });
+    const total = row ? { tokens: row.tokens, cost: row.cost, unpriced_tokens: row.unpriced_tokens } : { tokens: 0, cost: null, unpriced_tokens: 0 };
+    return { ...a, project, total, models, periods };
   }
   /** The bars of a range nothing is known of yet, where its days are certain. */
   function empty(span, week, now) {
@@ -120,22 +155,24 @@
   function facts(a, failed) {
     if (!a) return { big: failed ? "No reading" : "", unit: "", none: true, cost: "" };
     if (!a.first_day || a.to < a.first_day) return { big: "No record", unit: "", none: true, cost: "", note: a.first_day ? `The first one is of ${dm(a.first_day)} ${a.first_day.slice(0, 4)}` : "" };
-    if (!a.total.tokens) return a.late.length || a.periods.some((p) => p.uncovered.length) ? { big: "None recorded", unit: "", none: true, cost: "" } : { big: "0", unit: "tokens", cost: "" };
+    if (!a.total.tokens) return a.late.length || a.periods.some((p) => p.uncovered.length) ? { big: "None recorded", unit: "", none: true, cost: "" } : a.project === undefined ? { big: "0", unit: "tokens", cost: "" } : { big: "No tokens", unit: "", none: true, cost: "" };
     return { big: tok(a.total.tokens), unit: "tokens", cost: a.total.cost === null ? "No price yet" : `${usd(a.total.cost, a.total.unpriced_tokens)} at API prices` };
   }
   /** The list as it stands, and `rest`, the projects behind "Show … smaller". On the page from the start are those with a
-   * hundredth of the total, at least 8, at most 25. Tokens without a project of their own always stand, below the projects. */
-  function arrange(a, all) {
+   * hundredth of the total, at least 8, at most 25. Tokens without a project of their own always stand, below the projects.
+   * `stay`: one that stands too, however small it is. */
+  function arrange(a, all, stay = null) {
     const none = (r) => Object.hasOwn(NAMES, r.project), real = a.rows.filter((r) => !none(r));
     const n = Math.min(25, Math.max(8, real.filter((r) => r.tokens >= a.total.tokens / 100).length));
-    return { rows: [...all ? real : real.slice(0, n), ...a.rows.filter(none)], rest: real.slice(n) };
+    const held = (r, i) => i >= n && r.project !== stay;
+    return { rows: [...all ? real : real.filter((r, i) => !held(r, i)), ...a.rows.filter(none)], rest: real.filter(held) };
   }
   /** Whether the numbers are from before: a question for new ones failed, they are minutes old, or their "today" is yesterday. */
   const stale = (a, week, failed, now) => !!failed || !!a && !week && (now - a.at > LATE || a.to !== today(now));
   /** How long an answer is good for, from when it was asked for: a minute, or not at all once its last day is not today any
    * more; a closed week as long as the server has it (src/limits/earlier.ts), whose days settle three days after its end. */
   const goodFor = (e, week, now) => !week ? e.a && e.a.to !== today(now) ? 0 : 55e3 : e.failed || !e.a ? 55e3 : now - midnight(plus(week, 7)) < 3 * DAY ? 10 * 60e3 : DAY;
-  root.TLSpend = { usable, empty, tok, usd, share, nice, today, mondayOf, plus, clock, title, said, without, doubt, facts, arrange, stale, goodFor, split3 };
+  root.TLSpend = { usable, scope, empty, tok, usd, share, nice, today, mondayOf, plus, clock, title, said, without, doubt, facts, arrange, stale, goodFor, split3 };
   if (typeof document === "undefined" || !document.getElementById?.("projects")) return;
 
   // ---------- the page ----------
@@ -144,12 +181,13 @@
   const ICON = {
     warn: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2 14.5 13.5h-13z"/><path d="M8 6.5v3.2M8 11.6v.1" stroke-linecap="round"/></svg>',
     clock: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 4.6V8l2.2 1.4"/></svg>',
+    back: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>',
     open: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3.5 6 4.5 4.5L12.5 6"/></svg>',
   };
   const put = (node, words) => { if (node.textContent !== words) node.textContent = words; };
   /** Puts new markup in place only when it is new, so what the pointer or the focus is on stays. */
   const fill = (node, html) => { if (node.drawn !== html) { node.drawn = html; node.innerHTML = html; return true; } return false; };
-  $("cards").innerHTML = `<article class="card pool" id="card-total" aria-labelledby="h-total"><div class="facts"><div class="title"><h2 id="h-total"></h2></div>
+  $("cards").innerHTML = `<article class="card pool" id="card-total" aria-labelledby="h-total"><div class="facts"><div class="title"><h2 id="h-total"></h2><button type="button" class="whole" id="whole" hidden>${ICON.back}All projects</button></div>
 <p class="left"><b id="big"></b><span id="unit"></span></p>
 <p class="note"><button type="button" class="accts" id="money" aria-expanded="false" aria-controls="prices" hidden><span></span>${ICON.open}</button><span id="note"></span></p>
 <div class="pop" id="prices" role="group" aria-label="Tokens and price of each model"><div class="models"></div><p></p></div>
@@ -161,12 +199,20 @@
 <button type="button" class="more" id="more" aria-expanded="false" aria-controls="list" hidden><span></span> <span class="quiet"></span></button><div class="val" id="row-val" hidden></div></section>`;
   const box = $("projects"), plot = $("plot"), list = $("list"), rowVal = $("row-val");
 
-  const query = new URLSearchParams(location.search), asks = query.get("spend") ?? query.get("span");
   let skew = 0; // how far this device's clock is off, when that is minutes
   const now = () => Date.now() + skew, thisMonday = () => mondayOf(today(now()));
   /** What stands on the page: a range that ends today, or (`week`, its Monday) one closed week. `by`: how it is split. */
-  let span = Object.hasOwn(BARS, asks) ? asks : "week", week = asks === "lastweek" ? plus(thisMonday(), -7) : null;
-  let by = { app: "agent", location: "location", model: "model" }[query.get("by")] ?? "agent", all = false;
+  let span = "week", week = null, by = "agent", all = false;
+  /** What the page is narrowed to: a project, by its name in the answer, or null. */
+  const chosen = { project: null }, SPLIT = { app: "agent", location: "location", model: "model" };
+  function readAddress() {
+    const q = new URLSearchParams(location.search), asks = q.get("spend") ?? q.get("span"), split = q.get("by");
+    span = Object.hasOwn(BARS, asks) ? asks : "week";
+    week = asks === "lastweek" ? plus(thisMonday(), -7) : null;
+    by = Object.hasOwn(SPLIT, split) ? SPLIT[split] : "agent";
+    chosen.project = q.get("project");
+  }
+  readAddress();
   const key = () => week ?? span;
   /** Of each range and week: `a`, its last good answer; `failed`, whether the last question got no new one; and its questions. */
   const held = new Map();
@@ -174,12 +220,38 @@
   /** The answer on the page. Last Monday's "week" is not this week any more. */
   const shown = () => { const { a } = of(key()); return a && key() === "week" && a.from !== thisMonday() ? null : a; };
 
+  /** Whether any answer here has this project: one without tokens in the days on the page is still a project. */
+  const known = (name) => [...held.values()].some(({ a }) => a?.rows.some((r) => r.project === name));
+  /** The project the page shows alone, or null for all. A name from the address counts once an answer knows it. */
+  const project = () => chosen.project !== null && (!shown() || known(chosen.project)) ? chosen.project : null;
+  /** What the first card draws: the shown answer, narrowed to what was chosen. */
+  let view = null;
+
   // ---------- the bars ----------
   const TOP = 24, FOOT = 8, pen = document.createElement("canvas").getContext("2d"); // the pen only measures words
   let bars = [], bucket = "day", family = () => "other";
   /** The parts of the whole range, most tokens first: [key, name, tokens]. The legend's order, and that of every list of parts. */
-  let ranked = [];
-  const rank = (k) => ranked.findIndex(([x]) => x === k), inOrder = (list) => list.sort((x, y) => rank(x[0]) - rank(y[0]));
+  let ranked = [], overall = []; // `overall`: those of all projects, in whose order every project of the list is read
+  const inOrder = (list, order = ranked) => { const rank = ([k]) => order.findIndex(([x]) => x === k); return list.sort((x, y) => rank(x) - rank(y)); };
+  /** How high each bar stands, by its start. After a choice they go to their new heights from where they are, also from the middle of a move. */
+  let heights = new Map(), slide = null;
+  const SLIDE = 200;
+  function height(start, full) {
+    if (!slide || slide.key !== key()) return full;
+    const left = (1 - Math.min(1, (performance.now() - slide.at) / SLIDE)) ** 3; // fast at first, as every motion here
+    return full + ((slide.from.get(start) ?? 0) - full) * left;
+  }
+  function move(from) {
+    const mine = slide = { key: key(), from, at: performance.now() };
+    draw();
+    requestAnimationFrame(function step() {
+      if (slide !== mine) return; // another choice has taken over from here
+      const over = performance.now() - mine.at >= SLIDE;
+      if (over) slide = null;
+      draw();
+      if (!over) requestAnimationFrame(step);
+    });
+  }
   function geo() {
     const w = plot.clientWidth, h = plot.firstElementChild.clientHeight, x0 = parseFloat(getComputedStyle(plot).getPropertyValue("--gut")) || 0;
     return { w, h, x0, step: (w - x0) / Math.max(1, bars.length), base: h - FOOT };
@@ -197,7 +269,7 @@
     return s;
   }
   function draw() {
-    const a = shown(), g = geo(), font = getComputedStyle(plot), top = Math.max(0, ...bars.map((p) => p.tokens)), max = top && nice(top), k = max && (g.base - TOP) / max;
+    const a = view, g = geo(), stood = new Map(), font = getComputedStyle(plot), top = Math.max(0, ...bars.map((p) => p.tokens)), max = top && nice(top), k = max && (g.base - TOP) / max;
     const long = (words, weight, size = 13) => { pen.font = `${weight} ${size}px ${font.fontFamily}`; return pen.measureText(words).width; };
     let s = `<path class="grid" d="M${g.x0} ${TOP}H${g.w}"/><path class="edge" d="M${g.x0} ${g.base}H${g.w}"/>`, data = "", words = "";
     const band = (cls, from, n) => `<rect class="${cls}" x="${(g.x0 + from * g.step).toFixed(1)}" y="${TOP}" width="${(n * g.step).toFixed(1)}" height="${g.base - TOP}"/>`;
@@ -222,20 +294,22 @@
       else if (!each) s += `<text class="y" x="0" y="${TOP - 6}">${scale}</text>`; // no room beside the bars: its own line, at the left end
       bars.forEach((p, i) => {
         if (!p.tokens) return;
-        const mid = g.x0 + (i + 0.5) * g.step, y = g.base - p.tokens * k - 7;
-        data += `<g>${stack(mid - wide / 2, wide, g.base, k, split3(p, by, family))}</g>`;
+        const mid = g.x0 + (i + 0.5) * g.step, full = p.tokens * k, tall = height(p.start, full), y = g.base - tall - 7;
+        stood.set(p.start, tall);
+        data += `<g>${stack(mid - wide / 2, wide, g.base, k * tall / full, split3(p, by, family))}</g>`;
         if (!each && i !== hi) return;
         const n = tok(p.tokens), half = long(n, 500) / 2 + 1, x = Math.max((y < TOP + 12 ? left : g.x0) + half, Math.min(g.w - half, mid));
         words += `<text class="${i === hi ? "peak" : "soft"}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="middle">${n}</text>`;
       });
     }
+    heights = stood;
     plot.firstElementChild.innerHTML = `${s}<g class="data">${data}${words}</g>`;
     for (const x of plot.querySelectorAll(".wait:not(.still)")) x.style.animationDelay = `-${Date.now() % 1800}ms`;
     plot.setAttribute("aria-valuemax", Math.max(0, bars.length - 1));
     if (hand === null) {
       const f = facts(a, of(key()).failed);
       plot.setAttribute("aria-valuenow", Math.max(0, bars.length - 1));
-      plot.setAttribute("aria-valuetext", [$("h-total").textContent, `${f.big} ${f.unit}`.trim() || "Reading", hi >= 0 ? `most on ${said(bars[hi], bucket, false)}: ${tok(top)}` : ""].filter(Boolean).join(", "));
+      plot.setAttribute("aria-valuetext", [$("h-total").textContent, project() !== null && title(span, week, shown(), today(now())), `${f.big} ${f.unit}`.trim() || "Reading", hi >= 0 ? `most on ${said(bars[hi], bucket, false)}: ${tok(top)}` : ""].filter(Boolean).join(", "));
     }
   }
   function ruler() {
@@ -330,7 +404,7 @@
   const start = () => { const i = bars.findIndex((p) => p.in_progress); return i < 0 ? bars.length - 1 : i; };
   plot.addEventListener("focus", () => { if (plot.matches(":focus-visible") && hand === null && bars.length) setHand(start()); });
   plot.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") return setHand(null);
+    if (e.key === "Escape") { if (hand !== null) { e.stopPropagation(); setHand(null); } return; } // the hand first, then the choice
     const i = hand === null ? start() : bars.findIndex((p) => p.start === hand), step = e.shiftKey ? 7 : 1;
     const go = { ArrowLeft: i - step, ArrowDown: i - step, ArrowRight: i + step, ArrowUp: i + step, PageUp: i - 7, PageDown: i + 7, Home: 0, End: bars.length - 1 }[e.key];
     if (go === undefined || !bars.length) return;
@@ -340,8 +414,9 @@
 
   // ---------- the first card's words, and its panel ----------
   function card() {
-    const a = shown(), f = facts(a, of(key()).failed), big = $("big"), cost = $("money");
-    put($("h-total"), title(span, week, a, today(now())));
+    const a = view, f = facts(a, of(key()).failed), big = $("big"), cost = $("money"), one = project();
+    put($("h-total"), one === null ? title(span, week, a, today(now())) : projectName(one));
+    $("whole").hidden = one === null;
     big.classList.toggle("none", !!f.none);
     const [n, unit] = f.none || f.big === "0" ? [f.big, ""] : tokParts(a.total.tokens);
     fill(big, esc(n) + (unit && ` <small>${unit}</small>`));
@@ -354,10 +429,18 @@
     $("doubt").hidden = !say;
     put($("doubt").lastElementChild, say);
     for (const b of $("by").children) b.setAttribute("aria-pressed", String(b.dataset.by === by));
-    const T = a?.total.tokens ?? 0, said = ranked.filter(([, , x], i) => i < 6 && (x / T > 0.001 || i === 0)), rest = ranked.slice(said.length);
+    // A project with fewer parts keeps the room the whole legend takes, so nothing under it moves.
+    $("key").style.minHeight = "";
+    if (one !== null && a) { legend(overall, shown().total.tokens); $("key").style.minHeight = $("key").offsetHeight + "px"; }
+    legend(ranked, a?.total.tokens ?? 0);
+    if (a) pricesOf(a);
+  }
+  function legend(parts, T) {
+    const said = parts.filter(([, , x], i) => i < 6 && (x / T > 0.001 || i === 0)), rest = parts.slice(said.length);
     fill($("key"), said.map(([k, name, x]) => `<li><i class="sw k-${k}"></i>${name} <b>${tok(x)}</b>${x / T >= 0.01 ? ` ${share(x, T)}` : ""}</li>`).join("") +
       (rest.length ? `<li class="quiet">${rest.length === 1 ? rest[0][1] : `${rest.length} more ${MANY[by]}`} ${tok(sum(rest, (x) => x[2]))}</li>` : ""));
-    if (!a) return;
+  }
+  function pricesOf(a) {
     const models = [...a.models].sort((x, y) => y.tokens - x.tokens), few = models.length > 11 ? models.slice(0, 10) : models, left = models.slice(few.length), un = a.total.unpriced_tokens;
     const line = (name, m, cls = "") => `<span${cls}>${esc(name)}</span><span${cls}>${tok(m.tokens)}</span><span${m.cost === null ? ' class="quiet"' : cls}>${usd(m.cost, m.unpriced_tokens)}</span>`;
     const priced = left.filter((m) => m.cost !== null);
@@ -392,6 +475,7 @@
   });
   $("card-total").addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || !ours(e.target) || !isOpen()) return;
+    e.stopPropagation(); // the panel first, then the choice
     quiet = true;
     btn.focus({ preventScroll: true });
     quiet = false;
@@ -399,9 +483,11 @@
   });
 
   // ---------- the projects ----------
-  let row = null, lines = []; // the project being read; the rows of the list, as they stand
+  let row = null, lines = [], stay = null; // the project being read; the rows of the list, as they stand; the last one chosen from it
   function projects() {
-    const a = shown(), { rows, rest } = a ? arrange(a, all) : { rows: [], rest: [] }, most = Math.max(0, ...rows.map((r) => r.tokens));
+    const one = project();
+    if (one !== null) stay = one;
+    const a = shown(), { rows, rest } = a ? arrange(a, all, stay) : { rows: [], rest: [] }, most = Math.max(0, ...rows.map((r) => r.tokens));
     lines = rows;
     const html = !a ? of(key()).failed ? '<p class="empty">The projects could not be read.</p>' : '<div class="project"><span class="blank"></span></div>'.repeat(6)
       : !rows.length ? `<p class="empty">${facts(a).big === "No record" ? "No project on record." : "No project with tokens in these days."}</p>`
@@ -409,6 +495,13 @@
           split3(r, by, family).map(([k, , x]) => [k, x / most * 100]).filter(([, x], j, on) => x > 0.1 || on.length === 1).map(([k, x]) => `<i class="k-${k}" data-w="${x.toFixed(2)}"></i>`).join("") +
           `</span><span class="n">${tok(r.tokens)}</span><span class="c${r.cost === null ? " quiet" : ""}">${usd(r.cost, r.unpriced_tokens)}</span></div>`).join("");
     if (fill(list, html)) for (const x of list.querySelectorAll(".track i")) x.style.width = x.dataset.w + "%"; // the page allows no style in markup
+    // On the rows that stand: their colours can change, and what is under the pointer stays.
+    for (const el of list.querySelectorAll("[data-i]")) {
+      const on = one !== null && rows[el.dataset.i].project === one;
+      el.classList.toggle("chosen", on);
+      el.setAttribute("aria-selected", String(on));
+    }
+    list.classList.toggle("narrowed", !!list.querySelector(".chosen"));
     $("more").hidden = !rest.length;
     $("more").setAttribute("aria-expanded", String(all));
     put($("more").firstElementChild, all ? "Show fewer" : `Show ${rest.length} smaller ${rest.length === 1 ? "project" : "projects"}`);
@@ -417,15 +510,13 @@
   }
   function point(i, px) {
     const el = i < 0 ? null : $("p-" + i), r = lines[i];
-    list.querySelector(".on")?.setAttribute("aria-selected", "false");
     list.querySelector(".on")?.classList.remove("on");
     rowVal.hidden = !el || !r;
     if (rowVal.hidden) { row = null; list.removeAttribute("aria-activedescendant"); return; }
     row = { project: r.project, px };
     el.classList.add("on");
-    el.setAttribute("aria-selected", "true");
     list.setAttribute("aria-activedescendant", el.id);
-    fill(rowVal, esc(projectName(r.project)) + parted(inOrder(split3(r, by, family)).map(([k, name, n]) => [k, name, tok(n), share(n, r.tokens)])) + (r.unpriced_tokens ? `<small>${tok(r.unpriced_tokens)} have no price yet</small>` : ""));
+    fill(rowVal, esc(projectName(r.project)) + parted(inOrder(split3(r, by, family), overall).map(([k, name, n]) => [k, name, tok(n), share(n, r.tokens)])) + (r.unpriced_tokens ? `<small>${tok(r.unpriced_tokens)} have no price yet</small>` : ""));
     const home = $("rows"), y = list.offsetTop + el.offsetTop, down = y + el.offsetHeight + 4, tall = rowVal.offsetHeight;
     // Below its project; above it where the window ends too soon.
     const up = home.getBoundingClientRect().top + down + tall > innerHeight && y - tall - 4 > -home.offsetTop;
@@ -436,18 +527,29 @@
   const px = (e) => e.clientX - $("rows").getBoundingClientRect().left + 14;
   list.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse") point(at(e), px(e)); });
   list.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") point(-1); });
-  list.addEventListener("click", (e) => point(at(e), px(e)));
-  list.addEventListener("blur", () => point(-1));
+  list.addEventListener("click", (e) => {
+    const i = at(e);
+    point(i, px(e));
+    if (!lines[i]) return;
+    choose(lines[i].project, e.detail > 0);
+    if (e.pointerType === "touch" && project() === null) point(-1); // the second tap puts everything back
+  });
+  list.addEventListener("blur", () => { pressedList = false; point(-1); });
+  let pressedList = false; // a press brought the focus here, not the keyboard
+  list.addEventListener("pointerdown", () => { pressedList = true; });
   list.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") pressedList = false;
+    else if (pressedList) list.blur(); // or the key would put a ring around the whole list
     const last = list.querySelectorAll("[data-i]").length - 1, i = row ? Number(list.querySelector(".on")?.dataset.i ?? -1) : -1;
-    if (e.key === "Escape") return point(-1);
+    if (e.key === "Escape") return point(-1); // and on to the page, which takes the choice off
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (lines[i]) choose(lines[i].project, false); return; }
     const go = { ArrowDown: i + 1, ArrowUp: i < 0 ? last : i - 1, Home: 0, End: last }[e.key];
     if (go === undefined || last < 0) return;
     e.preventDefault();
     point(Math.max(0, Math.min(last, go)));
     list.querySelector(".on")?.scrollIntoView({ block: "nearest" });
   });
-  $("more").addEventListener("click", () => { all = !all; point(-1); projects(); });
+  $("more").addEventListener("click", () => { all = !all; stay = null; point(-1); projects(); });
   document.addEventListener("pointerdown", (e) => {
     if (touch && e.pointerType === "touch" && e.pointerId !== touch.id && !e.isPrimary) return; // a second finger while the first one reads
     if (!e.target.closest(".plot")) setHand(null);
@@ -474,14 +576,19 @@
     $("earlier").setAttribute("aria-disabled", String(span !== "week" || !first || (week ?? thisMonday()) <= mondayOf(first)));
   }
   function paint() {
-    const a = shown(), was = hand;
-    bars = a ? a.periods : empty(span, week, today(now()));
+    const a = shown(), was = hand, one = project();
+    view = a && scope(a, { project: one });
+    bars = view ? view.periods : empty(span, week, today(now()));
     bucket = BARS[span];
     const families = new Map(a?.models.map((m) => [m.key, m.family]));
     family = (id) => families.get(id) ?? "other";
-    const totals = new Map();
-    for (const r of a ? a.rows : []) for (const [k, name, n] of split3(r, by, family)) totals.set(k, [k, name, (totals.get(k)?.[2] ?? 0) + n]);
-    ranked = [...totals.values()].sort((x, y) => y[2] - x[2]);
+    const ranking = (rows) => {
+      const totals = new Map();
+      for (const r of rows) for (const [k, name, n] of split3(r, by, family)) totals.set(k, [k, name, (totals.get(k)?.[2] ?? 0) + n]);
+      return [...totals.values()].sort((x, y) => y[2] - x[2]);
+    };
+    overall = ranking(a ? a.rows : []);
+    ranked = a && one !== null ? ranking(a.rows.filter((r) => r.project === one)) : overall;
     for (const b of $("span").children) b.setAttribute("aria-pressed", String(b.dataset.value === span));
     $("to-now").hidden = !week;
     $("later").setAttribute("aria-disabled", String(!week));
@@ -524,7 +631,12 @@
     if (turn !== e.turn) return;
     e.running = false;
     e.failed = failed;
-    if (k === key()) { busy = false; tell(); }
+    if (k === key()) {
+      busy = false;
+      // A name in the address that no answer knows: all projects, and the address says so too.
+      if (!failed && chosen.project !== null && !known(chosen.project)) { chosen.project = null; address(); }
+      tell();
+    }
     else updateEarlier();
   }
   const good = (e) => goodFor(e, week, now());
@@ -571,17 +683,42 @@
     if (e.detail && !calm()) for (const x of side ? [$("days"), plot.querySelector(".data")] : [plot.querySelector(".data")])
       x.animate([{ opacity: 0.25, transform: `translateX(${side}px)` }, { opacity: 1, transform: "none" }], { duration: 180, easing: "cubic-bezier(0.23, 1, 0.32, 1)" });
   };
-  /** The address keeps the range and the split, so a reload or a saved link opens the same ones. A step is not kept. */
-  function address() {
+  /** The address keeps the range, the split and the project, so a reload or a saved link opens the same ones. A step to another
+   * week is not in it; the browser's history has that, for its back button. */
+  function address(push) {
     const url = new URL(location.href), q = url.searchParams;
     q.delete("spend");
     if (span === "week") q.delete("span"); else q.set("span", span);
     if (by === "agent") q.delete("by"); else q.set("by", by);
-    history.replaceState(null, "", url);
+    if (chosen.project === null) q.delete("project"); else q.set("project", chosen.project);
+    if (push) history.replaceState({ week }, ""); // where Back leads, as it stands now
+    history[push ? "pushState" : "replaceState"]({ week }, "", url);
   }
+  /** One project alone; all of them again for null, and for the one that is chosen already. */
+  function choose(name, moving) {
+    const from = heights, focused = document.activeElement === $("whole"), motion = moving && !calm();
+    chosen.project = name === project() ? null : name;
+    slide = null;
+    address(true);
+    tell();
+    if (motion) move(from);
+    if (focused) list.focus({ preventScroll: true }); // the button has gone
+    // On a phone the list can fill the screen: what was chosen comes into sight.
+    if (chosen.project !== null && plot.getBoundingClientRect().top < 44) $("card-total").scrollIntoView({ block: "start", behavior: motion ? "smooth" : "instant" });
+  }
+  $("whole").addEventListener("click", (e) => choose(null, e.detail > 0));
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !e.defaultPrevented && chosen.project !== null) choose(null, false); });
+  root.addEventListener("popstate", (e) => {
+    readAddress();
+    week = e.state?.week ?? week;
+    slide = stay = null;
+    point(-1);
+    turnTo();
+  });
   function go(to, e) {
     const side = (to ?? "9") < (week ?? "9") ? -16 : 16, focused = document.activeElement === $("to-now");
     week = to;
+    stay = null;
     address();
     point(-1);
     turnTo();
@@ -598,6 +735,7 @@
     span = b.dataset.value;
     week = null;
     all = false;
+    stay = null;
     address();
     point(-1);
     turnTo();

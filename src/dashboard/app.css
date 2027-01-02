@@ -1012,6 +1012,12 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .spend .key li { display: flex; align-items: center; gap: 7px; color: var(--ink-2); white-space: nowrap; }
 .spend .key b { font-weight: 500; color: var(--ink); }
 .spend .key li.quiet { color: var(--ink-3); }
+/* One project alone: its name where the range's stood, and the way back at the end of that line. */
+.spend .pool .facts .title { align-self: stretch; }
+.spend .pool h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spend .whole { flex: none; display: flex; align-items: center; gap: 3px; margin: 0 -7px 0 auto; padding: 0 7px; height: 24px; border: 0; border-radius: 6px; background: none; color: var(--ink-2); font-size: 13px; cursor: pointer; transition: color 120ms ease, transform 120ms var(--ease-out); }
+.spend .whole svg { width: 12px; height: 12px; }
+.spend .whole:active { transform: scale(0.97); }
 .spend .pool .left b small { font-size: 0.55em; letter-spacing: -0.02em; margin-left: -0.1em; }
 .spend .pool .accts { color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .spend .pool .accts[aria-expanded="true"] { color: var(--ink); }
@@ -1044,6 +1050,14 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .spend .project .c { color: var(--ink-2); }
 .spend .project .c.quiet { color: var(--ink-3); }
 .spend .project.on::before { content: ""; position: absolute; inset: 0 -10px; border-radius: 8px; background: rgba(255, 255, 255, 0.045); pointer-events: none; }
+/* One is chosen: it keeps its colours on a ground of its own. The others step back, their words by colour and not by opacity,
+   so they stay easy to read; the one under the pointer comes forward again. */
+.spend .project[data-i] { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.spend .project :is(.name, .n, .c) { transition: color 120ms ease; }
+.spend .project .track { transition: opacity 120ms ease; }
+.spend .narrowed .project:not(.chosen, .on) :is(.name, .n, .c) { color: var(--ink-3); }
+.spend .narrowed .project:not(.chosen, .on) .track { opacity: 0.35; }
+.spend .project.chosen::before { content: ""; position: absolute; inset: 0 -10px; border-radius: 8px; background: rgba(255, 255, 255, 0.085); pointer-events: none; }
 /* Projects on their way: where their names will stand. */
 .spend .project .blank { width: 120px; height: 10px; border-radius: 3px; background: var(--ink); opacity: 0.035; animation: wait 900ms ease-in-out infinite alternate; }
 .spend .projects .empty { margin: 9px 0; }
@@ -1052,7 +1066,7 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .spend .projects .val small { display: block; font-size: 13px; font-weight: 400; color: var(--ink-2); }
 .spend .more { min-height: 34px; padding: 0 8px; margin: 2px -8px 0; border: 0; border-radius: 7px; background: none; color: var(--ink-2); font-size: 13.5px; font-variant-numeric: tabular-nums; cursor: pointer; transition: color 120ms ease, transform 140ms var(--ease-out); }
 .spend .more:active { transform: scale(0.98); }
-@media (hover: hover) and (pointer: fine) { .spend .more:hover { color: var(--ink); } }
+@media (hover: hover) and (pointer: fine) { .spend :is(.more, .whole):hover { color: var(--ink); } }
 @media (max-width: 1100px) {
   .spend .chartcol { margin-top: 16px; }
   /* The days, moved under their bars (spend.js). They no longer lie behind the arrows, so that row has its own ground. */
@@ -1074,8 +1088,10 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 /* Four ranges, Now and two arrows on one line, down to the narrowest phone. */
 @media (max-width: 420px) { .limits.agents.spend .when .seg button { padding: 0 9px; } .limits.agents.spend .when .weeks .btn { padding: 0 8px; } }
 @media (pointer: coarse) {
-  #projects-view .btn.refresh, .spend .more { min-height: 44px; }}
-@media (prefers-reduced-motion: reduce) { .spend .more:active { transform: none; } .spend .project .blank { animation: none; } }
+  #projects-view .btn.refresh, .spend .more { min-height: 44px; }
+  .spend .whole { height: 44px; margin-block: -10px; } /* a finger's size, and the line keeps its own */
+}
+@media (prefers-reduced-motion: reduce) { .spend :is(.more, .whole):active { transform: none; } .spend .project .blank { animation: none; } }
 /* ---------- Usage limits (limits.js). Scoped under .limits, so no other page changes. ---------- */
 #usage-view > .top { margin-bottom: 6px; }
 .limits { --facts: 268px; --pad: 24px; --gut: 48px; position: relative; }
