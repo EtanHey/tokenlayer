@@ -76,7 +76,7 @@ test("a nonterminating SQLite read is killed and releases its WAL snapshot", asy
     CREATE VIEW orchestration_v2_projection_runs AS
     WITH RECURSIVE forever(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM forever)
     SELECT max(x) AS ordinal, 'failed' AS status, 'z' AS completed_at, 'a' AS thread_id,
-      'b' AS run_id, '{}' AS payload_json FROM forever`);
+      'b' AS run_id, '{}' AS payload_json, 1 AS rowid, NULL AS provider_instance_id FROM forever`);
   await using reads = reader(state, 1000);
   const began = performance.now();
   const pending = pass(deps(reads));

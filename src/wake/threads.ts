@@ -59,9 +59,10 @@ function threadOf(db: Database) {
 SELECT t.title, p.title AS project, t.archived_at, t.deleted_at, t.payload_json AS payload FROM orchestration_v2_projection_threads t
 LEFT JOIN projection_projects p ON p.project_id = t.project_id WHERE t.thread_id = ?`);
   // T3's event log says the same, but T3 empties it after a while.
+  // Sort the matching receipts locally. Unary + keeps SQLite from walking the global sequence index backwards.
   const settle = db.query<{ command_type: string }, [string]>(`
 SELECT command_type FROM orchestration_command_receipts WHERE aggregate_kind = 'thread' AND aggregate_id = ?
-  AND status = 'accepted' AND command_type IN ('thread.settle', 'thread.auto-settle') ORDER BY result_sequence DESC LIMIT 1`);
+  AND status = 'accepted' AND command_type IN ('thread.settle', 'thread.auto-settle') ORDER BY +result_sequence DESC LIMIT 1`);
   /**
    * T3 settles a delegated child by itself as soon as its parent has the result, also when that result is "failed". So its
    * own settle says that the run ended, not that the work is done; anybody else's does.
@@ -99,10 +100,18 @@ SELECT command_type FROM orchestration_command_receipts WHERE aggregate_kind = '
  */
 export function stoppedThreads(path: string, since: number, only?: string): Stopped[] {
   using db = new Database(path, { readonly: true });
+  // Intersect the status index with recent rowids before fetching payloads. Every failure
+  // qualifies for the partial last-executed index, whose date follows the null flag.
   const rows = db.query<Row & { run: number; started: string | null; later: number; unstarted: number; stop: number; message: string | null; code: string | null }, Record<string, string>>(`
 WITH f AS (
-  SELECT thread_id, max(ordinal) AS ordinal FROM orchestration_v2_projection_runs
-  WHERE status = 'failed' AND completed_at >= $since ${only === undefined ? "" : "AND thread_id = $only"} GROUP BY thread_id
+  SELECT k.thread_id, max(r.ordinal) AS ordinal
+  FROM orchestration_v2_projection_threads k
+  CROSS JOIN orchestration_v2_projection_runs r ON r.thread_id = k.thread_id
+  WHERE r.status = 'failed' ${only === undefined ? "" : "AND k.thread_id = $only"}
+  AND r.rowid IN (SELECT recent.rowid FROM orchestration_v2_projection_runs recent
+    WHERE recent.thread_id = k.thread_id AND (recent.completed_at IS NULL) = 0 AND recent.completed_at >= $since
+      AND recent.status <> 'queued' AND NOT (recent.status = 'cancelled' AND json_extract(recent.payload_json, '$.startedAt') IS NULL))
+  GROUP BY k.thread_id
 )
 SELECT ${THREAD}, r.ordinal AS run, json_extract(r.payload_json, '$.startedAt') AS started,
   EXISTS (SELECT 1 FROM orchestration_v2_projection_runs l WHERE l.thread_id = r.thread_id AND l.ordinal > r.ordinal) AS later,
@@ -133,21 +142,32 @@ const NOTE = "i.type = 'system_notice' AND i.turn_item_id LIKE '%:signal:server-
  */
 export function cutThreads(path: string, previous: number, startedAt: number, only?: string): (Cut & { earlierRestart: boolean; laterRestart: boolean })[] {
   using db = new Database(path, { readonly: true });
+  // Last-executed omits cancellations without a start. Instead enumerate each thread's
+  // provider instances from the covering index, then seek by date within each (including NULL).
   const rows = db.query<Row & { run: number; earlier: number; subsequent: number; later: number; continued: number; continuation: number; stop: number; turn: string | null; asked: number }, Record<string, string>>(`
 WITH f AS (
-  SELECT r.thread_id, max(r.ordinal) AS ordinal,
+  SELECT k.thread_id, max(r.ordinal) AS ordinal,
     max(CASE WHEN json_extract(i.payload_json, '$.title') = 'Server restarted'
       AND json_extract(r.payload_json, '$.startedAt') >= $boot
       AND json_extract(r.payload_json, '$.startedAt') < r.completed_at THEN r.ordinal END) AS subsequent,
     max(CASE WHEN r.completed_at < $started AND json_extract(i.payload_json, '$.title') = 'Server restarted' THEN r.ordinal END) AS earlier
-  FROM orchestration_v2_projection_runs r
+  FROM orchestration_v2_projection_threads k
+  CROSS JOIN orchestration_v2_projection_runs r ON r.thread_id = k.thread_id
   CROSS JOIN orchestration_v2_projection_turn_items i ON i.thread_id = r.thread_id AND i.run_id = r.run_id AND ${NOTE}
-  WHERE r.status = 'cancelled' AND r.completed_at >= $previous ${only === undefined ? "" : "AND r.thread_id = $only"}
+  WHERE r.status = 'cancelled' ${only === undefined ? "" : "AND k.thread_id = $only"}
+    AND r.rowid IN (
+      SELECT recent.rowid FROM (
+        SELECT DISTINCT provider_instance_id FROM orchestration_v2_projection_runs instances
+        WHERE instances.thread_id = k.thread_id
+      ) providers
+      CROSS JOIN orchestration_v2_projection_runs recent
+      WHERE recent.thread_id = k.thread_id AND recent.provider_instance_id IS providers.provider_instance_id
+        AND (recent.completed_at IS NULL) = 0 AND recent.completed_at >= $previous)
     AND (json_extract(i.payload_json, '$.title') = 'Server shut down' OR r.completed_at >= $started
       OR (json_extract(i.payload_json, '$.title') = 'Server restarted'
         AND json_extract(r.payload_json, '$.startedAt') >= $previous
         AND json_extract(r.payload_json, '$.startedAt') < r.completed_at))
-  GROUP BY r.thread_id
+  GROUP BY k.thread_id
 )
 SELECT ${THREAD}, r.ordinal AS run, f.earlier IS r.ordinal AS earlier, f.subsequent IS r.ordinal AS subsequent,
   EXISTS (SELECT 1 FROM orchestration_v2_projection_runs l WHERE l.thread_id = r.thread_id AND l.ordinal > r.ordinal) AS later,
