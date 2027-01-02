@@ -1,4 +1,4 @@
-import { limitsSource, overviewSource } from "./overview-source";
+import { limitsSource } from "./overview-source";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
@@ -33,7 +33,7 @@ export function textBody(text: string | Uint8Array<ArrayBuffer>) {
   };
 }
 
-const assetPaths = ["/app.css", "/shell.js", "/limits.js", "/months.js", "/agents.js", "/spend.js", "/route.js", "/overview.js", "/model-families.js", "/span-picker.js"] as const;
+const assetPaths = ["/app.css", "/shell.js", "/limits.js", "/months.js", "/agents.js", "/spend.js", "/route.js", "/model-families.js", "/span-picker.js"] as const;
 type AssetPath = (typeof assetPaths)[number];
 
 function asset(raw: Uint8Array<ArrayBuffer>) {
@@ -41,7 +41,7 @@ function asset(raw: Uint8Array<ArrayBuffer>) {
   return { hash, etag: `W/"${hash}"`, body: textBody(raw) };
 }
 
-const bundled: Partial<Record<AssetPath, (source: string) => string>> = { "/overview.js": overviewSource, "/limits.js": limitsSource };
+const bundled: Partial<Record<AssetPath, (source: string) => string>> = { "/limits.js": limitsSource };
 // The running build serves a consistent snapshot, including when a deploy replaces files on disk.
 const assets = new Map(assetPaths.map(path => {
   const raw = readFileSync(new URL("." + path, import.meta.url)), bundle = bundled[path];

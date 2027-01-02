@@ -35,6 +35,10 @@ test("compresses eligible text for gzip clients, including HTML and JSON", async
   expect((await get("/api/missing", { "Accept-Encoding": "gzip" })).headers.get("Content-Encoding")).toBeNull();
 });
 
+test("the retired overview script returns 404 for a signed-in reader", async () => {
+  expect((await dashboard()("/overview.js")).status).toBe(404);
+});
+
 test("asset URL tracks the content and matching validators return a bodyless 304 after authentication", async () => {
   const get = dashboard();
   const html = await get("/spend");

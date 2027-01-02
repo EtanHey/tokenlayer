@@ -1,6 +1,5 @@
 {
   "tests/archaeology/validation.it.test.ts": "Signals a real validation child and immediately verifies its ClickHouse PID is gone.",
-  "tests/dashboard/overview-ui.test.ts": "Asserts a wall-clock deadline for the overview response.",
   "tests/dashboard/render-cleanup.test.ts": "Runs real Chrome renders in a child and checks browser scratch after process exit.",
   "tests/dashboard/tools-render.test.ts": "Drives a real Chrome child using fixed startup and UI polling windows and timed signal escalation.",
   "tests/integration/backfill-space.it.test.ts": "Compares real ClickHouse free_space and unreserved_space exactly and checks them against native statfs.",

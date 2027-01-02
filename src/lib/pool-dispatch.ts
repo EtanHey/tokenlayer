@@ -1,7 +1,5 @@
 export type DispatchAccount = {id:string; used:number; reset:number | null; enabled:boolean; cool:number | null};
-/** Confirmed fill-first in selector rank order. Inputs use hashes, never raw identities.
- * MUST stay self-contained: overviewSource injects this function via toString() into a classic browser script.
- * Keep runtime helpers/constants inside this function; imports and module-scope values will not exist there. */
+/** Confirmed fill-first in selector rank order. The Claude prediction supplies hashed account IDs. */
 export function dispatchPool(accounts: DispatchAccount[], demand: number | null, from: number, until: number) {
     const H = 3600000, D = 24 * H;
     if (demand === null || !Number.isFinite(demand) || demand < 0 || !accounts.length || until <= from) return null;

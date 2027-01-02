@@ -346,8 +346,7 @@ main { padding: 40px 48px 64px 32px; min-width: 0; }
 .collapse svg { width: 14px; height: 14px; transition: transform 200ms var(--ease-out); }
 .collapse[aria-expanded="false"] svg { transform: rotate(180deg); }
 .collapse:active { transform: scale(0.97); }
-/* One loader for the whole data region: the cards dim in place (no layout shift) and, only if the reply takes longer than
-   200 ms (overview.js adds .veil-on), a small pill says what is loading. The pill sticks near the top so a long page still shows it. */
+/* The former overview dimmed its cards in place and showed a sticky loading pill after 200 ms. */
 .busy-region { position: relative; }
 .busy-region > #limits { transition: opacity 160ms ease; }
 .busy-region[aria-busy="true"] > #limits, .busy-region.span-previous > #limits { opacity: 0.45; pointer-events: none; }

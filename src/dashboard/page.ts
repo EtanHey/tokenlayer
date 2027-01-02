@@ -70,8 +70,7 @@ const header = (title: string, meta: string, metaId = "top-meta") => `<header cl
 <h1>${title}</h1>
 <span class="meta"${metaId ? ` id="${metaId}"` : ""}>${meta}</span>
 <div class="actions"><span class="updated" id="updated">Reading…</span><button class="btn refresh" type="button" id="refresh-now" title="Refresh readings now">${REFRESH}<span class="btn-label">Refresh</span></button></div>
-</header>
-<p class="load-status" id="load-status" role="status" hidden></p>`;
+</header>`;
 
 /** A span picker: one shared segmented control (D2 .tl-seg), compact labels, the chosen one pressed. */
 const spanSeg = (id: string, label: string, field: string, spans: readonly (readonly [string, string])[], pressed: string) =>

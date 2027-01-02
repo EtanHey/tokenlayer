@@ -1,5 +1,4 @@
-// The labs' marks, one copy for every page that draws them (limits.js, overview.js): served in front of each script
-// (overview-source.ts), so a page still loads one file.
+// overview-source.ts prepends the labs' marks to limits.js so Usage limits loads them in one request.
 (function tokenlayerMarks(root) {
   "use strict";
   // Each lab's mark, drawn at the text size beside its name, the SAME marks and colours as BrainBar (BrainLayer repo):
