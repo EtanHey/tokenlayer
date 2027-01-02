@@ -114,7 +114,7 @@ test('installer output matches the base on success and after a changed pin fails
     hashes.push(new Bun.CryptoHasher('sha256').update(lines.join('\n')).digest('hex'));
   }
   expect(hashes).toEqual([
-    '64210e74010ad6cc4c03873ffa9d33bedea7840364d8ad3d4a275e8929a4f7fd',
+    'ddc56d9c9e57aa06c59ca429dd786a6dfd27972c4840a41143ecb423f6265674',
     'e7ed1be4fedce5c310f6fc419e3f8e8d3b8a499f0d650dcc2502ba22ba7d03c9',
   ]);
 });
@@ -182,7 +182,7 @@ describe('order', () => {
     expect(plan(o).find(s => s.id === 'm1-drift')!.after).toContain('m1-m4-titles');
   });
 
-  for (const name of ['hubupdate', 'agy-quota', 'forecast', 'usage-daily', 'modelcheck'])
+  for (const name of ['hubupdate', 'agy-quota', 'usage-daily', 'modelcheck'])
     test(`the M1 ${name} job follows its template after the pin and before drift reads it`, () => {
       const id = `m1-${name}`;
       expect(at(id)).toBeGreaterThan(at('m1-pin'));

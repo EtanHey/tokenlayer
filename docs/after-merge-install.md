@@ -40,7 +40,7 @@ is missing. If a retry reused the snapshot, its rollback points to the first run
 | 9 | M1 | [repo rule](repo-attribution.md) functions, schema 016 and its first fill, then 008a, 006, 009, 010a, 012 | view 006 copies the rule when it is created; the dashboard reads 016's table; prepare first-ingest storage and heartbeats before ship and ratchet-live | the rule names the repo in both T3 worktree layouts, tables and materialized views exist, 016's table is filled, view markers match and both views bind |
 | 10–11 | both | ship | before the ratchet snapshot (H1) | After the new PID passes KeepAlive (or the restarted ClickHouse answers `/ping`), the installer samples ClickHouse time and waits up to 300 s for an OK heartbeat stored strictly later, keeping the 120 s check for skipped steps. |
 | 12–14 | M1 | drain, fable, dashboard | R10 §4 B, F3/F4, D1 | KeepAlive check, saved fable request applied, `/api/burn` returns rows |
-| 15–19 | M1 | hubupdate, agy-quota, forecast if installed, usage-daily, modelcheck if installed | scheduled jobs follow the pin and [their templates](#scheduled-jobs-follow-their-templates) | drift reads `ok <job>`, launchd uses `app/current` |
+| 15–19 | M1 | hubupdate, agy-quota, retire forecast, usage-daily, modelcheck if installed | scheduled jobs follow the pin and [their templates](#scheduled-jobs-follow-their-templates) | forecast absent, remaining installed jobs match their templates and use `app/current` |
 | 20–21 | both | jev bundle | J2 | installed bundle matches the build and a run exits 0 |
 | 22–24 | both | M4 usage and title bundles, title delivery to M1, M4 usage plist | U2–U4, R9, R11 §4.3 | fresh usage and titles, Homebrew bun, no new `vp:` lines after reload |
 | 25 | M1 | ratchet-live snapshot | once both ships beat (H1/H2) | tree matches the pin, load exits 0 and each measured heartbeat age is ≤ 900 s. A skipped age is recorded as unmeasured. |
@@ -60,7 +60,7 @@ The same step creates `session_folder_days` with its view and fills it from `ses
 
 ## Scheduled jobs follow their templates
 
-Before a reload, steps 15–19, 24 and 25 check launchd every five seconds. A PID or a state of
+Before a reload or retirement, steps 15–19, 24 and 25 check launchd every five seconds. A PID or a state of
 `running` or `xpcproxy` means the job is busy, even if the previous exit was zero. They wait
 without changing files or stopping the job. The initial check and the checks during apply share
 one budget. Usage and ratchet-live use their run-check windows of 90 and 300 seconds. Agy-quota
@@ -76,13 +76,18 @@ seconds within the same budget. At the deadline it stops without marking the ste
 - `<label> could not be inspected: reload skipped` — Check that launchd can report the job's
   state or confirm that it is unregistered, then retry the installer.
 
-Steps 15–19 back up the installed plist and compare it with its template in the new pin:
+Step 17 waits up to 60 seconds for the last weekly forecast run to finish, unloads the job and moves
+its plist into this install's backup. A readable launchd list, a check in the login domain and an absent
+plist confirm retirement before drift. Retry resumes after bootout. Rollback restores the plist if moved
+and loads the job if absent. The score file, run receipts and log stay in place.
+
+Steps 15–16 and 18–19 back up the installed plist and compare it with its template in the new pin:
 
 - **It differs:** `setup.sh <job> m1` renders, lints and reloads it. Modelcheck keeps the outbox from the
-  installed plist; the other four have no value of their own to keep.
+  installed plist; the other three have no value of their own to keep.
 - **It matches:** the job is only reloaded, once per installed commit. A reload runs agy-quota and usage-daily
-  straight away (`RunAtLoad`); hubupdate, forecast and modelcheck wait for their schedule.
-- **It is not installed:** forecast and modelcheck are skipped, never created. A missing hubupdate, agy-quota or
+  straight away (`RunAtLoad`); hubupdate and modelcheck wait for their schedule.
+- **It is not installed:** modelcheck is skipped, never created. A missing hubupdate, agy-quota or
   usage-daily stops the run.
 - **The comparison gives no result for the job** (for example, another plist is malformed and stops the scan): the
   job is left alone and the run stops with `no drift result for <job>`.

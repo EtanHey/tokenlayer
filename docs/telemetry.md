@@ -86,7 +86,7 @@ and DROP are separate statements, not a transaction. `schema:apply` does not rec
   of the original JSON line. For older rows with an empty ID, use `if(event_id = '', lower(hex(SHA256(payload))), event_id)`
   in place of `event_id`.
 - **On replacing tables**, when an insert was stored but its answer was lost, the retry stores the row again
-  with a later `ingested_at`, and after a merge only that copy stays. A forecast replay then sees the reading as known
+  with a later `ingested_at`, and after a merge only that copy stays. The live history query then sees the reading as known
   later, by the retry's delay (`min(ingested_at)` in `src/forecast/history.ts`). In `session_events`, when two events of
   one session have the same time and different folders, the tie can go to the other folder. Sums, levels and resets do
   not change.

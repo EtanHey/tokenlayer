@@ -28,8 +28,6 @@ export const jobs: Record<string, Job> = {
   dashboard: { machines: ['m1'], site: { LOGINS: 'TOKENLAYER_DASHBOARD_LOGINS', ORIGIN: 'TOKENLAYER_DASHBOARD_ORIGIN' } },
   drain: { machines: ['m1'], setup: 'ship m1' },
   fable: { machines: ['m1'] },
-  // The weekly forecast backtest (docs/forecast.md). Optional until it is installed on the M1.
-  forecast: { machines: ['m1'], optional: true },
   hubupdate: { machines: ['m1'] },
   jev: { machines: ['m1', 'm4'] },
   'm4-hub-watchdog': {

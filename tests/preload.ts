@@ -18,8 +18,6 @@ for (const name of Object.keys(process.env)) if (/^RATCHET_SUITE_(BASE|CANDIDATE
 // The M1 keeps a real agy quota file in ~/.config/tokenlayer (docs/agy-quota.md). Tests never read it: they point the
 // reader at a folder that does not exist, and tests that need a reading inject one.
 process.env.TOKENLAYER_AGY_DIR ??= `/nonexistent/tokenlayer-tests-${process.pid}`;
-// The same for the weekly forecast check's score file (docs/forecast.md): tests inject scores or a temporary folder.
-process.env.TOKENLAYER_FORECAST_DIR ??= `/nonexistent/tokenlayer-tests-forecast-${process.pid}`;
 
 if (clickhouseAbsent) {
   console.error(`[tokenlayer tests] SKIPPING real-ClickHouse integration tests: ${CLICKHOUSE_SKIP_REASON}. Skipped is not passed.`);

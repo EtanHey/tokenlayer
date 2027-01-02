@@ -847,7 +847,7 @@ SETUP
     echo 'export function replaceService(label) { console.log("reload " + label) }' > "$APP/scripts/deploy/launchd.ts"
     launchctl() { [[ $1 != print ]] || printf '\\tprogram = %s/bin/job\\n' "${loaded}"; }`;
 
-for (const name of ['hubupdate', 'agy-quota', 'usage-daily', 'forecast', 'modelcheck'])
+for (const name of ['hubupdate', 'agy-quota', 'usage-daily', 'modelcheck'])
   test(`${name} is rendered from its template when that changed, only reloaded when it matches, and never kickstarted`, () => {
     const job = step(`m1-${name}`);
     expect(check(job.id, scheduled(name, 3600))).toBe(1);
@@ -865,7 +865,7 @@ for (const name of ['hubupdate', 'agy-quota', 'usage-daily', 'forecast', 'modelc
     expect(job.apply.join('\n')).not.toContain('kickstart');
   });
 
-for (const name of ['hubupdate', 'agy-quota', 'usage-daily', 'forecast', 'modelcheck'])
+for (const name of ['hubupdate', 'agy-quota', 'usage-daily', 'modelcheck'])
   test(`${name} is not reloaded while it is running, because a reload would kill that run`, () => {
     const job = step(`m1-${name}`);
     const launchd = (pid: string) => `${scheduled(name, 900)}
@@ -883,7 +883,7 @@ for (const name of ['hubupdate', 'agy-quota', 'usage-daily', 'forecast', 'modelc
       [[ $(${job.apply.join('\n')}) == 'reload com.tokenlayer.${name}' ]]`)).toBe(0);
   });
 
-for (const name of ['hubupdate', 'agy-quota', 'usage-daily', 'forecast', 'modelcheck'])
+for (const name of ['hubupdate', 'agy-quota', 'usage-daily', 'modelcheck'])
   test(`${name} is left alone and its step fails when the drift scan stops before naming any job`, () => {
     const job = step(`m1-${name}`);
     // One malformed plist makes plutil throw, so jobs.ts exits 1 without a line for any job. This job's own plist matches.
@@ -902,7 +902,7 @@ SETUP
   });
 
 test('an optional job that is not installed is skipped, never created', () => {
-  for (const name of ['forecast', 'modelcheck']) {
+  for (const name of ['modelcheck']) {
     const job = step(`m1-${name}`);
     expect(check(job.id, '', job.done)).toBe(0);
     expect(check(job.id, '')).toBe(0);

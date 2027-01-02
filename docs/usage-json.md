@@ -334,10 +334,7 @@ readers (`src/steer/quota.ts`):
 When a known reset passes without a later reading, capacity is 100% left with
 `basis: "inferred"`; the next reset advances by whole seven-day windows. This
 keeps the original observation time and does not invent a pace sample.
-With enough prior measured history, the usual-week
-and rough forecasts of `/api/overview` start full at that reset, carry inferred capacity flat to
-Now, then predict future use from historical rates. The inference never becomes
-a measured training sample; rough pace comes from the last measured episode. `/api/usage` preserves its existing used-percentage shape and
+`/api/usage` preserves its existing used-percentage shape and
 adds `basis`, `inferred`, and `left_pct` to each Claude meter. Outage snapshots
 retain the validated additive fields and remain top-level `stale: true`.
 

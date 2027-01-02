@@ -1,11 +1,9 @@
-# Usual-week forecast and its weekly check
+# Usage limits and Claude forecasts
 
-The **usual week** is the hour-of-week model from #294
-(`src/forecast/seasonal.ts`, shared with `scripts/forecast-backtest/evaluate.ts`). Each hour of the week moves the
-line by that hour's typical increase. The increase is learned only from that meter's own readings, and only from the
-same hour in at least two earlier weeks. If an hour has no such support, the line stops rather than guessing.
+The weekly scoring job has retired. The [installer](after-merge-install.md) unloads it and moves its plist
+into the install backup. It leaves the old scores, run receipts and log in place.
 
-The weekly job still writes its scores. The dashboard no longer reads them. `GET /api/overview`
+`GET /api/overview`
 keeps the shared Claude `prediction` and omits `forecast`. The server no longer handles `GET /api/vendors`. The
 Usage limits page has a forecast of its own (`src/limits/`): the pace of the last 24 hours, or of the last week when fewer
 than six of those hours count, carried ten days ahead. It has no Recent pace picker and shows no score
@@ -76,67 +74,4 @@ reported refills only. A measured zero on a waiting route cannot establish deman
 route is unknown. Missing current capacity or unknown demand leaves the date blank.
 
 Other routing states use the accounts' own paces. `GET /api/overview` then sends a rough pooled total that holds unknown slopes
-flat until the first known reset. It gives no pooled exhaustion date in that mode. A pooled usual-week forecast
-would need uncapped hourly demand to route, while the existing usual-week model predicts individual meters.
-
-## The weekly check
-
-`launchd/com.tokenlayer.forecast.plist.template` runs `src/forecast/weekly.ts` every Monday at 04:17 (M1 only,
-`Nice` 10, low-priority I/O). The job:
-
-1. Reads the last 30 days of numeric meter history from ClickHouse with SELECT only. Claude rows carry their
-   ingestion time, so each forecast uses only readings available at its origin.
-2. Replays the evaluator at every hourly origin and scores 6 h, 24 h and reset horizons per meter.
-3. Writes `~/.config/tokenlayer/forecast/scores.json` (mode 600, atomic rename) and appends one line to
-   `runs.jsonl`.
-
-The check uses the earliest stored `ingested_at` for each Claude reading. When ClickHouse merges a replay
-with the original row, only the later receipt survives. The reading can then appear to have arrived later
-than it did, never earlier. The weekly check can be slightly pessimistic because it may miss a reading
-the dashboard had at the time.
-
-The score file (version 2) holds only aggregates per meter key and horizon: eligible origins (target time passed),
-origins with an observed target, origins with a prediction, matched predictions (`n`) and their MAE, target and
-prediction coverage, and, on the paired targets where every model predicted, the hour-of-week MAE beside each recent
-pace's MAE and the best of them. Plus completed cycles. It holds no readings, no addresses and no error text. A
-version-1 file from the first draft still reads: its matched count, MAE and cycles show, and the counts it lacked read
-as unknown.
-
-A run succeeds only when the new score file is in place and its receipt line is appended to `runs.jsonl`. If any
-step fails, including that append after the file was replaced, the previous `scores.json` is put back (or the new one
-removed when there was none), `{at, ok:false, stage}` is appended when possible, and the job exits 1.
-
-`TOKENLAYER_FORECAST_DIR` overrides the directory (tests use temporary directories).
-
-## Install (M1)
-
-The job is optional in `scripts/deploy/jobs.ts`, so drift stays clean until it is installed. After the PR merges:
-
-```sh
-scripts/deploy/setup.sh pin <merge-sha> --restart com.tokenlayer.dashboard
-scripts/deploy/setup.sh forecast m1      # render, lint and load com.tokenlayer.forecast
-launchctl kickstart gui/$(id -u)/com.tokenlayer.forecast   # one run now instead of waiting for Monday
-tail -n 3 ~/.config/tokenlayer/forecast/runs.jsonl          # expect {"ok":true,"series":N}
-```
-
-The run reads 30 days and fits in memory. It needs no download and no model. Check that at least 38 GiB is free
-before pinning (`df -h ~`).
-
-## Verify
-
-- `runs.jsonl`'s last line has `"ok":true` and today's date.
-- `jq '.scored_at, (.series | keys | length)' ~/.config/tokenlayer/forecast/scores.json` prints the date and a
-  meter count. Print keys and counts only; the keys hold credential hashes, so never paste the file elsewhere.
-
-## Roll back
-
-The last line goes back to an older release, so first check whether the scheduled rollup has to stop
-([pinned installs](pinned-installs.md#roll-back)).
-
-```sh
-launchctl bootout gui/$(id -u)/com.tokenlayer.forecast
-rm ~/Library/LaunchAgents/com.tokenlayer.forecast.plist
-scripts/deploy/setup.sh use <previous-sha> --restart com.tokenlayer.dashboard
-```
-
-The score directory can stay.
+flat until the first known reset. It gives no pooled exhaustion date in that mode.

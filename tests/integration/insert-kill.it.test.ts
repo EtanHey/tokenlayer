@@ -11,7 +11,7 @@ import { claudeUseSQL } from "../../src/dashboard/tools";
 import { drainOnce } from "../../src/drain/drain";
 import { mapUsageRecord } from "../../src/drain/record";
 import { Spool } from "../../src/drain/spool";
-import { claudeSQL } from "../../src/forecast/history";
+import { claudeLiveSQL } from "../../src/forecast/history";
 import { startLocalClickHouse } from "../../src/lib/local-clickhouse";
 import { applySchema } from "../../src/lib/schema";
 import { shipOnce } from "../../src/ship/ship";
@@ -110,7 +110,7 @@ test("a batch stored twice changes no reader before a merge", async () => {
       liveQuery: LIVE_QUERY_SQL, shipperLag: shipperLagSQL(), ratchetBurn: ratchetBurnSQL(Math.trunc(now / 1000)).replace(/\s*FORMAT JSONEachRow\s*$/, ""),
       sessions: sessionsSQL(3), agentsNow: agentsNowSQL, agents: agentsSpanSQL("7d"), spend: spendSpanSQL("30d"),
       pace: paceSQL(3), paceWeek: paceSQL(168), history: historySQL, burn: burnSQL, metrics: metricsSQL("48h"), claudeUse: claudeUseSQL,
-      forecast: claudeSQL(now - 86_400_000, now + 60_000),
+      forecast: claudeLiveSQL(now - 86_400_000, now + 60_000),
     };
     const store = async () => { await ch.client.insert("proxy_usage", requests, "same"); await ch.client.insert("session_events", events, "same"); };
     const copies = async () => (await ch.client.queryJSON("SELECT (SELECT count() FROM tokenlayer.proxy_usage) AS requests, (SELECT count() FROM tokenlayer.session_events) AS events"))[0];
