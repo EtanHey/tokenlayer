@@ -219,6 +219,9 @@ function whose(r: SpendQueryRow): readonly [AgentKey, LocationKey] {
   const app = appOf(r.client);
   return app === "t3-code" ? [t3Agent(r.harness, familyOf(r.model)), t3Location(r.harness)] : CLIENT_GROUPS[app];
 }
+/** The project a row counts for. Rows written before the rollup folded worktree folders still say `cmuxlayer.wt`; they
+ * count as their repo here. */
+const projectOf = (r: SpendQueryRow) => r.project ? displayProject(foldWorktree(r.project)) : "(no folder recorded)";
 /** The first bar with tokens of each agent. */
 function countedFrom(rows: SpendQueryRow[]) {
   const first = new Map<AgentKey, string>();
@@ -276,8 +279,7 @@ export function spendAll(rows: SpendQueryRow[], meta: SpendMeta, span: SpendAllS
     const cost = price ? costOf(t, price) : 0, missing = price ? 0 : tokens;
     const app = appOf(r.client), family = familyOf(r.model), [agent, location] = whose(r);
     if (app === "t3-code" && agent === "other" && r.harness !== "kiro") unattributed_t3_tokens += tokens;
-    // Rows written before the rollup folded worktree folders still say `cmuxlayer.wt`; they count as their repo here.
-    const name = r.project ? displayProject(foldWorktree(r.project)) : "(no folder recorded)";
+    const name = projectOf(r);
     const p = projects.get(name) ?? { project: name, ...money(), messages: 0, ...splits() };
     projects.set(name, p);
     for (const m of [total, p, groupMoney(apps, app), groupMoney(families, family),
@@ -322,3 +324,31 @@ export function spendAll(rows: SpendQueryRow[], meta: SpendMeta, span: SpendAllS
   };
 }
 export type SpendAll = ReturnType<typeof spendAll>;
+
+/** What one agent used in one place with one model for a project: [which bar, tokens], for each bar that has any. */
+export type SpendPart = { agent: AgentKey; location: LocationKey; model: string; bars: [bar: number, tokens: number][] };
+/** Each project's tokens in their smallest parts, so the page can draw one project alone without asking again. They are
+ * counted by spendAll's rules over the same rows, so they add up to that project's row whichever way they are split.
+ * `costs` has the price of each of its models, null for one without a price. `starts`: the bars of spendAll, oldest first. */
+export function spendParts(rows: SpendQueryRow[], starts: string[], bucket: SpendView["bucket"]) {
+  type Part = Omit<SpendPart, "bars"> & { at: Map<number, number> };
+  const bars = new Map(starts.map((start, i) => [start, i]));
+  const projects = new Map<string, { costs: Map<string, number | null>; parts: Map<string, Part> }>();
+  for (const r of rows) {
+    const t = tokensOf(r), tokens = t.input + t.output + t.cacheRead + t.cacheWrite, bar = bars.get(bucketOf(String(r.period).slice(0, 10), bucket));
+    if (tokens <= 0 || bar === undefined) continue;
+    const name = projectOf(r), [agent, location] = whose(r), key = `${agent} ${location} ${r.model}`, price = priceFor(r.model);
+    const p = projects.get(name) ?? { costs: new Map(), parts: new Map() };
+    const part: Part = p.parts.get(key) ?? { agent, location, model: r.model, at: new Map() };
+    projects.set(name, p);
+    p.parts.set(key, part);
+    part.at.set(bar, (part.at.get(bar) ?? 0) + tokens);
+    p.costs.set(r.model, price ? (p.costs.get(r.model) ?? 0) + costOf(t, price) : null);
+  }
+  // By name: the store gives its rows in no fixed order.
+  const inOrder = <T>(m: Map<string, T>) => [...m].sort(([x], [y]) => x < y ? -1 : 1);
+  return new Map([...projects].map(([name, { costs, parts }]) => [name, {
+    costs: inOrder(costs).map(([model, cost]): [string, number | null] => [model, cost === null ? null : cents(cost)]),
+    parts: inOrder(parts).map(([, { at, ...part }]): SpendPart => ({ ...part, bars: [...at].sort((x, y) => x[0] - y[0]) })),
+  }]));
+}

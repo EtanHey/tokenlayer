@@ -1,7 +1,7 @@
 // GET /api/spend-page: what the Spend page draws, and nothing else. `?span=` is one of its four ranges, all of them ending
 // today; `?week=` with a Monday is a closed week. The counting, the split and the prices are spendAll's
 // (src/dashboard/spend.ts), so this page and /api/spend cannot disagree. A range is always whole Israel days.
-import { addDays, mondayOf, spendAll, spendDays, spendMetaSQL, spendRowsSQL, type SpendMeta, type SpendQueryRow, type SpendView } from "../dashboard/spend";
+import { addDays, mondayOf, spendAll, spendDays, spendMetaSQL, spendParts, spendRowsSQL, type SpendMeta, type SpendQueryRow, type SpendView } from "../dashboard/spend";
 import type { ClickHouse } from "../lib/clickhouse";
 import { due } from "../limits/earlier";
 import { DAY } from "../limits/project";
@@ -41,7 +41,7 @@ async function readView(store: Store, what: { span: PageSpan } | { week: string 
   if ("week" in what && view.to >= meta.today) throw Error("This week is not over yet");
   const [rows, words] = await Promise.all([ask<SpendQueryRow>(spendRowsSQL(view.from, view.to, view.bucket)),
     ask<{ machine: string; heard: unknown }>(wordsSQL)]);
-  const all = spendAll(rows, meta, span, view), open = view.to >= meta.today;
+  const all = spendAll(rows, meta, span, view), parts = spendParts(rows, all.periods.map(p => p.start), view.bucket), open = view.to >= meta.today;
   /** Macs that may still hold numbers of these days: no good word since the days' end, or for a while when today is one of them. */
   const until = open ? now - LATE : israelDayStartUtcMs(addDays(view.to, 1));
   const late = MACS.flatMap(mac => {
@@ -57,7 +57,7 @@ async function readView(store: Store, what: { span: PageSpan } | { week: string 
     periods: all.periods.map(({ start, end, from, in_progress, before_records, future, tokens, uncovered, agents, locations, models }) =>
       ({ start, end, from, in_progress, before_records, future, tokens, uncovered, agents, locations, models })),
     rows: all.rows.map(({ project, tokens, cost, unpriced_tokens, agents, locations, families }) =>
-      ({ project, tokens, cost, unpriced_tokens, agents, locations, families })),
+      ({ project, tokens, cost, unpriced_tokens, agents, locations, families, ...parts.get(project)! })),
     prices: all.prices,
   };
 }
