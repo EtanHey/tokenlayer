@@ -361,10 +361,19 @@ test("a run killed at any statement, a statement that fails, a file that cannot 
       for (let at = 0, n = 0; n >= at; at++) {
         await t.ch.insert("session_events", [line({ path: "/a.jsonl", day: d1 }), line({ path: `/k${at}.jsonl`, day: recentDay(at % 3) })]);
         n = 0;
-        t.kept.before = () => { if (killed ? n++ >= at : n++ === at) throw new Error("killed"); };
+        let hourly = false;
+        t.kept.before = sql => {
+          if (killed ? n++ >= at : n++ === at) {
+            hourly = sql.includes("usage_hourly");
+            throw new Error("killed");
+          }
+        };
         const done = await t.run().catch((err) => { expect(String(err)).toContain("killed"); });
         t.kept.before = null;
-        if (done && n > at) {
+        if (hourly) {
+          expect(done?.read.fault).toBe(true);
+          expect(t.warnings.at(-1)).toContain("usage_hourly");
+        } else if (done && n > at) {
           // It computed everything instead, and published the right rows at once.
           expect(done.read).toEqual({ mode: "full", pathsRead: null, check: "none", fault: true });
           wentOn++;

@@ -594,11 +594,18 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
       for (const s of shares ?? []) if (!s.copied) yield { ...s, machine };
     }
   }
-  await reconcileHours(ch, shares(), hourly?.sinceDay ?? minCheckDay, opts.machine, r => {
-    const m = floor.byMachine.get(r.machine);
-    const start = usesAgyLiveFloor(r) ? m?.agyLiveStartDay : m?.nonAgyLiveStartDay;
-    return !!start && r.day >= start;
-  });
+  let summary = read;
+  try {
+    await reconcileHours(ch, shares(), hourly?.sinceDay ?? minCheckDay, opts.machine, r => {
+      const m = floor.byMachine.get(r.machine);
+      const start = usesAgyLiveFloor(r) ? m?.agyLiveStartDay : m?.nonAgyLiveStartDay;
+      return !!start && r.day >= start;
+    });
+  } catch (err) {
+    // Daily writes are complete. Every run reconciles the hours even if the files have not changed.
+    summary = { ...read, fault: true };
+    opts.onWarning?.(`rollup-daily: usage_hourly will retry next run: ${err instanceof Error ? err.message : String(err)}`);
+  }
 
   return {
     mode: all ? "all" : "window",
@@ -612,7 +619,7 @@ export async function rollupDaily(ch: ClickHouse, opts: RollupOptions = {}): Pro
     lastDay: writeRes.lastDay,
     sourcePaths,
     heldGroups,
-    read,
+    read: summary,
     rows,
   };
 }
