@@ -411,6 +411,21 @@ test("a day by hour is taken whole or not at all, and one without hours is its o
   for (const [what, brk] of broken) { const x = plain(a); brk(x); expect([what, TL.usable(x)]).toEqual([what, null]); }
 });
 
+test("a day still running has all its 24 hours, also those to come: one of them missing is no answer", async () => {
+  const { a } = await dashboard({ hours: () => true }).get("?day=" + TODAY), x = plain(a);
+  expect([x.periods[23].future, x.periods[23].tokens, TL.usable(x) !== null]).toEqual([true, 0, true]);
+  x.periods.pop(); // nothing else is wrong: every sum and every place of a part still holds
+  expect(TL.usable(x)).toBeNull();
+});
+
+test("an answer is a day's only when it is all of that very day", async () => {
+  const day = week(1), d = dashboard({ hours: (x) => x !== day }), bare = plain(TL.usable((await d.get("?day=" + day)).a)), hourly = plain(TL.usable((await d.get("?day=" + addDays(day, 1))).a));
+  expect([TL.ofDay(bare, day), TL.ofDay(hourly, addDays(day, 1)), TL.ofDay(bare, addDays(day, 1)), TL.ofDay(hourly, day)]).toEqual([true, true, false, false]);
+  const wrong = (o: object, bar: object = {}) => TL.ofDay({ ...bare, ...o, periods: [{ ...bare.periods[0], ...bar }] }, day);
+  expect([wrong({}), wrong({}, { start: addDays(day, 1) }), wrong({}, { tokens: 1 }), wrong({ to: addDays(day, 1) }), wrong({ bucket: "week" })]).toEqual([true, false, false, false, false]);
+  expect(TL.ofDay({ ...bare, periods: [...bare.periods, bare.periods[0]] }, day)).toBe(false);
+});
+
 test("the words of an hour and of a day, and how long a day's answer is good for, before and after its midnight", () => {
   const hour = (h: string, o: object = {}) => TL.said({ start: `${TODAY}T${h}:00`, in_progress: false, ...o }, "hour", false);
   expect([hour("00"), hour("09"), hour("23"), hour("17", { in_progress: true })]).toEqual(["00:00 to 01:00", "09:00 to 10:00", "23:00 to 24:00", "17:00 to now"]);

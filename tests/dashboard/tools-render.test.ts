@@ -1622,7 +1622,7 @@ spendTest("the address holds the day: a reload, Back, Forward; a day without hou
   const day = spendDay(-3), { total } = await spendAnswerOf(s, "?day=" + day);
   await shared.goto(s.url + "?day=" + day);
   const bare = await spendHours((x) => x.bars === 1);
-  expect(bare).toMatchObject({ title: spendName(day), hours: [], doubt: "", stale: false });
+  expect(bare).toMatchObject({ title: spendName(day), hours: [spendName(day).replace(/ \w+$/, "")], doubt: "", stale: false }); // its name under the one bar, or it would read as an hour
   expect(bare.big).toBe(spendBig(total.tokens));
   await spendPoint(0, 1);
   expect(await spendHours((x) => x.at !== null)).toMatchObject({ at: spendName(day), pointer: "crosshair" });
@@ -1741,12 +1741,14 @@ spendTest("after a press the day's bar becomes its hours from where it stands, a
   const there = await read(), step = there.mid[1]! - there.mid[0]!;
   expect([step > 25, there.mid[23]! - there.mid[0]! > 22 * step, new Set(there.tall).size > 5]).toEqual([true, true, true]);
   await shared.evaluate(`document.getElementById("whole").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })); true`);
-  const out = await read(); // each day in its own place from the start, as high as the hour that stood there: none crosses another
+  // Only the day that was open moves, from its highest hour to its own height. The others stand at their own from the start, and fade in.
+  const out = await read(), clear = async () => JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll("#plot g:has(> .part)")].map((g) => +getComputedStyle(g).opacity))`)) as number[];
   expect(out.mid).toEqual(range.mid);
-  for (const [i, mid] of range.mid.entries()) {
-    const near = there.mid.map((x) => Math.abs(x - mid)), hour = near.indexOf(Math.min(...near));
-    expect([i, Math.abs(out.tall[i]! - there.tall[hour]!) <= 2]).toEqual([i, true]);
-  }
+  expect(out.tall.map((n, i) => Math.abs(n - (i === 1 ? Math.max(...there.tall) : range.tall[i]!)) <= 2)).toEqual([true, true, true, true]);
+  expect(await clear()).toEqual([0.25, 1, 0.25, 0.25]);
+  await shared.evaluate("window.moved = 360; true"); await twoFrames();
+  const half = await read(), some = await clear();
+  expect([half.tall[1]! < out.tall[1]!, half.tall[1]! > range.tall[1]!, some[0]! > 0.3 && some[0]! < 1, [half.tall[0], ...half.tall.slice(2)]]).toEqual([true, true, true, [range.tall[0], ...range.tall.slice(2)]]);
   await shared.evaluate("window.moved = 600; true"); await twoFrames();
   expect(await read()).toMatchObject({ tall: range.tall, mid: range.mid });
   await shared.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
@@ -1779,6 +1781,115 @@ spendTest("a finger reads a day with the first tap and opens it with the second;
     await press("#whole");
     expect(await spendHours((x) => x.day === null)).toMatchObject({ title: "This week" });
   } finally { await shared.send("Emulation.setTouchEmulationEnabled", { enabled: false }); }
+}, { width: 390 });
+
+spendTest("a project that began this week stays chosen on a day it rested, when only last week's copy is kept: this week is asked before its name is nobody's", async (s) => {
+  const { usage } = await import("./fixtures/spend"), identifiers: string[] = [], day = spendDay(8);
+  const sunday = israelDayStartUtcMs(spendDay(7)) - 5000 - SPEND_NOW, tuesday = israelDayStartUtcMs(day) + 12 * 36e5 - SPEND_NOW;
+  const later = async (ms: number) => { identifiers.push((await shared.send("Page.addScriptToEvaluateOnNewDocument", { source: `{ const real = Date.now; Date.now = () => real() + ${ms}; }` })).identifier); };
+  const rows = [usage(spendDay(6), "old", "claude-code", "claude-opus-5-5", 3000 * 1e6), usage(spendDay(7), "new", "claude-code", "claude-opus-5-5", 43e6), usage(day, "other", "claude-code", "claude-opus-5-5", 50e6)];
+  const at = (ms: number) => { s.swap("usual", ms); s.store.rows = rows; s.store.hours = () => true; };
+  try {
+    at(sunday); await later(sunday);
+    await shared.goto(s.url);
+    await spendSees((x) => x.rows.length > 0);
+    at(tuesday - sunday); await later(tuesday - sunday);
+    for (const [name, project] of [["new", "new"], ["nobody", null]] as const) {
+      await shared.evaluate(`{ const k = Object.keys(localStorage).find((x) => x.startsWith("tokenlayer.spend.")); window.name ||= localStorage.getItem(k); localStorage.setItem(k, window.name); } true`);
+      s.state.asked.length = 0;
+      await shared.goto(`${s.url}?project=${name}&day=${day}`);
+      const m = await spendHours((x) => !x.busy && x.rows.length > 0 && (project ? x.soft !== null : x.project === null));
+      expect([name, m, s.state.asked]).toMatchObject([name, { project, day, title: project ?? spendName(day) }, ["?day=" + day, "?span=week"]]);
+    }
+  } finally { for (const identifier of identifiers) await shared.send("Page.removeScriptToEvaluateOnNewDocument", { identifier }); }
+});
+
+spendTest("a device a day behind still opens the link to today; a day ahead that the server refuses falls away", async (s) => {
+  s.store.hours = () => true;
+  const { identifier } = await shared.send("Page.addScriptToEvaluateOnNewDocument", { source: "{ const real = Date.now; Date.now = () => real() - 864e5; }" });
+  try {
+    await shared.goto(s.url + "?day=" + spendToday);
+    expect(await spendHours((x) => x.rows.length > 0 && !x.busy)).toMatchObject({ day: spendToday, title: spendName(spendToday), bars: 18, updated: "Updated 17:37", steps: [true, false], stale: false });
+  } finally { await shared.send("Page.removeScriptToEvaluateOnNewDocument", { identifier }); }
+  const tomorrow = spendAddDays(spendToday, 1);
+  s.state.asked.length = 0;
+  await shared.goto(s.url + "?day=" + tomorrow);
+  expect(await spendHours((x) => x.rows.length > 0 && !x.busy && x.day === null)).toMatchObject({ title: "This week", back: null, doubt: "", stale: false });
+  expect(s.state.asked).toEqual(["?day=" + tomorrow, "?span=week"]);
+});
+
+spendTest("by keyboard, Escape takes back a day that is on its way, and back from a day the hand stands on it", async (s) => {
+  s.store.hours = () => true;
+  await shared.goto(s.url);
+  await spendSees((x) => x.rows.length > 0);
+  await shared.evaluate(`document.getElementById("plot").focus(); true`);
+  await keyPress(shared, "ArrowLeft", 37); await keyPress(shared, "ArrowLeft", 37);
+  const there = (await spendHours((x) => x.at !== null)).at!, day = spendDay(Number(there.split(" ")[1]) === Number(spendDay(1).slice(8)) ? 1 : 2);
+  s.hold("?day=" + day);
+  await keyPress(shared, "Enter", 13);
+  expect(await spendHours((x) => x.busy)).toMatchObject({ day: null, at: there });
+  await keyPress(shared, "Escape", 27);
+  expect(await spendHours((x) => !x.busy)).toMatchObject({ day: null, at: there }); // the wish first, then the hand
+  s.release();
+  await until(shared, `JSON.stringify({ n: performance.getEntriesByType("resource").filter((e) => e.name.includes("?day=")).length })`, (x) => x.n === 1);
+  await twoFrames();
+  expect((await spendHours(() => true)).day).toBeNull();
+  await keyPress(shared, "Enter", 13);
+  await spendHours((x) => x.day === day);
+  await keyPress(shared, "Escape", 27);
+  expect(await spendHours((x) => x.day === null)).toMatchObject({ at: there, focus: "plot" });
+  await keyPress(shared, "Enter", 13);
+  await spendHours((x) => x.day === day);
+  await shared.evaluate(`document.getElementById("whole").focus(); document.getElementById("whole").click(); true`);
+  expect(await spendHours((x) => x.day === null)).toMatchObject({ at: there, focus: "plot" });
+});
+
+spendTest("the first tap of a finger reads, also where the mouse was reading already; on its way the words for a second tap are gone", async (s) => {
+  s.store.hours = () => true;
+  await shared.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  try {
+    await shared.goto(s.url);
+    await spendSees((x) => x.rows.length > 0);
+    const at = await spendPoint(1, 7), tap = async () => { await shared.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] }); await shared.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }); };
+    await spendHours((x) => x.at !== null);
+    expect(await shared.evaluate(`getComputedStyle(document.querySelector("#plot.opens .hand.band")).backgroundColor`)).toBe("rgba(255, 255, 255, 0.18)"); // a day that opens
+    s.hold("?day=" + spendDay(1));
+    await tap();
+    await twoFrames();
+    expect(await spendHours(() => true)).toMatchObject({ day: null, busy: false, val: expect.stringMatching(/Tap again for its hours$/) });
+    await tap();
+    expect(await spendHours((x) => x.busy)).toMatchObject({ day: null, val: expect.not.stringContaining("Tap again") });
+    s.release();
+    expect(await spendHours((x) => x.bars === 24)).toMatchObject({ day: spendDay(1) });
+  } finally { await shared.send("Emulation.setTouchEmulationEnabled", { enabled: false }); }
+}, { width: 390 });
+
+for (const width of [1440, 390]) spendTest(`the date beside a project has one place at ${width} px, whatever its number, also when the project rested`, async (s) => {
+  const { usage } = await import("./fixtures/spend"), day = spendDay(1);
+  s.store.hours = () => true;
+  s.store.rows = [usage(day, "wide", "claude-code", "claude-opus-5-5", 140e6), usage(day, "slim", "claude-code", "claude-opus-5-5", 7e6), usage(spendDay(0), "rested", "claude-code", "claude-opus-5-5", 9e6)];
+  const place = async (project: string) => {
+    await shared.goto(`${s.url}?day=${day}&project=${project}`);
+    await spendHours((x) => x.when !== null && !x.busy && x.rows.length > 0);
+    return JSON.parse(await shared.evaluate(`JSON.stringify((() => { const w = document.getElementById("when").getBoundingClientRect(), t = document.getElementById("h-total").getBoundingClientRect(); return [Math.round(w.x - t.x), Math.round(w.y - t.y)]; })())`)) as [number, number];
+  };
+  const wide = await place("wide");
+  expect([wide[0], await place("slim"), await place("rested")]).toEqual([0, wide, wide]);
+}, { width });
+
+spendTest("on a phone the highest hour does not repeat the scale's number beside it, and says its own anywhere else", async (s) => {
+  const { usage } = await import("./fixtures/spend");
+  const labels = async (at: number) => {
+    s.swap("usual", at); s.store.hours = () => true;
+    s.store.rows = [usage(spendToday, "p", "claude-code", "claude-opus-5-5", 1200 * 1e6)];
+    await shared.goto("about:blank"); await shared.goto(s.url + "?day=" + spendToday);
+    await spendHours((x) => x.bars > 0 && !x.busy);
+    return JSON.parse(await shared.evaluate(`JSON.stringify([...document.querySelectorAll("#plot :is(text.y, .peak)")].map((t) => t.textContent))`)) as string[];
+  };
+  const night = israelDayStartUtcMs(spendToday) + 10 * 60e3 - SPEND_NOW;
+  const { identifier } = await shared.send("Page.addScriptToEvaluateOnNewDocument", { source: `{ const real = Date.now; Date.now = () => real() + ${night}; }` });
+  try { expect(await labels(night)).toEqual(["1.2 B"]); } finally { await shared.send("Page.removeScriptToEvaluateOnNewDocument", { identifier }); }
+  expect(await labels(-night)).toHaveLength(2);
 }, { width: 390 });
 
 spendTest("a day, alone and with the longest name, by every split: no words touch and nothing moves sideways, from 360 to 1920 px", async (s) => {
