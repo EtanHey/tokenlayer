@@ -1,5 +1,4 @@
 import { obj, WINDOW_IDS } from "../usage/vendor-transfer";
-import { safeTitle } from "./back";
 
 const minute = 60_000, week = 7 * 24 * 60 * minute;
 type Reading = { at: number; reset: number | null };
@@ -25,9 +24,9 @@ const instructions = {
 
 export function clockStart(usage: unknown, previous: Clocks, now: number) {
   const memory = { ...previous }, due = new Map<string, string>();
-  const file = obj(usage), vendors = obj(file.vendors);
-  if (!Array.isArray(file.accounts) && !vendors.codex && !vendors.antigravity) throw Error("usage unreadable");
-  function look(key: string, words: string, observed: unknown, pct: unknown, resets: unknown) {
+  const vendors = obj(obj(usage).vendors);
+  if (!vendors.codex && !vendors.antigravity) throw Error("usage unreadable");
+  function look(key: keyof typeof instructions, observed: unknown, pct: unknown, resets: unknown) {
     const at = date(observed), reset = resets === null ? null : date(resets), last = previous[key];
     if (!Number.isFinite(at) || !nullable(reset) || typeof pct !== "number" || !(pct >= 0 && pct <= 100) ||
       last && at <= last.at) return;
@@ -47,14 +46,8 @@ export function clockStart(usage: unknown, previous: Clocks, now: number) {
     const next = memory[key] = { at, reset, first, told };
     if (first === null || at - first.at < 4 * minute || told !== null && now - told < 120 * minute) return;
     const time = new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z");
-    due.set(key, `### tokenlayer-wake → @orc — ${time} reset landed, clock not started: ${words}`);
+    due.set(key, `### tokenlayer-wake → @orc — ${time} reset landed, clock not started: ${instructions[key]}`);
     next.told = now;
-  }
-  for (const a of list(file.accounts)) {
-    if (a.stale !== false || typeof a.label !== "string") continue;
-    const label = safeTitle(a.label);
-    if (label) look("claude:" + a.label, `Claude account ${label}. Only the hub chooses the account, so @tokenlayer-lead looks.`,
-      a.weekly_observed_at, a.weekly_pct, a.weekly_resets_at);
   }
   for (const key of ["codex", "gemini", "other"] as const) {
     const vendor = obj(key === "codex" ? vendors.codex : vendors.antigravity);
@@ -62,7 +55,7 @@ export function clockStart(usage: unknown, previous: Clocks, now: number) {
     const w = list(vendor.windows).find(w =>
       (key === "codex" ? WINDOW_IDS.codex.some(id => id === w.id) : w.id === key) &&
       (w.window === "7d" || w.window === "weekly" || w.window == null && w.kind === "weekly"));
-    if (w) look(key, instructions[key], vendor.observed_at, w.pct, w.resets_at);
+    if (w) look(key, vendor.observed_at, w.pct, w.resets_at);
   }
   return { memory, due };
 }
