@@ -41,7 +41,7 @@ type Run = {
 };
 /** A turn that a relaunch cut, as seen on a real throwaway T3. */
 export const cut = (at: number, note: Run["note"] = "Server shut down"): Run => ({ status: "cancelled", at, note });
-export function t3State(path: string, threads: Fixture[]) {
+export function t3State(path: string, threads: Fixture[], schema: "before" | "after" = "after") {
   mkdirSync(dirname(path), { recursive: true });
   using db = new Database(path, { create: true });
   db.run("PRAGMA journal_mode = WAL");
@@ -89,4 +89,79 @@ export function t3State(path: string, threads: Fixture[]) {
       if (r.note) item(6, "system_notice", { title: r.note }, "completed", `turn-item:run:${run}:signal:server-recovery`);
     });
   }
+  // T3's complete index definitions on these tables (omit truncated and generated expressions).
+  db.exec(`
+    ALTER TABLE ${v2}runs ADD COLUMN provider_thread_id TEXT;
+    ALTER TABLE ${v2}runs ADD COLUMN model_anchor INTEGER;
+    ALTER TABLE ${v2}turn_items ADD COLUMN node_id TEXT;
+    ALTER TABLE ${v2}turn_items ADD COLUMN updated_at TEXT;
+    ALTER TABLE ${v2}turn_items ADD COLUMN parent_item_id TEXT;
+    ALTER TABLE ${v2}turn_items ADD COLUMN provider_turn_id TEXT;
+    ALTER TABLE ${v2}run_attempts ADD COLUMN thread_id TEXT;
+    ALTER TABLE ${v2}run_attempts ADD COLUMN root_node_id TEXT;
+    ALTER TABLE ${v2}provider_turns ADD COLUMN thread_id TEXT;
+    ALTER TABLE ${v2}provider_turns ADD COLUMN provider_thread_id TEXT;
+    ALTER TABLE ${v2}provider_turns ADD COLUMN node_id TEXT;
+    ALTER TABLE ${v2}provider_turns ADD COLUMN payload_json TEXT;
+    ALTER TABLE ${v2}subagents ADD COLUMN started_at TEXT;
+    ALTER TABLE ${v2}subagents ADD COLUMN parent_node_id TEXT;
+    ALTER TABLE ${v2}subagents ADD COLUMN status TEXT;
+    ALTER TABLE ${v2}subagents ADD COLUMN completion_delivery_state TEXT;
+    ALTER TABLE ${v2}subagents ADD COLUMN origin TEXT;
+    CREATE INDEX ${v2}runs_recovery_idx ON ${v2}runs(status, thread_id) WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting');
+    CREATE INDEX ${v2}turn_items_shell_pending_idx ON ${v2}turn_items(thread_id, run_id) WHERE type IN ('command_execution', 'dynamic_tool', 'subagent') AND status NOT IN ('completed', 'interrupted', 'failed', 'cancelled');
+    CREATE INDEX ${v2}subagents_thread_idx ON ${v2}subagents(thread_id, started_at, subagent_id);
+    CREATE INDEX ${v2}subagents_parent_node_idx ON ${v2}subagents(parent_node_id);
+    CREATE INDEX ${v2}subagents_child_thread_idx ON ${v2}subagents(child_thread_id);
+    CREATE UNIQUE INDEX ${v2}runs_thread_ordinal_idx ON ${v2}runs(thread_id, ordinal);
+    CREATE INDEX ${v2}runs_provider_thread_idx ON ${v2}runs(provider_thread_id);
+    CREATE INDEX ${v2}runs_thread_status_idx ON ${v2}runs(thread_id, status);
+    CREATE UNIQUE INDEX ${v2}run_attempts_run_ordinal_idx ON ${v2}run_attempts(run_id, attempt_ordinal);
+    CREATE INDEX ${v2}run_attempts_thread_idx ON ${v2}run_attempts(thread_id, run_id);
+    CREATE INDEX ${v2}provider_turns_thread_idx ON ${v2}provider_turns(thread_id);
+    CREATE UNIQUE INDEX ${v2}provider_turns_thread_ordinal_idx ON ${v2}provider_turns(provider_thread_id, ordinal);
+    CREATE INDEX ${v2}turn_items_node_ordinal_idx ON ${v2}turn_items(node_id, ordinal);
+    CREATE INDEX IF NOT EXISTS ${v2}turn_items_user_message_idx ON ${v2}turn_items(thread_id, ordinal, turn_item_id) WHERE type = 'user_message';
+    CREATE INDEX ${v2}turn_items_failed_error_idx ON ${v2}turn_items( thread_id, run_id, node_id, updated_at DESC, ordinal DESC, turn_item_id DESC ) WHERE type = 'error' AND status = 'failed';
+    CREATE INDEX orchestration_v2_provider_turns_codex_native_id_idx ON ${v2}provider_turns ( json_extract(payload_json, '$.nativeTurnRef.nativeId') ) WHERE json_extract(payload_json, '$.nativeTurnRef.driver') = 'codex';
+    CREATE INDEX ${v2}turn_items_stop_request_idx ON ${v2}turn_items(thread_id, run_id) WHERE type = 'run_interrupt_request';
+    CREATE INDEX IF NOT EXISTS ${v2}turn_items_waiting_link_idx ON ${v2}turn_items(thread_id, updated_at DESC, turn_item_id DESC) WHERE type = 'link_request' AND status = 'waiting';
+    CREATE INDEX ${v2}turn_items_active_ordinal_idx ON ${v2}turn_items(thread_id, ordinal, turn_item_id) WHERE status IN ('pending', 'running', 'waiting');
+    CREATE INDEX ${v2}subagents_settled_idx ON ${v2}subagents(thread_id, status, completion_delivery_state, run_id);
+    CREATE INDEX ${v2}runs_delegated_delivery_idx ON ${v2}runs(thread_id) WHERE CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.delegatedCompletion.delivery') = 'object' ELSE 0 END;
+    CREATE INDEX IF NOT EXISTS ${v2}turn_items_conversation_idx ON ${v2}turn_items(thread_id, ordinal, type, run_id) WHERE type NOT IN ( 'command_execution', 'reasoning', 'file_change', 'file_search', 'web_search', 'dynamic_tool' );
+    CREATE INDEX IF NOT EXISTS ${v2}runs_last_executed_idx ON ${v2}runs( thread_id, (completed_at IS NULL) DESC, completed_at DESC, ordinal DESC, run_id DESC ) WHERE status <> 'queued' AND NOT (status = 'cancelled' AND json_extract(payload_json, '$.startedAt') IS NULL);
+    CREATE INDEX IF NOT EXISTS ${v2}turn_items_thread_type_idx ON ${v2}turn_items(thread_id, type, status);
+    CREATE INDEX IF NOT EXISTS ${v2}runs_run_status_idx ON ${v2}runs(run_id, status);
+    CREATE INDEX ${v2}provider_turns_attempt_idx ON ${v2}provider_turns(run_attempt_id);
+    CREATE INDEX IF NOT EXISTS ${v2}turn_items_message_ordinal_idx ON ${v2}turn_items( thread_id, json_extract(payload_json, '$.messageId'), ordinal ) WHERE type IN ('user_message', 'assistant_message') AND json_valid(payload_json);
+    CREATE INDEX IF NOT EXISTS ${v2}turn_items_usage_limit_idx ON ${v2}turn_items(thread_id) WHERE type = 'error' AND status = 'failed' AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.failure.class') = 'usage_limit' ELSE 0 END;
+    CREATE INDEX IF NOT EXISTS ${v2}subagents_routable_idx ON ${v2}subagents(thread_id, subagent_id) WHERE origin = 'provider_native' AND status = 'completed';
+    CREATE INDEX IF NOT EXISTS ${v2}runs_delegated_task_idx ON ${v2}runs(thread_id, json_extract(payload_json, '$.delegatedTaskId')) WHERE json_valid(payload_json) AND json_extract(payload_json, '$.delegatedTaskId') IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS ${v2}runs_hidden_items_idx ON ${v2}runs(thread_id, status, run_id) WHERE status IN ('rolled_back', 'queued', 'cancelled');
+    CREATE INDEX IF NOT EXISTS ${v2}run_attempts_superseded_idx ON ${v2}run_attempts(thread_id, run_id, root_node_id) WHERE status = 'superseded';
+    CREATE INDEX ${v2}runs_scheduled_prompt_idx ON ${v2}runs(thread_id, json_extract(payload_json, '$.userMessageId'), ordinal) WHERE json_valid(payload_json) AND json_extract(payload_json, '$.userMessageId') GLOB 'scheduled-task-message:*';
+    CREATE INDEX ${v2}runs_restart_continuation_idx ON ${v2}runs( thread_id, json_extract(payload_json, '$.restartContinuationOfRunId'), ordinal ) WHERE json_valid(payload_json) AND json_extract(payload_json, '$.restartContinuationOfRunId') IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS ${v2}runs_fresh_context_idx ON ${v2}runs(thread_id, ordinal) WHERE json_valid(payload_json) AND json_extract(payload_json, '$.freshContext') = 1;
+    CREATE INDEX IF NOT EXISTS ${v2}run_attempts_root_latest_idx ON ${v2}run_attempts( run_id, root_node_id, attempt_ordinal DESC, attempt_id, status );
+    CREATE INDEX ${v2}runs_model_anchor_idx ON ${v2}runs(thread_id, (completed_at IS NULL), completed_at, ordinal) WHERE status = 'completed' AND model_anchor = 1;
+    CREATE INDEX ${v2}runs_started_idx ON ${v2}runs(thread_id, json_extract(payload_json, '$.startedAt'), ordinal) WHERE status = 'completed' AND json_valid(payload_json);
+    CREATE INDEX IF NOT EXISTS ${v2}run_attempts_live_idx ON ${v2}run_attempts(thread_id, root_node_id) WHERE status IN ('pending','starting','running','waiting');
+    CREATE INDEX IF NOT EXISTS ${v2}provider_turns_live_idx ON ${v2}provider_turns(thread_id, node_id) WHERE status IN ('starting','running','waiting');
+    CREATE INDEX IF NOT EXISTS ${v2}provider_turns_node_idx ON ${v2}provider_turns(node_id);
+    CREATE INDEX IF NOT EXISTS ${v2}subagents_running_native_idx ON ${v2}subagents(thread_id) WHERE origin = 'provider_native' AND status = 'running';
+    CREATE INDEX IF NOT EXISTS ${v2}subagents_id_thread_idx ON ${v2}subagents(subagent_id, thread_id);
+  `);
+  db.exec(schema === "before" ? `
+    CREATE INDEX ${v2}turn_items_recovery_idx ON ${v2}turn_items(thread_id) WHERE type IN ('command_execution', 'dynamic_tool', 'subagent') AND status IN ('pending', 'running', 'waiting');
+    CREATE INDEX ${v2}turn_items_thread_run_idx ON ${v2}turn_items(thread_id, run_id);
+    CREATE INDEX ${v2}turn_items_thread_ordinal_idx ON ${v2}turn_items(thread_id, ordinal, turn_item_id);
+    CREATE INDEX ${v2}turn_items_run_ordinal_idx ON ${v2}turn_items(run_id, ordinal);
+    CREATE INDEX ${v2}turn_items_provider_turn_idx ON ${v2}turn_items(provider_turn_id);
+    CREATE INDEX ${v2}turn_items_active_run_idx ON ${v2}turn_items(thread_id, run_id) WHERE status IN ('pending', 'running', 'waiting');
+  ` : `
+    ALTER TABLE ${v2}turn_items ADD COLUMN inline_work_output INTEGER DEFAULT 0;
+    CREATE INDEX IF NOT EXISTS ${v2}turn_items_window_ordinal_idx ON ${v2}turn_items( thread_id, ordinal, turn_item_id, run_id, type, status, node_id, inline_work_output ) WHERE inline_work_output >= 0;
+    CREATE INDEX IF NOT EXISTS ${v2}turn_items_fold_run_idx ON ${v2}turn_items( run_id, ordinal, turn_item_id, thread_id, type, status, node_id, parent_item_id, inline_work_output ) WHERE inline_work_output >= 0;
+  `);
 }

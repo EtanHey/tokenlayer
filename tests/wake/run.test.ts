@@ -47,6 +47,27 @@ async function relaunched(threads: Fixture[], o: Partial<Deps> = {}) {
 const reasons = (r: Awaited<ReturnType<typeof pass>>) => Object.fromEntries(r.cuts.map(v => [v.thread.id, v.reason]));
 
 const interrupted = (): Fixture => ({ id: "work", runs: [cut(start - 5000)] });
+test("a slow read leaves the relaunch warning and holds every lookup for ten minutes", async () => {
+  let reads = 0;
+  const slow = () => { reads++; throw Error("T3 state too slow"); };
+  await pass(deps());
+  runs(202, start); alive = [202]; now = start + 30_000;
+  const hit = now;
+  await pass(deps({ threads: slow, cuts: slow }));
+  expect(json("wake-status.json").problem).toBe("T3 state too slow");
+  expect(posts()).toHaveLength(1);
+  expect(reads).toBe(1);
+  for (const elapsed of [45_000, 10 * minute - 1]) {
+    now = hit + elapsed;
+    await pass(deps({ threads: slow, cuts: slow, outcome: slow }));
+    expect(json("wake-status.json").problem).toBe("T3 state too slow");
+    expect(reads).toBe(1);
+  }
+  now = hit + 10 * minute;
+  const result = await pass(deps({ threads: () => { reads++; return []; } }));
+  expect(reads).toBe(2);
+  expect(result.status.problem).toBeNull();
+});
 const restart = (minutes: number, elapsed = minute) => {
   now = start + minutes * minute;
   runs(303, now); alive = [303]; now += elapsed;
