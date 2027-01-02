@@ -104,10 +104,7 @@ SELECT command_type FROM orchestration_command_receipts WHERE aggregate_kind = '
  */
 export function stoppedThreads(path: string, since: number, only?: string): Stopped[] {
   using db = new Database(path, { readonly: true });
-  // Preserve the old winners for equal ordinals. The old run index was read
-  // backwards. After its removal the thread/type index supplied ties in key order.
-  const legacy = db.query("SELECT 1 FROM sqlite_schema WHERE name = 'orchestration_v2_projection_turn_items_run_ordinal_idx'").get();
-  const newest = legacy ? "i.ordinal DESC, i.rowid DESC" : "i.ordinal DESC, i.type, i.status, i.rowid";
+  const newest = "i.ordinal DESC, i.turn_item_id DESC";
   // Intersect the status index with recent rowids before fetching payloads. Every failure
   // qualifies for the partial last-executed index, whose date follows the null flag.
   const rows = db.query<Row & { run: number; started: string | null; later: number; unstarted: number; stop: number; message: string | null; code: string | null }, Record<string, string>>(`
