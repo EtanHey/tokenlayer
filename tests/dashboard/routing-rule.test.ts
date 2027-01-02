@@ -6,16 +6,13 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createContext, runInContext } from "node:vm";
 import { createHandler } from "../../src/dashboard/server";
-import { overviewSource } from "../../src/dashboard/overview-source";
 import { allowed, plan, type Observation, type State } from "../../src/fable/core";
 import { fakeHub, models as three, observed, state } from "../fable/fixtures";
 
 const globals = { Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, RegExp, isNaN, isFinite, Promise, Error, setTimeout, clearTimeout };
-const routing: any = createContext({ ...globals }), usage: any = createContext({ ...globals });
+const routing: any = createContext({ ...globals });
 runInContext(readFileSync("src/dashboard/route.js", "utf8"), routing);
-runInContext(readFileSync("src/dashboard/model-families.js", "utf8"), usage);
-runInContext(overviewSource(readFileSync("src/dashboard/overview.js", "utf8")), usage);
-const { TLRoute: R } = routing, { TL } = usage;
+const { TLRoute: R } = routing;
 
 const [FABLE, OPUS, SONNET] = three as [string, string, string], FABLE1 = "claude-fable-5-1", OPUS5 = "claude-opus-5";
 const five = [FABLE, FABLE1, OPUS, OPUS5, SONNET];
@@ -76,7 +73,10 @@ async function read(scene: Scene = {}) {
   const { order } = page, serves = page.accounts.map((c: any) => c.serves);
   const expected = s.fableSplit === "fable-on-a" ? "split" : accounts.some((c: any) => c.order.week || c.order.five) ? "reset" : "no-clock";
   expect(order.when).toBe(expected);
-  const cards = (overview.accounts as any[]).map((c) => TL.servesWords(c, overview.routing, overview.accounts));
+  expect(overview.routing.mode).toBe(scene.saved ?? s.mode);
+  expect(overview.accounts.map((c: any) => [c.label, c.models, c.priority])).toEqual(
+    ["a", "b"].map(id => [id, allowed(models, p.desired[id]!), p.desired[id]!.priority ?? null])
+  );
   // Whether an account can take a model at all, by plan() itself: asked beside a healthy account that the rule puts second
   // for that model (under the reset order, one whose week resets much later). One model at a time: the fixed split
   // keeps a cooled Fable model where it is while another Fable model can go.
@@ -96,7 +96,7 @@ async function read(scene: Scene = {}) {
     const other = q.desired.healthy!, own = q.desired[id]!, serves = (f: any) => allowed([m], f).length > 0;
     return serves(own) && (!serves(other) || own.priority! > other.priority!);
   };
-  return { st, accounts, goes, available, cards, can, asked, now0: now, order, serves, page };
+  return { st, accounts, goes, available, can, asked, now0: now, order, serves, page };
 }
 const all = (id: string) => ({ [FABLE]: id, [OPUS]: id, [SONNET]: id });
 
@@ -106,8 +106,6 @@ test("normal: everything is on the account whose week resets first, whichever ac
     expect(r.goes).toEqual(all(first));
     expect(r.serves).toEqual(first === "a" ? ["all", "none"] : ["none", "all"]);
     expect(R.reason(r.page, r.page.accounts[first === "a" ? 0 : 1], r.now0)).toBe("its week ends first");
-    expect(r.cards[first === "a" ? 0 : 1]).toBe("Serves every Claude model first");
-    expect(r.cards[first === "a" ? 1 : 0]).toBe(`Next in line after ${first}`);
     expect(r.page.accounts[first === "a" ? 1 : 0].name).toBe(other);
   }
 });
@@ -145,7 +143,6 @@ test("one model's quota is used: only that model moves", async () => {
   expect(fable.goes).toEqual({ [FABLE]: "b", [OPUS]: "a", [SONNET]: "a" });
   expect(fable.serves).toEqual([["Opus", "Sonnet"], ["Fable"]]);
   expect(fable.page.accounts[0].fable_until).toBe(fable.now0 + 20 * H);
-  expect(fable.cards).toEqual(["Serves Opus and Sonnet only", "Serves Fable first; next in line after a for Opus and Sonnet"]);
   const opus = await read({ set: (a, b) => { a.week(48); b.week(24); b.cool(OPUS, 2); } });
   expect(opus.goes).toEqual({ [FABLE]: "b", [OPUS]: "a", [SONNET]: "b" });
   expect(opus.serves).toEqual([["Opus"], ["Fable", "Sonnet"]]);
@@ -162,11 +159,10 @@ test("Fable refused on the account's own snapshot: the controller reports the re
   expect(r.accounts[0].order.fable).toBe(true);
 });
 
-test("a family in two places is named by its models, on the routing and overview cards", async () => {
+test("a family in two places is named by its models, on the routing page", async () => {
   const opus = await read({ models: five, set: (a, b) => { a.week(24); b.week(48); a.cool(OPUS, 2); } });
   expect(opus.goes).toEqual({ [FABLE]: "a", [FABLE1]: "a", [OPUS]: "b", [OPUS5]: "a", [SONNET]: "a" });
   expect(opus.serves).toEqual([["Fable", "Opus 5", "Sonnet"], ["Opus 5.5"]]);
-  expect(opus.cards).toEqual(["Serves Fable, Opus 5 and Sonnet only", "Serves Opus 5.5 first; next in line after a for Fable, Opus 5 and Sonnet"]);
   const fable = await read({ models: five, set: (a, b) => { a.week(24); b.week(48); a.cool(FABLE1, 2); } });
   expect(fable.serves[1]).toEqual(["Fable 5.1"]);
   // Fable is refused on a, and b can take only one of the two.
@@ -254,7 +250,6 @@ test("no reset time known: the plan falls back to the fixed split, and the order
   const r = await read();
   expect(r.goes).toEqual({ [FABLE]: "a", [OPUS]: "b", [SONNET]: "b" });
   expect(r.serves).toEqual([["Fable"], ["Opus", "Sonnet"]]);
-  expect(r.cards).toEqual(["Serves Fable only", "Serves Opus and Sonnet first; next in line after a for Fable"]);
   const out = await read({ set: (_a, b) => b.cool(null, 2) });
   expect(out.page.accounts[1].out.until).toBe(out.now0 + 2 * H);
   expect(out.goes).toEqual(all("a"));
@@ -313,7 +308,6 @@ test("a saved state without the setting: the page says the rule the controller t
 test("off behaves as before, and the dialog describes the rule that will run", async () => {
   const off = await read({ mode: "off", set: (a, b) => { a.week(24); b.week(48); } });
   expect(off.st.applied).toBe("OFF");
-  expect(off.cards).toEqual(Array(2).fill("Serves all Claude models by priority"));
   // Turning it on: the same accounts through the plan it will run.
   const on = await read({ set: (a, b) => { a.week(24); b.week(48); } });
   expect(on.goes).toEqual(all("a"));
@@ -351,13 +345,8 @@ test("over many states, the order and cards all match the plan", async () => {
       if (split === "reset-first" && wa && wb && sa === states[0] && sb === states[0])
         check(r.goes, Object.fromEntries(five.map(m => [m, wa < wb ? "a" : "b"])));
       for (const [i, id] of ["a", "b"].entries()) {
-        const here = five.filter((m) => r.goes[m] === id);
         const serving = r.serves[i] === "all" ? five : r.serves[i] === "none" ? [] : r.serves[i].flatMap(ids);
         check([...serving].sort(), five.filter(m => r.available(m) === id).sort());
-        check(r.cards[i].startsWith("Next in line after"), here.length === 0);
-        check(r.cards[i] === "Serves every Claude model first", here.length === 5);
-        const card = /^Serves (.+?) (?:first; next in line after \w for (.+)|only)$/.exec(r.cards[i]);
-        if (card) { check(ids(card[1]!).sort(), [...here].sort()); if (card[2]) check(ids(card[2]).some((m) => here.includes(m)), false); }
       }
       seen++;
     }

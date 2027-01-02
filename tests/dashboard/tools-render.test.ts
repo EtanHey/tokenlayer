@@ -451,7 +451,7 @@ async function loadWithoutCachedScripts(url: string) {
   await shared.goto(url);
 }
 
-agentsTest("three cards say how many work now, the last hour and a usual one, from one small answer and without overview.js", async (s) => {
+agentsTest("three cards say how many work now, the last hour and a usual one, from one small answer without the old overview script", async (s) => {
   await loadWithoutCachedScripts(s.url);
   const m = await agentsView((x) => x.both.left.startsWith("9"));
   expect(m.both).toMatchObject({ left: "9 working now", note: expect.stringMatching(/^\d+ in the last hour usually \d+$/), scale: [expect.stringMatching(/^\d+$/), "0", "10"], unread: 0 });
@@ -798,7 +798,7 @@ function spendTest(name: string, body: (s: ReturnType<typeof serveSpend>) => Pro
   }, o.ms ?? 30_000);
 }
 
-spendTest("the total, its price, a bar a day and the projects, from one small answer and without overview.js", async (s) => {
+spendTest("the total, its price, a bar a day and the projects, from one small answer without the old overview script", async (s) => {
   await loadWithoutCachedScripts(s.url);
   const m = await spendSees((x) => x.rows.length > 0);
   expect(m).toMatchObject({ title: "This week", big: expect.stringMatching(/^\d+\.\d B tokens$/), cost: expect.stringMatching(/^\$\d,\d{3}\+ at API prices$/), bars: 4, faint: 0, updated: "Updated 17:37", stale: false, span: "Week", by: "Agent", now: false, earlier: true, later: false, doubt: "" });

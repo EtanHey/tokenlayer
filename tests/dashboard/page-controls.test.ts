@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { overviewSource } from "../../src/dashboard/overview-source";
 
 const source = (file: string) => readFileSync("src/dashboard/" + file, "utf8");
 // Let the page finish the current chain of promise callbacks without advancing its clock.
@@ -41,73 +40,6 @@ class ElementStub {
   showModal() {}
   close() {}
 }
-
-function page(name: string, fetch: (url: string, init: RequestInit) => Promise<Response>) {
-  const doc = new ElementStub(), win = new ElementStub();
-  const document = Object.assign(doc, {
-    body: { dataset: { page: name } }, getElementById: doc.querySelector,
-    createElement: () => new ElementStub(),
-  });
-  const location = new URL("https://example.com/" + name);
-  const context = {
-    document, fetch, location, URLSearchParams, AbortController, addEventListener: win.addEventListener,
-    history: { replaceState(_state: unknown, _title: string, url: string) { location.href = new URL(url, location).href; } },
-    ResizeObserver: class { observe() {} }, MutationObserver: class { observe() {} },
-    getSelection: () => ({ isCollapsed: true }),
-    setInterval() {}, clearInterval() {}, setTimeout() {}, clearTimeout() {},
-  };
-  runInNewContext(source("model-families.js") + "\n" + source("span-picker.js"), context);
-  return { document, win, context, get: document.querySelector, location };
-}
-
-test("hiding Usage clears revealed and pending identities, independently of pagehide", async () => {
-  let reply = Promise.withResolvers<void>();
-  let signal: AbortSignal | null | undefined;
-  const { document, win, context } = page("usage", async (url, init) => {
-    if (url === "/api/identity") {
-      signal = init.signal;
-      await reply.promise; // deliver even after cancellation
-      return Response.json({ status: "available", email: "someone@example.com" });
-    }
-    return new Promise<Response>(() => {}); // keep unrelated page reads pending
-  });
-  // Expose the private control alongside the normal VM exports. Keep the real event bindings.
-  const script = overviewSource(source("overview.js")).replace("root.TL = {", "root.TL = { identityControl,");
-  const parent = new ElementStub();
-  runInNewContext(script + "\nTL.identityControl(parent, 'codex', 'handle');", { ...context, parent });
-  const [, value, button] = parent.children[0].children;
-  const closed = () => {
-    expect(value.textContent).toBe("");
-    expect(button.attrs.get("aria-expanded")).toBe("false");
-    expect(button.attrs.has("aria-busy")).toBe(false);
-  };
-  const reveal = button.fire("click");
-  reply.resolve();
-  await reveal;
-  document.fire("visibilitychange");
-  expect(value.textContent).toBe("someone@example.com");
-  document.hidden = true;
-  document.fire("visibilitychange");
-  closed();
-
-  document.hidden = false;
-  reply = Promise.withResolvers<void>();
-  const pending = button.fire("click");
-  expect(button.attrs.get("aria-busy")).toBe("true");
-  document.hidden = true;
-  document.fire("visibilitychange");
-  closed();
-  expect(signal?.aborted).toBe(true);
-  reply.resolve();
-  await pending;
-  closed();
-
-  document.hidden = false;
-  await button.fire("click");
-  expect(value.textContent).toBe("someone@example.com");
-  win.fire("pagehide");
-  closed();
-});
 
 async function startPicker() {
   const rows = new ElementStub(), refresh = new ElementStub(), segment = new ElementStub();
@@ -176,37 +108,6 @@ test("only reselecting the failed span retries it, and only once", async () => {
   expect(paints).toEqual(["3h", "24h"]);
   picker.select("24h");
   expect(reads).toEqual(["3h", "24h", "24h"]);
-});
-
-test("Spend keeps the last rows for a wrong-source response and accepts the correct retry", async () => {
-  const as_of = new Date().toISOString();
-  const apps = { as_of, source: "apps", span: "week", from: as_of.slice(0, 10), words: "original",
-    total: { tokens: 0, cost: null }, rows: [] };
-  const hub = { source: "hub", span: "week", total: 100, rows: [{ project: "sample", requests: 1, tokens: 100 }] };
-  const paths: string[] = [];
-  const { context, document, get } = page("spend", async url => {
-    paths.push(url);
-    return Response.json(paths.length === 1 ? apps : { as_of, spend: paths.length === 2 ? { ...apps, words: "wrong" } : hub });
-  });
-  const button = new ElementStub();
-  button.dataset.value = "hub";
-  document.querySelectorAll = (selector: string) => selector === "#spend-source button" ? [button] : [];
-  runInNewContext(overviewSource(source("overview.js")), context);
-  await nextTurn();
-  expect(get("spend-read").innerHTML).toBe("original");
-  const rows = get("spend-rows").innerHTML;
-  expect(rows).toContain("No usage");
-  button.fire("click");
-  await nextTurn();
-  expect(get("spend-read").innerHTML).toBe("original");
-  expect(get("spend-rows").innerHTML).toBe(rows);
-  expect(get("spend-feedback").querySelector("[role=status]").textContent).toContain("Could not load");
-  expect(get("spend-feedback").querySelector("button").hidden).toBe(false);
-  button.fire("click");
-  await nextTurn();
-  expect(paths).toEqual(["/api/spend?span=week", "/api/overview?spend=week", "/api/overview?spend=week"]);
-  expect(get("spend-rows").innerHTML).toContain("sample");
-  expect(get("spend-feedback").querySelector("[role=status]").textContent).toBe("");
 });
 
 test("family counts and names take precedence even at zero, with a legacy remainder", () => {

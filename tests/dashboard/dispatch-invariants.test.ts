@@ -1,13 +1,11 @@
-import { overviewSource } from "../../src/dashboard/overview-source";
+import { dispatchPool } from '../../src/lib/pool-dispatch';
 import { selectorRanks } from '../../src/dashboard/server';
 import { createHash } from 'node:crypto';
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
-const ctx:any=createContext({Intl,Date,Math,Number,String,Object,Array,Set,Map,JSON,isFinite});
-const source=overviewSource(readFileSync('src/dashboard/overview.js','utf8'));
-runInContext(source,ctx);
-const {dispatchPool,poolModel,accountModel}=ctx.TL, H=3600000, D=24*H, from=Math.floor(Date.now()/H)*H;
+const source = dispatchPool.toString();
+const H=3600000, D=24*H, from=Math.floor(Date.now()/H)*H;
 let seed=0x5eed5;
 const rand=(n:number)=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)%n;};
 function requireResets(out:any,accounts:any[],until:number) {
@@ -25,9 +23,7 @@ function requireEmptyAt(out:any,accounts:any[]) {
 function mutatedDispatch(replace:(text:string)=>string) {
  const mutated=replace(source);
  expect(mutated !== source).toBe(true);
- const isolated:any=createContext({Intl,Date,Math,Number,String,Object,Array,Set,Map,JSON,isFinite});
- runInContext(mutated,isolated);
- return isolated.TL.dispatchPool;
+ return runInContext(`(${mutated})`, createContext({}));
 }
 test('required-reset assertion kills removal of the entire refill block',()=>{
  const accounts=[{id:'account-a',used:70,enabled:true,cool:null,reset:from+H}];
@@ -49,6 +45,7 @@ test('600 seeded dispatch scenarios conserve demand, follow rank and only refill
    cool:rand(3)===0?from+rand(24)*H:null,reset:from+(1+rand(200))*H}));
   const demand=rand(31), until=from+(1+rand(360))*H;
   const out=dispatchPool(accounts,demand,from,until);
+  if (!out) throw Error("valid demand produced no dispatch");
   for(let j=1;j<out.points.length;j++) {
    const t0=out.points[j-1].t,t1=out.points[j].t,dt=(t1-t0)/H;
    const before=accounts.map(a=>out.routes[a.id].pts[j-1].v);
@@ -66,7 +63,7 @@ test('600 seeded dispatch scenarios conserve demand, follow rank and only refill
     for(let i=0;i<accounts.length;i++) {
      const reset=t1>=accounts[i]!.reset && (t1-accounts[i]!.reset)%(7*D)===0;
      expect(after[i]).toBe(reset?0:before[i]);
-     if(reset) expect(out.routes[accounts[i]!.id].resets.find((r:any)=>r.t===t1).gain).toBe(before[i]);
+     if(reset) expect(out.routes[accounts[i]!.id].resets.find(r=>r.t===t1)?.gain).toBe(before[i]);
     }
    }
    for(let i=0;i<accounts.length;i++) if(!accounts[i]!.enabled) expect(delta[i]).toBeLessThanOrEqual(0);
@@ -89,14 +86,12 @@ test('192 cold-session samples bind forecast choice to HubRouting Candidates/Pic
  expect(rows.length).toBe(192);
  for(const row of rows) {
   const ranks=selectorRanks(row.accounts.map((a:any)=>({...a,id:String(a.id)})));
-  const models=row.accounts.slice().reverse().map((a:any)=>{
-   const acct={credential:String(a.id),label:'Account '+a.id,route_rank:ranks.get(String(a.id)),
-    blocked:a.disabled||a.excluded?'disabled':null,cooldown_until:a.cool?new Date(from+H).toISOString():null,
-    weekly:{state:'fresh',pct:0,observed_at:new Date(from).toISOString(),reset_at:new Date(from+24*H).toISOString()}};
-   return accountModel(acct,{weekly:{per_hour:0.5,pace_24h:{per_hour:0.5}}},[],from+H/2);
-  });
-  const out=poolModel(models,from,from+H/2,{mode:'off',applied:'OFF'});
-  const served=row.accounts.filter((a:any)=>out.routes[a.id].pts.at(-1).v>0);
+  const models = row.accounts.slice().reverse().map((a:any) => ({
+   id: String(a.id), enabled: !a.disabled && !a.excluded, cool: a.cool ? from + H : null,
+   used: 0, reset: from + 24 * H,
+  })).sort((a: {id:string}, b: {id:string}) => ranks.get(a.id)! - ranks.get(b.id)!);
+  const out = dispatchPool(models, 0.5, from, from + H/2)!;
+  const served=row.accounts.filter((a:any)=>out.routes[a.id].pts.at(-1)!.v>0);
   expect(served.map((a:any)=>a.id)).toEqual(row.pick?[row.pick]:[]);
  }
 });

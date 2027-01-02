@@ -1,10 +1,9 @@
-import { overviewSource } from "../../src/dashboard/overview-source";
+import { limitsSource } from "../../src/dashboard/overview-source";
 import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
 import { mkdtempSync, renameSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createContext, runInContext } from "node:vm";
 import { fakeHub, observed, state } from "../fable/fixtures";
 import { paceSQL, spendSQL } from "../../src/dashboard/overview";
 import { labelHash } from "../../src/lib/hash";
@@ -24,7 +23,7 @@ afterEach(() => setSystemTime());
 
 test("compresses eligible text for gzip clients, including HTML and JSON", async () => {
   const get = dashboard(async <T>() => [{ row: "fixture".repeat(500) }] as T[]);
-  for (const path of ["/", "/app.css", "/overview.js", "/api/metrics"]) {
+  for (const path of ["/", "/app.css", "/limits.js", "/api/metrics"]) {
     const raw = await get(path, { "Accept-Encoding": "br, *;q=1, gzip;q=0" });
     const zipped = await get(path, { "Accept-Encoding": "gzip;q=0.5" });
     expect(raw.headers.get("Content-Encoding")).toBeNull();
@@ -40,12 +39,13 @@ test("asset URL tracks the content and matching validators return a bodyless 304
   const get = dashboard();
   const html = await get("/spend");
   expect(html.headers.get("Cache-Control")).toBe("no-store");
-  const text = await html.text(), path = assetURL("/overview.js"); // no page loads it any more; its address is made as theirs
+  const text = await html.text(), path = assetURL("/limits.js");
   expect(text).toContain(`src="${assetURL("/spend.js")}"`);
-  const bytes = Buffer.from(overviewSource(readFileSync("src/dashboard/overview.js", "utf8")));
+  expect(await (await get("/")).text()).toContain(`src="${path}"`);
+  const bytes = Buffer.from(limitsSource(readFileSync("src/dashboard/limits.js", "utf8")));
   const hash = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
-  expect(path).toBe("/overview.js?v=" + hash(bytes));
-  expect(path).not.toBe("/overview.js?v=" + hash(Buffer.concat([bytes, Buffer.from("\n")])));
+  expect(path).toBe("/limits.js?v=" + hash(bytes));
+  expect(path).not.toBe("/limits.js?v=" + hash(Buffer.concat([bytes, Buffer.from("\n")])));
   const response = await get(path!);
   expect(response.headers.get("Cache-Control")).toContain("immutable");
   const etag = response.headers.get("ETag")!;
@@ -55,7 +55,7 @@ test("asset URL tracks the content and matching validators return a bodyless 304
   expect(cached.status).toBe(304);
   expect(await cached.text()).toBe("");
   expect(cached.headers.get("ETag")).toBe(etag);
-  expect((await get("/overview.js?v=old")).headers.get("Cache-Control")).not.toContain("immutable");
+  expect((await get("/limits.js?v=old")).headers.get("Cache-Control")).not.toContain("immutable");
   expect((await get(path!, headers, "")).status).toBe(403);
 });
 
@@ -201,43 +201,4 @@ test("a controller write to the state file invalidates every cached overview and
     pending.resolve();
     rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test("background refresh leaves the notice hidden while a failed refresh is still announced", async () => {
-  const rendered = Promise.withResolvers<void>();
-  const banner = { hidden: true, innerHTML: "" };
-  let stale = "refreshing";
-  let refresh!: () => Promise<void>;
-  const ctx = createContext({
-    document: {
-      body: { dataset: { page: "spend" } },
-      getElementById: (id: string) => id === "load-status" ? banner : {
-        setAttribute() {}, addEventListener(_event: string, handler: typeof refresh) {
-          if (id === "refresh-now") refresh = handler;
-        },
-        removeAttribute() { rendered.resolve(); },
-        querySelector: () => ({ addEventListener() {} }),
-        replaceChildren() {}, classList: { toggle() {} },
-      },
-      querySelectorAll: () => [], querySelector: () => ({}),
-    },
-    // The Spend page reads every app from /api/spend by default (C2); the hub view (?source=hub) still reads the overview.
-    fetch: async (url: string) => {
-      const today = new Date().toISOString().slice(0, 10);
-      return Response.json(String(url).startsWith("/api/spend") ? { source: "apps", span: "week", from: today, to: today,
-        as_of: new Date().toISOString(), stale: false, words: "Updated every 15 min", total: { tokens: 0, cost: null },
-        apps: [], families: [], periods: [], rows: [], unpriced: [], prices: [] }
-        : { as_of: new Date().toISOString(), spend: { rows: [], total: 0 } }, { headers: { "X-Tokenlayer-Data-Stale": stale } });
-    },
-    ResizeObserver: class { observe() {} },
-    AbortController, setTimeout, clearTimeout, setInterval() {},
-  });
-  runInContext(readFileSync("src/dashboard/span-picker.js", "utf8"), ctx);
-  runInContext(overviewSource(readFileSync("src/dashboard/overview.js", "utf8")), ctx);
-  await rendered.promise;
-  expect(banner.hidden).toBe(true);
-  stale = "refresh-failed";
-  await refresh();
-  expect(banner.hidden).toBe(false);
-  expect(banner.innerHTML).toContain("refresh failed");
 });

@@ -339,7 +339,7 @@ test("a day still running, days to come, and days before the first record are th
   expect((await dashboard({ scene: "still" }).get("?week=" + week(1))).a.unchanged).toBeNull(); // a closed week does not change
 });
 
-test("the page is Spend's own, without overview.js; the live hub's old address leads to Claude routing", async () => {
+test("Spend loads its own script and the live hub's old address leads to Claude routing", async () => {
   const d = dashboard(), html = async (path: string, login?: string) => (await d.ask(path, {}, login)).text(), scripts = (h: string) => [...h.matchAll(/src="(\/[a-z-]+\.js)/g)].map((m) => m[1]);
   const now = await html("/spend");
   expect(scripts(now)).toEqual(["/shell.js", "/months.js", "/spend.js"]);
