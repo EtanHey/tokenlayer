@@ -250,6 +250,14 @@ the total, its price, one bar per day, week or month, and the projects.
   is that week, once it is over. Anything else is a 400, before the store is asked.
 - Counting, splits and prices are `spendAll`'s (`src/dashboard/spend.ts`), so this answer and `/api/spend` below give the
   same totals, projects and prices. A test holds both to that for every range.
+- Each project also has its smallest `parts`: agent, place and model, with `bars` as pairs of a bar's place in `periods` and its
+  tokens (`spendParts`), and the price of each of its models (`costs`). However they are split they add up to the project's row,
+  so the page shows one project alone without another question and always from the same count as the list. On invented rows
+  (`docs/proof/spend-project/size.ts`) they add 3 KB to a usual week and 10 KB to 30 days, compressed, and 52 KB to the whole
+  history of a large store. `/api/spend` does not have them.
+- A project is chosen with `?project=` in the page's own address, by its name in `rows`; `/api/spend-page` takes no such
+  parameter. A name that no answer knows leads back to all projects. One without tokens in the days shown stays chosen, and
+  the page says so. The browser's back button goes back through the choices.
 - `late` names the Macs whose numbers may be missing in these days: those with no good status word for 20 minutes, or, for a week
   that is over, none since it ended. `unchanged` says since when nothing has moved, once that is 6 hours.
 - Bars say what they are: `in_progress` is the one of today, `future` is still to come, `before_records` lies before the
@@ -262,7 +270,7 @@ the total, its price, one bar per day, week or month, and the projects.
   "Updated" time; with no answer yet it is a 503. The failure is remembered for that range: every later question reads again,
   and the mark stays until a read works.
 - The page takes an answer or a kept copy only when it is whole: each bar's and each project's agents, places and models must add up
-  to its tokens. A copy that cannot be drawn is dropped, and the page asks all the same.
+  to its tokens, and a project's parts to its row. A copy that cannot be drawn is dropped, and the page asks all the same.
 - Tokens without a project of their own ("Other folders", "No folder recorded", "No session id") stand below the projects and
   are never behind "Show … smaller projects".
 - The browser keeps the four ranges (`localStorage`, `tokenlayer.spend.1.` and a name for the login, which the page
@@ -591,7 +599,7 @@ The dashboard also serves `GET /api/state`, `/api/accounts`, `/api/metrics?windo
 `/api/sessions?window=3h|24h`. [Claude routing](#claude-routing) gets its data from one combined answer.
 
 Metrics use 48 hourly bars, 28 six-hour bars or 30 daily bars. Six-hour bars start at 00, 06, 12 and 18 in Israel.
-Daily bars start at local midnight. Each row gives the start in UTC as `hour`. The response includes
+Daily bars start at midnight in Israel. Each row gives the start in UTC as `hour`. The response includes
 `span` with `id`, `bucket_hours` and `bars`. The first record is `freshness[0].first_at`.
 
 The hub moves traffic between the two accounts by itself. The rule is the state's `fableSplit`:
@@ -609,8 +617,8 @@ the same controller as the CLI and report success after the hub reads back the c
 The retired POST paths (`/api/switch`, `/api/non-fable-spill`, `/api/reset-pressed`, `/api/resets`)
 return 410. Requests that fail the login or CSRF checks return 403. Confirmed count seeding uses the CLI.
 
-The controller ranks accounts using `order` in each account response. It reports whether the account is out,
-the weekly and five-hour reset times in epoch milliseconds, and whether Fable is limited. Unknown reset times
+`order` in each account response is not the controller's ranking, only what its rules read for that account, so the
+page can say why one goes first: whether the account is out, the weekly and five-hour reset times in epoch milliseconds, and whether Fable is limited. Unknown reset times
 are null. Only manual and auto modes consult stored weekly history.
 
 Additional response fields
