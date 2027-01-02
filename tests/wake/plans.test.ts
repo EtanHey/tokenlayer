@@ -31,6 +31,9 @@ for (const schema of ["before", "after"] as const) {
     expect(statements.length).toBeGreaterThanOrEqual(7);
     for (const sql of statements) {
       const plan = db.query<{ detail: string }, []>("EXPLAIN QUERY PLAN " + sql).all();
+      if (schema === "after" && sql.includes("AS message")) {
+        for (const { detail } of plan) if (detail.includes("TEMP B-TREE")) bad.push(detail);
+      }
       const aliases = new Set([...sql.matchAll(/projection_runs(?: (\w+))?/g)].map(m => m[1] ?? "orchestration_v2_projection_runs"));
       const runSteps = plan.filter(p => aliases.has(p.detail.split(" ")[1]!));
       for (const { detail } of runSteps) if (!detail.startsWith("SEARCH ")) bad.push(detail);
@@ -57,13 +60,15 @@ for (const schema of ["before", "after"] as const) {
     expect([...new Set(bad)]).toEqual([]);
   });
 
-  test(`equal message ordinals keep the previous winner ${schema} migration`, () => {
+  test(`the greater item id wins equal message ordinals ${schema} migration`, () => {
     t3State(path, [{ id: "one", runs: [failed] }], schema);
     using db = new Database(path);
     db.exec(`INSERT INTO orchestration_v2_projection_turn_items
       (turn_item_id, thread_id, run_id, ordinal, type, status, payload_json, inline_work_output)
       VALUES ('z', 'one', 'one:1', 1002, 'assistant_message', 'completed', '{"text":"ok"}', 1)`);
-    expect(stoppedThreads(path, since)).toHaveLength(schema === "before" ? 0 : 1);
+    expect(stoppedThreads(path, since)).toHaveLength(0);
+    db.exec("UPDATE orchestration_v2_projection_turn_items SET turn_item_id = 'a' WHERE turn_item_id = 'z'");
+    expect(stoppedThreads(path, since)).toHaveLength(1);
   });
 
   test(`three reads over 200k items ${schema} migration`, () => {
