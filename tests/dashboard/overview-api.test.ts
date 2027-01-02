@@ -16,6 +16,7 @@ function handler(hub = fakeHub(), options: { failSQL?: string; saved?: ReturnTyp
   const statePath = dir + `/state-${++handlerSerial}.json`;
   writeFileSync(statePath, JSON.stringify(options.saved ?? state()));
   return createHandler({ logins: ["owner"], origin: "https://dash.test", secret: "s", hub: hub as any,
+    vendors: async () => ({ error: "Vendor snapshot unavailable" }), agyQuota: async () => null, handReading: async () => null,
     path: statePath, events: dir + "/events.jsonl", m4: async () => ({ state: "missing", usage: null, fetched_at: null }),
     ch: { queryJSON: async (sql: string) => {
       queries.push(sql);
@@ -32,6 +33,15 @@ function handler(hub = fakeHub(), options: { failSQL?: string; saved?: ReturnTyp
 }
 const get = (h: ReturnType<typeof handler>, path: string, login = "owner") =>
   h(new Request("https://dash.test" + path, { headers: login ? { "Tailscale-User-Login": login } : {} }));
+
+test("GET /api/vendors answers like an unknown address", async () => {
+  const h = handler();
+  const unknown = await get(h, "/api/unknown");
+  const retired = await get(h, "/api/vendors");
+  expect(unknown.status).toBe(404);
+  expect(retired.status).toBe(unknown.status);
+  expect(await retired.text()).toBe(await unknown.text());
+});
 
 test("GET /api/agents: BrainBar's JSON, both Macs, behind the same login", async () => {
   const h = handler();
