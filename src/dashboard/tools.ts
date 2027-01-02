@@ -98,7 +98,7 @@ export type ToolRow = {
   why: string | null;
   note?: string;
   windows?: ReturnType<typeof antigravityWindows> | ReturnType<typeof providerWindows>;
-  /** The binding window's kind (Codex and Grok Build), so the page names the same period as /api/vendors. */
+  /** The binding window's kind (Codex and Grok Build), as selected by bindingWindow. */
   kind?: string | null;
 };
 
@@ -161,7 +161,7 @@ export function toolRows(i: {
   });
   const { m4 } = i;
   const generated = ts(m4.usage?.generated_at);
-  // The same 60 s future tolerance as /api/vendors (VENDOR_LIMITS.future_tolerance_s): past it, a time is not trusted.
+  // Ignore timestamps more than 60 seconds in the future.
   const FUTURE_MS = 60_000;
   // Why the whole file is not current, if it is not. Asleep/error keep the old numbers; missing has none.
   const fileWhy = !m4.usage

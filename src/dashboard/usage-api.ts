@@ -84,18 +84,18 @@ function timely(v: Vendor | undefined, now: number) {
 }
 
 /** The M4 transfer's Antigravity windows (T3 Code's own agy read) while that row is current: not marked stale, `timely`,
- * a percentage in 0–100 and a 5h or 7d window (overview.js `transferMeters`). */
+ * a percentage in 0–100 and a 5h or 7d window. */
 function transferWindows(v: Vendor | undefined, now: number) {
   const obs = Date.parse(v?.observed_at ?? "");
   if (!v || v.stale || !Array.isArray(v.windows) || !timely(v, now)) return { obs, windows: [] };
   return { obs, windows: v.windows.filter(w => num(w.pct) !== null && w.pct >= 0 && w.pct <= 100 && (w.window === "5h" || w.window === "7d")) };
 }
 
-/** Both of agy's pools, each window taken from the same source the card picks (overview.js `agyState` / `pick`):
+/** Both of agy's pools, with the source selected separately for each window:
  * agy's own window while its read is under 30 minutes old and the window has a number (0 included) or an explicit off;
  * else the transfer's current window for that pool and window, when it is newer than agy's read or agy has nothing for
  * the window. A window past its refresh, an aged agy window and a window no source has are null: the summary reports
- * only current readings (the card shows an aged one with its age, and never counts it either). Each window keeps its
+ * only current readings. Each window keeps its
  * read time, so the pool and the lab carry the time and reset of the window that binds them. Null when there is no agy
  * file, or no window of either source is current. */
 function agyLab(agy: AgyFile | null | undefined, v: Vendor | undefined, now: number) {
@@ -162,7 +162,7 @@ function lab(id: typeof LABS[number], v: Vendor | undefined, hand: UsageInput["h
     const read_at = iso(v.observed_at);
     // One pool per fixed id. The transfer may carry both of a pool's windows (binding first); each goes to its own slot,
     // and the pool's value is its tighter window still current, as in agy's branch. A window past its own reset has
-    // not been read since: its old percentage is not current (overview.js does the same).
+    // not been read since: its old percentage is not current.
     const shown = (w: NonNullable<Vendor["windows"]>[number] | undefined): Window => {
       const reset = iso(w?.resets_at);
       return { used_pct: !w || past(reset) ? null : num(w.pct), resets_at: w ? reset : null };
