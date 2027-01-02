@@ -1,11 +1,12 @@
 // GET /api/spend-page: what the Spend page draws, and nothing else. `?span=` is one of its four ranges, all of them ending
 // today; `?week=` with a Monday is a closed week. The counting, the split and the prices are spendAll's
 // (src/dashboard/spend.ts), so this page and /api/spend cannot disagree. A range is always whole Israel days.
-import { addDays, mondayOf, spendAll, spendDays, spendMetaSQL, spendParts, spendRowsSQL, type SpendMeta, type SpendQueryRow, type SpendView } from "../dashboard/spend";
+import { addDays, mondayOf, spendAll, spendDays, spendMetaSQL, spendParts, type SpendMeta, type SpendQueryRow, type SpendView } from "../dashboard/spend";
+import { pageBreakdown, pageRowsSQL } from "./hours";
 import type { ClickHouse } from "../lib/clickhouse";
 import { due } from "../limits/earlier";
 import { DAY } from "../limits/project";
-import { israelDay, israelDayStartUtcMs } from "../usage-daily/types";
+import { israelDay, israelDayStartUtcMs, parseIsoDay } from "../usage-daily/types";
 
 type Store = Pick<ClickHouse, "queryJSON">;
 /** The bars of each range. Thirty days are thirty bars here; /api/spend has them by week. */
@@ -19,6 +20,7 @@ const LATE = 20 * 60_000;
 /** ship_heartbeat drops a word after 30 days (schema/012). */
 const WORDS_KEPT = 30 * DAY;
 const KEEP_WEEKS = 60;
+const KEEP_DAYS = 60;
 const MACS = ["m1", "m4"] as const;
 const wordsSQL = `SELECT machine, toUnixTimestamp64Milli(max(ingested_at)) AS heard FROM tokenlayer.ship_heartbeat
  WHERE result = 'ok' AND machine IN ('m1', 'm4') GROUP BY machine SETTINGS max_execution_time=5`;
@@ -30,17 +32,19 @@ export function closedWeek(day: string, now: number): string | null {
 }
 
 /** One range, read whole: a question that fails fails all of it. */
-async function readView(store: Store, what: { span: PageSpan } | { week: string }) {
+async function readView(store: Store, what: { span: PageSpan } | { week: string } | { day: string }) {
   const signal = AbortSignal.timeout(10_000), ask = <T>(sql: string) => store.queryJSON<T>(sql, { signal });
   const [meta] = await ask<SpendMeta>(spendMetaSQL), now = Number(meta?.now);
   if (!meta || !Number.isFinite(now) || now <= 0) throw Error("The store gave no time");
   const span = "span" in what ? what.span : "lastweek";
   const view: SpendView = "span" in what ? { ...spendDays(what.span, meta.today, meta.first_day || null), bucket: PAGE_SPANS[what.span] }
+    : "day" in what ? { from: what.day, to: what.day, bucket: "day" }
     : { from: what.week, to: addDays(what.week, 6), bucket: "day" };
   // The store's own clock decides: a week it still counts in is not kept as a closed one.
   if ("week" in what && view.to >= meta.today) throw Error("This week is not over yet");
-  const [rows, words] = await Promise.all([ask<SpendQueryRow>(spendRowsSQL(view.from, view.to, view.bucket)),
+  const [raw, words] = await Promise.all([ask<SpendQueryRow>(pageRowsSQL(view, "day" in what)),
     ask<{ machine: string; heard: unknown }>(wordsSQL)]);
+  const { rows, hourly_days, hours } = pageBreakdown(raw, meta, view, "day" in what);
   const all = spendAll(rows, meta, span, view), parts = spendParts(rows, all.periods.map(p => p.start), view.bucket), open = view.to >= meta.today;
   /** Macs that may still hold numbers of these days: no good word since the days' end, or for a while when today is one of them. */
   const until = open ? now - LATE : israelDayStartUtcMs(addDays(view.to, 1));
@@ -49,12 +53,12 @@ async function readView(store: Store, what: { span: PageSpan } | { week: string 
     return (heard ?? now - WORDS_KEPT) < until ? [{ mac, heard }] : [];
   });
   return {
-    at: now, from: all.from, to: all.to, bucket: all.bucket, first_day: all.first_day, late,
+    at: now, from: all.from, to: all.to, bucket: hours ? "hour" as const : all.bucket, first_day: all.first_day, late, hourly_days,
     /** Since when nothing has changed, once that is long enough to say that the totals may not be kept up. */
     unchanged: open && all.stale && all.updated_at ? Date.parse(all.updated_at) : null,
     total: { tokens: all.total.tokens, cost: all.total.cost, unpriced_tokens: all.total.unpriced_tokens },
     models: all.models.map(({ key, family, tokens, cost, unpriced_tokens }) => ({ key, family, tokens, cost, unpriced_tokens })),
-    periods: all.periods.map(({ start, end, from, in_progress, before_records, future, tokens, uncovered, agents, locations, models }) =>
+    periods: (hours ?? all.periods).map(({ start, end, from, in_progress, before_records, future, tokens, uncovered, agents, locations, models }) =>
       ({ start, end, from, in_progress, before_records, future, tokens, uncovered, agents, locations, models })),
     rows: all.rows.map(({ project, tokens, cost, unpriced_tokens, agents, locations, families }) =>
       ({ project, tokens, cost, unpriced_tokens, agents, locations, families, ...parts.get(project)! })),
@@ -84,8 +88,13 @@ function line(store: Store, what: Parameters<typeof readView>[1]) {
   };
 }
 
+export function spendDay(value: string, now: number) {
+  return value.startsWith("20") && parseIsoDay(value) && value <= israelDay(now) ? value : null;
+}
+
 export function spendAnswer(store: Store) {
   const spans = new Map<PageSpan, ReturnType<typeof line>>(), weeks = new Map<string, ReturnType<typeof line>>();
+  const days = new Map<string, ReturnType<typeof line>>();
   /** `old`: a newer count was wanted and failed, so these are the numbers from before it. */
   async function answer(from: ReturnType<typeof line>, good: (k: Kept) => boolean, again: boolean): Promise<{ answer: SpendPage; old: boolean }> {
     const kept = from.kept();
@@ -103,6 +112,20 @@ export function spendAnswer(store: Store) {
     }
   }
   return {
+    day(day: string, again = false) {
+      const from = days.get(day) ?? line(store, { day });
+      days.delete(day);
+      days.set(day, from);
+      if (days.size > KEEP_DAYS) days.delete(days.keys().next().value!);
+      const end = israelDayStartUtcMs(addDays(day, 1));
+      return answer(from, k => {
+        const now = Date.now();
+        if (now < end) return now - k.read < FRESH;
+        // Never keep an in-progress strip across midnight, or a missing breakdown for a whole day.
+        if (k.answer.at < end) return false;
+        return k.answer.bucket === "hour" ? !due(end - DAY, k.read, now) : now - k.read < FRESH;
+      }, again);
+    },
     span(span: PageSpan, again = false) {
       let from = spans.get(span);
       if (!from) spans.set(span, from = line(store, { span }));

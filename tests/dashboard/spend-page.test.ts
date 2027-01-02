@@ -4,7 +4,7 @@ import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { addDays, mondayOf } from "../../src/dashboard/spend";
-import type { SpendPage } from "../../src/spend/answer";
+import { spendAnswer, type SpendPage } from "../../src/spend/answer";
 import { israelDay, israelDayStartUtcMs } from "../../src/usage-daily/types";
 import { CHANGES } from "./fixtures/agents";
 import { history, LONG_NAME, SATURDAY, spendDashboard, usage, type Options } from "./fixtures/spend";
@@ -97,7 +97,7 @@ for (const [name, change] of [["spring", CHANGES[0]], ["autumn", CHANGES[1]]] as
 
 test("only what the page draws leaves the server: no counts of messages, no sessions, no client", async () => {
   const { a } = await dashboard().get();
-  expect(Object.keys(a).sort()).toEqual(["at", "bucket", "first_day", "from", "late", "models", "periods", "prices", "rows", "to", "total", "unchanged"]);
+  expect(Object.keys(a).sort()).toEqual(["at", "bucket", "first_day", "from", "hourly_days", "late", "models", "periods", "prices", "rows", "to", "total", "unchanged"]);
   expect(Object.keys(a.rows[0]!).sort()).toEqual(["agents", "cost", "costs", "families", "locations", "parts", "project", "tokens", "unpriced_tokens"]);
   expect(JSON.stringify(a)).not.toMatch(/messages|session|t3-stamped|codex-cli|machine/);
 });
@@ -109,6 +109,87 @@ test("a question it does not know is refused before the store is asked", async (
   expect(d.state.asked).toEqual([]);
   expect((await d.ask("/api/spend-page", {}, "nobody")).status).toBe(403);
 });
+
+test("day clicks share a read, retry missing hours promptly and refresh on request", async () => {
+  const d = dashboard(), query = "?day=" + week(1), reads = () => d.state.asked.splice(0).length;
+  await Promise.all([d.get(query), d.get(query)]);
+  expect(reads()).toBe(3);
+  await d.get(query);
+  expect(reads()).toBe(0);
+  d.later(20_000);
+  await d.get(query);
+  expect(reads()).toBe(3);
+  await d.get(query, again);
+  expect(reads()).toBe(3);
+});
+
+test("days with hours expire at midnight, after twenty seconds today or on the closed-day schedule", async () => {
+  const d = dashboard({}, israelDayStartUtcMs(addDays(TODAY, 1)) - 25_000);
+  const answer = spendAnswer({ async queryJSON<T>(sql: string) {
+    const rows = await d.queryJSON<T>(sql);
+    if (sql.includes("usage_hourly")) {
+      const day = sql.match(/toDate\('([^']+)'\)/)![1];
+      return [...rows, { period: "available:" + day } as T];
+    }
+    return rows;
+  } });
+  const reads = async (day: string) => {
+    expect((await answer.day(day)).answer.bucket).toBe("hour");
+    return d.state.asked.splice(0).length;
+  };
+  expect(await reads(TODAY)).toBe(3);
+  d.later(20_000);
+  expect(await reads(TODAY)).toBe(3);
+  d.later(5000);
+  expect(await reads(TODAY)).toBe(3);
+  d.later(9 * MIN);
+  expect(await reads(TODAY)).toBe(0);
+  d.later(MIN);
+  expect(await reads(TODAY)).toBe(3);
+});
+
+/** A project's bars from its parts, and its tokens by agent, place and model. */
+function partsOf(row: SpendPage["rows"][number], bars: number) {
+  const tall = Array<number>(bars).fill(0), agents: Record<string, number> = {}, locations: Record<string, number> = {}, models: Record<string, number> = {};
+  for (const p of row.parts) for (const [i, n] of p.bars) {
+    tall[i]! += n;
+    for (const [all, k] of [[agents, p.agent], [locations, p.location], [models, p.model]] as const) all[k] = (all[k] ?? 0) + n;
+  }
+  return { tall, agents, locations, models };
+}
+for (const [name, day, count] of [["an ordinary day", addDays(TODAY, -3), 24], ["the day the clocks go forward", israelDay(CHANGES[0]), 23], ["the day they go back", israelDay(CHANGES[1]), 25]] as const)
+  test(`${name} by hour: a project's hours add up to its row, and in each hour all projects to the bar`, async () => {
+    const midnight = israelDayStartUtcMs(day), wall = new Intl.DateTimeFormat("en", { timeZone: "Asia/Jerusalem", hourCycle: "h23", hour: "2-digit" });
+    const labels = Array.from({ length: (israelDayStartUtcMs(addDays(day, 1)) - midnight) / H }, (_, i) => Number(wall.format(midnight + i * H)));
+    expect(labels).toHaveLength(count);
+    const d = dashboard({ rows: history(day, 3, 1) }, israelDayStartUtcMs(addDays(day, 2)) + 9 * H);
+    /** The same tokens as the day's, in hours: more the later it is, the rest in the last one, and each project absent in one hour. */
+    const split = (r: Record<string, unknown>, nth: number) => labels.map((hour, i) => {
+      const part = (k: string) => { const n = Number(r[k]), each = (at: number) => at === nth % 20 ? 0 : Math.floor(n * (at + 1) / 1000); return i < labels.length - 1 ? each(i) : n - labels.slice(0, -1).reduce((m, _, at) => m + each(at), 0); };
+      return { ...r, period: "hour:" + hour, input: part("input"), output: part("output"), cache_read: part("cache_read"), cache_write: part("cache_write") };
+    });
+    const store = (hours: boolean) => spendAnswer({ async queryJSON<T>(sql: string) {
+      const rows = await d.queryJSON<T>(sql);
+      if (!sql.includes("usage_hourly") || !hours) return rows;
+      const of = [...new Set((rows as { project: string }[]).map((r) => r.project))];
+      return [...rows, { period: "available:" + day } as T, ...rows.flatMap((r) => split(r as Record<string, unknown>, of.indexOf((r as { project: string }).project)) as T[])];
+    } });
+    const { answer: a } = await store(true).day(day), { answer: whole } = await store(false).day(day), sums = Array<number>(24).fill(0);
+    expect([a.bucket, a.periods.length, whole.bucket, whole.periods.length, a.rows.length > 8]).toEqual(["hour", 24, "day", 1, true]);
+    for (const row of a.rows) {
+      const { tall, ...split } = partsOf(row, 24);
+      expect([row.project, tall.reduce((n, x) => n + x, 0), split.agents, split.locations]).toEqual([row.project, row.tokens, row.agents, row.locations]);
+      expect(tall.filter(Boolean).length).toBeGreaterThan(20);
+      tall.forEach((n, i) => { sums[i]! += n; });
+    }
+    expect(sums).toEqual(a.periods.map((p) => p.tokens));
+    if (count === 23) expect([sums[2], sums[3]! > 0]).toEqual([0, true]);
+    if (count === 25) expect(sums[1]).toBeGreaterThan(sums[2]!); // the hour that comes twice
+    // The same projects, prices and parts without hours: one bar, and that bar is the row.
+    for (const row of whole.rows) expect([row.project, partsOf(row, 1).tall]).toEqual([row.project, [row.tokens]]);
+    const flat = (x: SpendPage) => x.rows.map(({ parts, ...row }) => ({ ...row, parts: parts.map((p) => [p.agent, p.location, p.model, p.bars.reduce((n, [, m]) => n + m, 0)]) }));
+    expect([flat(a), a.total, a.models]).toEqual([flat(whole), whole.total, whole.models]);
+  });
 
 test("a closed week is read once and kept, and read again while late rows may still reach it", async () => {
   // Monday 09:00: last week ended nine hours ago.
@@ -281,7 +362,9 @@ test("the page is Spend's own, without overview.js; the live hub's old address l
 // ---------- the page's reading ----------
 test("the page takes a whole answer and its own copy of it, and no part of a broken one", async () => {
   const { a } = await dashboard().get(), copy = plain(TL.usable(a));
-  expect(copy).toEqual({ ...plain(a), models: a.models.map((m) => ({ ...m, family: m.key ? m.family : "other" })) }); // no model id: with the unknown models
+  const { hourly_days, ...visible } = plain(a); // The current page only consumes the range.
+  expect(hourly_days).toEqual([]);
+  expect(copy).toEqual({ ...visible, models: a.models.map((m) => ({ ...m, family: m.key ? m.family : "other" })) }); // no model id: with the unknown models
   expect(plain(TL.usable(copy))).toEqual(copy);
   const broken: [string, (x: any) => void][] = [["no time", (x) => delete x.at], ["a day that is none", (x) => { x.from = `${YEAR}-02-30`; }], ["tokens as words", (x) => { x.total.tokens = "12"; }],
     ["less than none", (x) => { x.rows[0].tokens = -1; }], ["no bars", (x) => { x.periods = []; }], ["bars out of order", (x) => x.periods.reverse()], ["no models", (x) => delete x.models],

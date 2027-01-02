@@ -26,7 +26,7 @@ class Client extends ClickHouse {
   // and the INSERT statement in the URL. Leave the JSON body and insert settings intact.
   protected override post(...args: Parameters<ClickHouse["post"]>) {
     const [, params, body] = args;
-    const scope = (sql: string) => sql.replace(/\b(session_events|usage_daily(?:_reference)?(?:_runs)?|exchanged)\b/g, this.prefix + "$1");
+    const scope = (sql: string) => sql.replace(/\b(session_events|usage_hourly|usage_daily(?:_reference)?(?:_runs)?|exchanged)\b/g, this.prefix + "$1");
     const query = params.get("query");
     if (query) params.set("query", scope(query));
     else if (typeof body === "string") args[2] = scope(body);
@@ -60,7 +60,7 @@ async function setUp(command = false) {
   // with the same engines, partition keys and TTLs until the server is stopped.
   const prefix = command ? "" : `case${++nextCase}_`;
   const ch = new Client(local.client, prefix);
-  if (prefix) for (const table of ["session_events", "usage_daily", "usage_daily_runs"]) {
+  if (prefix) for (const table of ["session_events", "usage_daily", "usage_hourly", "usage_daily_runs"]) {
     await local.client.exec(`CREATE TABLE tokenlayer.${prefix}${table} AS tokenlayer.${table}`);
   }
   await ch.exec(`CREATE TABLE tokenlayer.${REFERENCE} AS tokenlayer.usage_daily`);
@@ -169,7 +169,8 @@ test("a run reads only the files that changed, and first fill, late lines, relab
     // An existing installation: usage_daily was filled by the full computation. The first run finds nothing to write.
     await rollupDaily(t.kept, {});
     const first = await t.run();
-    expect(first.read).toEqual({ mode: "rebuilt", pathsRead: 2, check: "none", fault: false });
+    // The initial fill includes the file from twenty days ago, outside the daily rewrite window.
+    expect(first.read).toEqual({ mode: "rebuilt", pathsRead: 3, check: "none", fault: false });
     expect(first.rowsWritten).toBe(0);
     await t.same();
     expect(statSync(t.file).mode & 0o777).toBe(0o600);
@@ -360,10 +361,19 @@ test("a run killed at any statement, a statement that fails, a file that cannot 
       for (let at = 0, n = 0; n >= at; at++) {
         await t.ch.insert("session_events", [line({ path: "/a.jsonl", day: d1 }), line({ path: `/k${at}.jsonl`, day: recentDay(at % 3) })]);
         n = 0;
-        t.kept.before = () => { if (killed ? n++ >= at : n++ === at) throw new Error("killed"); };
+        let hourly = false;
+        t.kept.before = sql => {
+          if (killed ? n++ >= at : n++ === at) {
+            hourly = sql.includes("usage_hourly");
+            throw new Error("killed");
+          }
+        };
         const done = await t.run().catch((err) => { expect(String(err)).toContain("killed"); });
         t.kept.before = null;
-        if (done && n > at) {
+        if (hourly) {
+          expect(done?.read.fault).toBe(true);
+          expect(t.warnings.at(-1)).toContain("usage_hourly");
+        } else if (done && n > at) {
           // It computed everything instead, and published the right rows at once.
           expect(done.read).toEqual({ mode: "full", pathsRead: null, check: "none", fault: true });
           wentOn++;
@@ -422,7 +432,7 @@ test("a file that is damaged, from other code, for another table or too short a 
     expect((await t.run({ days: 14 })).read).toMatchObject({ mode: "rebuilt", pathsRead: 2 });
     await t.same({ days: 14 });
     expect((await t.run({ days: 7 })).read.mode).toBe("changed");
-    t.clock.days = -1;
+    t.clock.days = -10; // Go back beyond even the older shares kept for hours.
     expect((await t.run()).read.mode).toBe("rebuilt");
     await t.same();
     t.clock.days = 0;
@@ -440,13 +450,13 @@ test("a file that is damaged, from other code, for another table or too short a 
     expect(caught.read.check).toBe("different");
     expect(t.warnings.at(-1)).toContain("differed from the full computation");
     await t.same();
-    expect((await t.run()).read).toEqual({ mode: "changed", pathsRead: 1, check: "none", fault: false });
+    expect((await t.run()).read).toEqual({ mode: "changed", pathsRead: 2, check: "none", fault: false });
     await t.same();
 
     // The full computation cannot run (its memory limit): the rows of the shares go out, and all files are read again.
     t.kept.before = (sql) => { if (sql.includes(FULL)) throw new Error("MEMORY_LIMIT_EXCEEDED"); };
     expect((await t.run({ full: true })).read.check).toBe("failed");
-    expect((await t.run()).read).toMatchObject({ pathsRead: 1, check: "none" });
+    expect((await t.run()).read).toMatchObject({ pathsRead: 2, check: "none" });
     t.kept.before = null;
     await t.same();
 
