@@ -1,4 +1,5 @@
 import type { ClickHouse } from "../lib/clickhouse";
+import { reconcileHours } from "./hourly";
 import type { ShipRoot } from "../ship/ship";
 import type { ZstdSpawner } from "../ship/zst";
 import { aggregateLocalRoots, summarizeByClientMonth, summarizeByHarnessMonth } from "./aggregate";
@@ -240,6 +241,9 @@ export async function backfillDaily(opts: BackfillOptions): Promise<BackfillResu
   let tombstonesWritten = 0;
   if (opts.apply && opts.clickhouse && planned.length > 0) {
     const targetDays = new Set(planned.map((r) => r.day));
+    // The local backfill has daily totals only. Retire the old detail before replacing even an equal total.
+    if (replace) await reconcileHours(opts.clickhouse, [], firstDay ?? undefined, machine,
+      r => targetDays.has(r.day) && isInBackfillScope(r, floor), true);
     const res = await writeDailyDiff(opts.clickhouse, planned, {
       kind: "backfill",
       machine,
