@@ -4,7 +4,7 @@ import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { addDays, mondayOf } from "../../src/dashboard/spend";
-import type { SpendPage } from "../../src/spend/answer";
+import { spendAnswer, type SpendPage } from "../../src/spend/answer";
 import { israelDay, israelDayStartUtcMs } from "../../src/usage-daily/types";
 import { CHANGES } from "./fixtures/agents";
 import { history, LONG_NAME, SATURDAY, spendDashboard, usage, type Options } from "./fixtures/spend";
@@ -76,6 +76,44 @@ test("a question it does not know is refused before the store is asked", async (
     expect([query, (await d.get(query)).status]).toEqual([query, 400]);
   expect(d.state.asked).toEqual([]);
   expect((await d.ask("/api/spend-page", {}, "nobody")).status).toBe(403);
+});
+
+test("day clicks share a read, retry missing hours promptly and refresh on request", async () => {
+  const d = dashboard(), query = "?day=" + week(1), reads = () => d.state.asked.splice(0).length;
+  await Promise.all([d.get(query), d.get(query)]);
+  expect(reads()).toBe(3);
+  await d.get(query);
+  expect(reads()).toBe(0);
+  d.later(20_000);
+  await d.get(query);
+  expect(reads()).toBe(3);
+  await d.get(query, again);
+  expect(reads()).toBe(3);
+});
+
+test("days with hours expire at midnight, after twenty seconds today or on the closed-day schedule", async () => {
+  const d = dashboard({}, israelDayStartUtcMs(addDays(TODAY, 1)) - 25_000);
+  const answer = spendAnswer({ async queryJSON<T>(sql: string) {
+    const rows = await d.queryJSON<T>(sql);
+    if (sql.includes("usage_hourly")) {
+      const day = sql.match(/toDate\('([^']+)'\)/)![1];
+      return [...rows, { period: "available:" + day } as T];
+    }
+    return rows;
+  } });
+  const reads = async (day: string) => {
+    expect((await answer.day(day)).answer.bucket).toBe("hour");
+    return d.state.asked.splice(0).length;
+  };
+  expect(await reads(TODAY)).toBe(3);
+  d.later(20_000);
+  expect(await reads(TODAY)).toBe(3);
+  d.later(5000);
+  expect(await reads(TODAY)).toBe(3);
+  d.later(9 * MIN);
+  expect(await reads(TODAY)).toBe(0);
+  d.later(MIN);
+  expect(await reads(TODAY)).toBe(3);
 });
 
 test("a closed week is read once and kept, and read again while late rows may still reach it", async () => {
