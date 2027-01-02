@@ -40,12 +40,16 @@ function sourceOf(id: string, s: Shell): Source {
   if (id.startsWith("thread:import:")) return "moved";
   return s.linkOrigin ? "remote agent" : "outside";
 }
+// Migration 193 removed the full run indexes. Match the partial fold index and
+// keep the thread check as a filter so SQLite cannot walk a whole thread instead.
+const itemsOf = (owner: "r" | "s") =>
+  `i.run_id = ${owner}.run_id AND i.inline_work_output >= 0 AND +i.thread_id = ${owner}.thread_id`;
 /** Somebody pressed Stop, or an agent cancelled it: on this turn, or on the parent's turn that delegated the thread. */
 const STOP = `(EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i
-    WHERE i.thread_id = r.thread_id AND i.run_id = r.run_id AND i.type = 'run_interrupt_request' AND i.status <> 'cancelled')
+    WHERE ${itemsOf("r")} AND i.type = 'run_interrupt_request' AND i.status <> 'cancelled')
   OR EXISTS (SELECT 1 FROM orchestration_v2_projection_subagents s
     CROSS JOIN orchestration_v2_projection_turn_items i
-    WHERE s.child_thread_id = r.thread_id AND i.thread_id = s.thread_id AND i.run_id = s.run_id
+    WHERE s.child_thread_id = r.thread_id AND ${itemsOf("s")}
       AND i.type = 'run_interrupt_request' AND i.status <> 'cancelled')) AS stop`;
 const THREAD = `t.thread_id, t.title, p.title AS project, t.archived_at, t.payload_json AS payload,
   r.completed_at, json_extract(r.payload_json, '$.modelSelection.model') AS model`;
@@ -100,6 +104,10 @@ SELECT command_type FROM orchestration_command_receipts WHERE aggregate_kind = '
  */
 export function stoppedThreads(path: string, since: number, only?: string): Stopped[] {
   using db = new Database(path, { readonly: true });
+  // Preserve the old winners for equal ordinals. The old run index was read
+  // backwards. After its removal the thread/type index supplied ties in key order.
+  const legacy = db.query("SELECT 1 FROM sqlite_schema WHERE name = 'orchestration_v2_projection_turn_items_run_ordinal_idx'").get();
+  const newest = legacy ? "i.ordinal DESC, i.rowid DESC" : "i.ordinal DESC, i.type, i.status, i.rowid";
   // Intersect the status index with recent rowids before fetching payloads. Every failure
   // qualifies for the partial last-executed index, whose date follows the null flag.
   const rows = db.query<Row & { run: number; started: string | null; later: number; unstarted: number; stop: number; message: string | null; code: string | null }, Record<string, string>>(`
@@ -119,9 +127,9 @@ SELECT ${THREAD}, r.ordinal AS run, json_extract(r.payload_json, '$.startedAt') 
     WHERE l.thread_id = r.thread_id AND l.ordinal > r.ordinal ORDER BY l.ordinal DESC LIMIT 1), 0) AS unstarted,
   ${STOP},
   (SELECT json_extract(i.payload_json, '$.text') FROM orchestration_v2_projection_turn_items i
-    WHERE i.thread_id = r.thread_id AND i.run_id = r.run_id AND i.type IN ('assistant_message', 'user_message') ORDER BY i.ordinal DESC LIMIT 1) AS message,
+    WHERE ${itemsOf("r")} AND i.type IN ('assistant_message', 'user_message') ORDER BY ${newest} LIMIT 1) AS message,
   (SELECT json_extract(i.payload_json, '$.failure.code') FROM orchestration_v2_projection_turn_items i
-    WHERE i.thread_id = r.thread_id AND i.run_id = r.run_id AND i.type = 'error' ORDER BY i.ordinal DESC LIMIT 1) AS code
+    WHERE ${itemsOf("r")} AND i.type = 'error' ORDER BY ${newest} LIMIT 1) AS code
 FROM f ${FROM}`).all({ $since: iso(since), ...(only === undefined ? {} : { $only: only }) });
   const thread = threadOf(db);
   return rows.flatMap((r): Stopped[] => {
@@ -153,7 +161,7 @@ WITH f AS (
     max(CASE WHEN r.completed_at < $started AND json_extract(i.payload_json, '$.title') = 'Server restarted' THEN r.ordinal END) AS earlier
   FROM orchestration_v2_projection_threads k
   CROSS JOIN orchestration_v2_projection_runs r ON r.thread_id = k.thread_id
-  CROSS JOIN orchestration_v2_projection_turn_items i ON i.thread_id = r.thread_id AND i.run_id = r.run_id AND ${NOTE}
+  CROSS JOIN orchestration_v2_projection_turn_items i ON ${itemsOf("r")} AND ${NOTE}
   WHERE r.status = 'cancelled' ${only === undefined ? "" : "AND k.thread_id = $only"}
     AND r.rowid IN (
       SELECT recent.rowid FROM (
@@ -177,7 +185,7 @@ SELECT ${THREAD}, r.ordinal AS run, f.earlier IS r.ordinal AS earlier, f.subsequ
   ${STOP},
   (SELECT v.status FROM orchestration_v2_projection_provider_turns v JOIN orchestration_v2_projection_run_attempts a ON a.attempt_id = v.run_attempt_id
     WHERE a.run_id = r.run_id ORDER BY a.attempt_ordinal DESC, v.ordinal DESC LIMIT 1) AS turn,
-  EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i WHERE i.thread_id = r.thread_id AND i.run_id = r.run_id AND i.status <> 'completed'
+  EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i WHERE ${itemsOf("r")} AND i.status <> 'completed'
     AND i.type IN ('approval_request', 'user_input_request', 'secret_request')) AS asked
 FROM f ${FROM}`).all({ $previous: iso(previous), $boot: iso(startedAt), $started: iso(Math.max(previous, startedAt - 5 * 60_000)), ...(only === undefined ? {} : { $only: only }) });
   const thread = threadOf(db);
