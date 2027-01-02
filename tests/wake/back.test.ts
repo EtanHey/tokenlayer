@@ -47,6 +47,12 @@ const stopped = (id: string, status: 401 | 429 | 503 = 401, o: Partial<Fixture> 
 const his = (id: string, status: 401 | 429 | 503 = 401, o: Partial<Fixture> = {}) =>
   stopped(id, status, { createdBy: "user", ...(status === 429 ? { recovery: { snooze: true, autoResume: true } } : {}), ...o });
 
+test("broken usage cannot suppress the return line", async () => {
+  writeFileSync(join(dir, "usage.json"), "{");
+  await look(); comeBack();
+  expect((await look(20 * second)).status.problem).toBeNull();
+  expect(posts()[0]).toContain("ACCOUNT IS BACK");
+});
 test("a return with nothing woken gets its line at the first look, for both Macs", async () => {
   await look(); comeBack(); await look(20 * second);
   expect(says()).toBe(`${NONE} No agent thread had to be woken.`);

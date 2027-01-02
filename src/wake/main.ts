@@ -42,7 +42,7 @@ const state = join(base, "userdata/statev2.sqlite");
 // The hub and its controller run on the M1. The M4 reads the files there over ssh, the way it already sends usage readings.
 const fromM1 = (command: string) => run(hubSSH(`cd "$HOME/.config/tokenlayer" && ${command}`), 20_000);
 const result = await pass({
-  now: Date.now, machine, dir, dryRun, save,
+  now: Date.now, machine, dir, dryRun, save, log: writeErr,
   server: () => readServer(join(base, "userdata/server-runtime.json"), state, Date.now()),
   serving: async () => machine === "m1" || env.TOKENLAYER_SERVING_FILE ? readFileSync(servingPath(), "utf8") : fromM1("cat hub-serving.json"),
   threads: (since, only) => stoppedThreads(state, since, only),
