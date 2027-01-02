@@ -362,10 +362,11 @@ test("the page is Spend's own, without overview.js; the live hub's old address l
 // ---------- the page's reading ----------
 test("the page takes a whole answer and its own copy of it, and no part of a broken one", async () => {
   const { a } = await dashboard().get(), copy = plain(TL.usable(a));
-  const { hourly_days, ...visible } = plain(a); // The current page only consumes the range.
-  expect(hourly_days).toEqual([]);
-  expect(copy).toEqual({ ...visible, models: a.models.map((m) => ({ ...m, family: m.key ? m.family : "other" })) }); // no model id: with the unknown models
+  expect(a.hourly_days).toEqual([]);
+  expect(copy).toEqual({ ...plain(a), models: a.models.map((m) => ({ ...m, family: m.key ? m.family : "other" })) }); // no model id: with the unknown models
   expect(plain(TL.usable(copy))).toEqual(copy);
+  const { hourly_days, ...older } = copy; // kept in the browser by the page before this one
+  expect(plain(TL.usable(older))).toEqual(copy);
   const broken: [string, (x: any) => void][] = [["no time", (x) => delete x.at], ["a day that is none", (x) => { x.from = `${YEAR}-02-30`; }], ["tokens as words", (x) => { x.total.tokens = "12"; }],
     ["less than none", (x) => { x.rows[0].tokens = -1; }], ["no bars", (x) => { x.periods = []; }], ["bars out of order", (x) => x.periods.reverse()], ["no models", (x) => delete x.models],
     ["a price page that is no web page", (x) => { x.prices[0].url = "javascript:alert(1)"; }], ["a Mac it does not know", (x) => { x.late = [{ mac: "x", heard: null }]; }], ["a project without a name", (x) => { x.rows[0].project = null; }],
@@ -385,6 +386,57 @@ test("the page takes a whole answer and its own copy of it, and no part of a bro
   const read = plain(TL.usable(odd));
   expect([read.rows[0].agents, read.rows[0].locations]).toEqual([{ claude: 5, other: 8 }, { unknown: 13 }]);
   expect(Object.entries(read.periods[0].models)).toEqual([["__proto__", 3], ["constructor", 4]]);
+});
+
+for (const [name, day, skipped] of [["an ordinary day", addDays(TODAY, -3), null], ["the 23 hours of spring", israelDay(CHANGES[0]), 2], ["the 25 hours of autumn", israelDay(CHANGES[1]), null]] as const)
+  test(`${name} on the page: 24 bars that add up to the day's bar in its range and to the list, and with a project chosen to its row`, async () => {
+    const d = dashboard({ rows: history(addDays(day, 2), 12, 1), hours: () => true }, israelDayStartUtcMs(addDays(day, 2)) + 9 * H), add = (list: any[]) => list.reduce((n: number, x: any) => n + x.tokens, 0);
+    const range = plain(TL.usable((await d.get("?span=30d")).a)), a = plain(TL.usable((await d.get("?day=" + day)).a)), bar = range.periods.find((p: any) => p.start === day);
+    expect([range.hourly_days.includes(day), a.bucket, a.periods.length, bar.tokens > 100 * M]).toEqual([true, "hour", 24, true]);
+    expect([add(a.periods), a.total.tokens, add(a.rows)]).toEqual([bar.tokens, bar.tokens, bar.tokens]);
+    expect(a.periods.flatMap((p: any, hour: number) => p.tokens ? [] : [hour])).toEqual(skipped === null ? [] : [skipped]);
+    for (const row of a.rows) {
+      const one = plain(TL.scope(a, { project: row.project })), there = plain(TL.scope(range, { project: row.project })).periods.find((p: any) => p.start === day);
+      expect([row.project, add(one.periods), one.total.tokens, add(one.models), one.periods.length]).toEqual([row.project, row.tokens, there.tokens, row.tokens, 24]);
+    }
+  });
+
+test("a day by hour is taken whole or not at all, and one without hours is its one bar", async () => {
+  const d = dashboard({ hours: (day) => day !== week(1) }), day = addDays(TODAY, -2), { a } = await d.get("?day=" + day), one = plain(TL.usable((await d.get("?day=" + week(1))).a));
+  expect(plain(TL.usable(a))).toMatchObject({ bucket: "hour", from: day, to: day });
+  expect([one.bucket, one.periods.length, one.periods[0].tokens]).toEqual(["day", 1, one.total.tokens]);
+  const broken: [string, (x: any) => void][] = [["23 bars", (x) => x.periods.pop()], ["an hour of another day", (x) => { x.periods[3].start = TODAY + "T03:00"; }], ["an hour that is none", (x) => { x.periods[3].start = day + "T3:00"; }],
+    ["two hours the wrong way round", (x) => { [x.periods[3], x.periods[4]] = [x.periods[4], x.periods[3]]; }], ["hours over two days", (x) => { x.to = TODAY; }], ["hours that call themselves days", (x) => { x.bucket = "day"; }],
+    ["a project's hour that its bar does not have", (x) => { const p = x.rows[0].parts.find((y: any) => y.bars.length > 1); p.bars[0][1] -= 1; p.bars[1][1] += 1; }], ["a total of another day", (x) => { x.total.tokens += 1; }], ["a day with hours that is no day", (x) => { x.hourly_days = ["x"]; }]];
+  for (const [what, brk] of broken) { const x = plain(a); brk(x); expect([what, TL.usable(x)]).toEqual([what, null]); }
+});
+
+test("a day still running has all its 24 hours, also those to come: one of them missing is no answer", async () => {
+  const { a } = await dashboard({ hours: () => true }).get("?day=" + TODAY), x = plain(a);
+  expect([x.periods[23].future, x.periods[23].tokens, TL.usable(x) !== null]).toEqual([true, 0, true]);
+  x.periods.pop(); // nothing else is wrong: every sum and every place of a part still holds
+  expect(TL.usable(x)).toBeNull();
+});
+
+test("an answer is a day's only when it is all of that very day", async () => {
+  const day = week(1), d = dashboard({ hours: (x) => x !== day }), bare = plain(TL.usable((await d.get("?day=" + day)).a)), hourly = plain(TL.usable((await d.get("?day=" + addDays(day, 1))).a));
+  expect([TL.ofDay(bare, day), TL.ofDay(hourly, addDays(day, 1)), TL.ofDay(bare, addDays(day, 1)), TL.ofDay(hourly, day)]).toEqual([true, true, false, false]);
+  const wrong = (o: object, bar: object = {}) => TL.ofDay({ ...bare, ...o, periods: [{ ...bare.periods[0], ...bar }] }, day);
+  expect([wrong({}), wrong({}, { start: addDays(day, 1) }), wrong({}, { tokens: 1 }), wrong({ to: addDays(day, 1) }), wrong({ bucket: "week" })]).toEqual([true, false, false, false, false]);
+  expect(TL.ofDay({ ...bare, periods: [...bare.periods, bare.periods[0]] }, day)).toBe(false);
+});
+
+test("the words of an hour and of a day, and how long a day's answer is good for, before and after its midnight", () => {
+  const hour = (h: string, o: object = {}) => TL.said({ start: `${TODAY}T${h}:00`, in_progress: false, ...o }, "hour", false);
+  expect([hour("00"), hour("09"), hour("23"), hour("17", { in_progress: true })]).toEqual(["00:00 to 01:00", "09:00 to 10:00", "23:00 to 24:00", "17:00 to now"]);
+  expect([TL.date(`${YEAR}-12-31`, `${YEAR + 1}-01-02`), TL.date(`${YEAR - 1}-06-03`, `${YEAR}-12-27`)]).toEqual([expect.stringMatching(/^\w{3} 31 Dec$/), expect.stringMatching(new RegExp(`^\\w{3} 3 Jun ${YEAR - 1}$`))]);
+  const midnight = israelDayStartUtcMs(addDays(TODAY, 1)), open = { at: midnight - 5000, to: TODAY, bucket: "hour" }, over = { ...open, at: midnight + 5000 };
+  const stale = (a: object, now: number, failed = false) => TL.stale(a, null, failed, now, TODAY), good = (a: object, now: number, o: object = {}) => TL.goodFor({ a, ...o }, null, now, TODAY);
+  // Read before its midnight, a day lacks its end: old at once, and asked for at once.
+  expect([stale(open, midnight - 1), stale(open, midnight), good(open, midnight - 1), good(open, midnight), good(open, midnight, { failed: true })]).toEqual([false, true, 55_000, 0, 55_000]);
+  // Read after it, it is a closed day like those of a closed week.
+  expect([stale(over, midnight + DAY), stale(over, midnight + DAY, true), good(over, midnight + 3 * DAY - 1), good(over, midnight + 3 * DAY)]).toEqual([false, true, 10 * MIN, DAY]);
+  expect(good({ ...over, bucket: "day" }, midnight + H)).toBe(55_000); // its hours may still come
 });
 
 test("numbers: short, never rounded to nothing, and a plus where a price is not whole", () => {

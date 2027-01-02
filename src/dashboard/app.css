@@ -1012,7 +1012,15 @@ button.tot.fold { border: 0; background: none; padding: 0; text-align: left; cur
 .spend .key li { display: flex; align-items: center; gap: 7px; color: var(--ink-2); white-space: nowrap; }
 .spend .key b { font-weight: 500; color: var(--ink); }
 .spend .key li.quiet { color: var(--ink-3); }
-/* One project alone: its name where the range's stood, and the way back at the end of that line. */
+/* One project or one day alone: its name where the range's stood, and the way back at the end of that line. With both, the
+   project has the title and the day stands by the number. */
+.spend .pool .left #when { flex-basis: 100%; color: var(--ink-2); } /* a line of its own: one place, whatever the number */
+.spend .pool .left:has(#when:not([hidden])) b:empty { min-height: 1lh; } /* and without a number the same place */
+/* A day that opens: the hand on it says so, and answers a press at once, also while its hours are on their way. */
+.spend .pool .plot.opens { cursor: pointer; }
+.spend .pool .plot.opening { cursor: progress; }
+.spend .pool .plot.opens .hand.band { background: rgba(255, 255, 255, 0.18); }
+.spend .pool .plot:is(.opens:active, .opening) .hand.band { background: rgba(255, 255, 255, 0.22); }
 .spend .pool .facts .title { align-self: stretch; }
 .spend .pool h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .spend .whole { flex: none; display: flex; align-items: center; gap: 3px; margin: 0 -7px 0 auto; padding: 0 7px; height: 24px; border: 0; border-radius: 6px; background: none; color: var(--ink-2); font-size: 13px; cursor: pointer; transition: color 120ms ease, transform 120ms var(--ease-out); }
