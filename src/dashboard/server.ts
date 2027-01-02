@@ -462,7 +462,7 @@ export function createHandler(o: {
           if (!day && !week && !(key === "span" && Object.hasOwn(PAGE_SPANS, value)))
             return json({ error: key === "week" ? "Invalid week" : "Invalid span" }, 400);
           try {
-            const { answer, old } = await (day ? spendPage.day(day) : week ? spendPage.week(week, again) : spendPage.span(value as PageSpan, again));
+            const { answer, old } = await (day ? spendPage.day(day, again) : week ? spendPage.week(week, again) : spendPage.span(value as PageSpan, again));
             const response = json(answer);
             if (old) response.headers.set("X-Tokenlayer-Old", "1");
             return response;

@@ -20,6 +20,7 @@ const LATE = 20 * 60_000;
 /** ship_heartbeat drops a word after 30 days (schema/012). */
 const WORDS_KEPT = 30 * DAY;
 const KEEP_WEEKS = 60;
+const KEEP_DAYS = 60;
 const MACS = ["m1", "m4"] as const;
 const wordsSQL = `SELECT machine, toUnixTimestamp64Milli(max(ingested_at)) AS heard FROM tokenlayer.ship_heartbeat
  WHERE result = 'ok' AND machine IN ('m1', 'm4') GROUP BY machine SETTINGS max_execution_time=5`;
@@ -93,6 +94,7 @@ export function spendDay(value: string, now: number) {
 
 export function spendAnswer(store: Store) {
   const spans = new Map<PageSpan, ReturnType<typeof line>>(), weeks = new Map<string, ReturnType<typeof line>>();
+  const days = new Map<string, ReturnType<typeof line>>();
   /** `old`: a newer count was wanted and failed, so these are the numbers from before it. */
   async function answer(from: ReturnType<typeof line>, good: (k: Kept) => boolean, again: boolean): Promise<{ answer: SpendPage; old: boolean }> {
     const kept = from.kept();
@@ -110,8 +112,19 @@ export function spendAnswer(store: Store) {
     }
   }
   return {
-    async day(day: string) {
-      return { answer: await readView(store, { day }), old: false };
+    day(day: string, again = false) {
+      const from = days.get(day) ?? line(store, { day });
+      days.delete(day);
+      days.set(day, from);
+      if (days.size > KEEP_DAYS) days.delete(days.keys().next().value!);
+      const end = israelDayStartUtcMs(addDays(day, 1));
+      return answer(from, k => {
+        const now = Date.now();
+        if (now < end) return now - k.read < FRESH;
+        // Never keep an in-progress strip across midnight, or a missing breakdown for a whole day.
+        if (k.answer.at < end) return false;
+        return k.answer.bucket === "hour" ? !due(end - DAY, k.read, now) : now - k.read < FRESH;
+      }, again);
     },
     span(span: PageSpan, again = false) {
       let from = spans.get(span);

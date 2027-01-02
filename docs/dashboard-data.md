@@ -265,7 +265,9 @@ the total, its price, one bar per day, week or month, and the projects.
   first recorded day, and `uncovered` names agents whose own records start later. None of these is a zero.
 - A range is good for 20 seconds, and never past midnight in Israel, when its last day is not today any more. A week that is over is kept and read again by the rule of Usage limits' closed days (`due` in
   `src/limits/earlier.ts`): after 10 minutes in the three days after its end, when a Mac that slept may still send its
-  sessions, and once a day later on. `X-Tokenlayer-Refresh: 1` always reads again.
+  sessions, and once a day later on. The last 60 requested days share reads. A closed day with hours follows the same
+  schedule as a closed week. Today and days awaiting hours expire after 20 seconds, and today's answer expires at
+  Israel midnight even if newer. `X-Tokenlayer-Refresh: 1` always reads again.
 - The questions for one range go one after the other, so an older answer never replaces a newer one. An answer is whole or
   it is none. When a new read fails, the last good answer comes with `X-Tokenlayer-Old: 1` and the page marks its
   "Updated" time; with no answer yet it is a 503. The failure is remembered for that range: every later question reads again,
