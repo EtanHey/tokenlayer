@@ -170,11 +170,10 @@ describe("API", () => {
     await get(h, "/api/overview?window=3h");
     expect(queries).toContain(agentsSpanSQL("7d"));
     expect(queries).toContain(spendSQL);
-    // The same number of queries per request as the default overview. The hour-of-week history is read in full once
-    // (every 15 minutes); later overviews read only the rows ingested since.
+    // Both spans cost the same. Neither reads hour-of-week history or tops it up.
     expect(queries.length - count).toBe(count);
-    expect(queries.filter(q => q.includes("lagInFrame(state)"))).toHaveLength(1);
-    expect(queries.filter(q => q.includes("ingested_at >= fromUnixTimestamp64Milli"))).toHaveLength(1);
+    expect(queries.filter(q => q.includes("lagInFrame(state)"))).toHaveLength(0);
+    expect(queries.filter(q => q.includes("ingested_at >= fromUnixTimestamp64Milli"))).toHaveLength(0);
     for (const bad of ["agents=90d", "spend=year", "agents=7d' OR 1=1"])
       expect((await get(h, "/api/overview?window=3h&" + bad)).status).toBe(400);
   });

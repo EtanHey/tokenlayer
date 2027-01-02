@@ -40,17 +40,15 @@ test("the hand-reading command replaces a private file and rejects invalid write
     expect((await readHandReading(file))?.pools.gemini.five_hour_left).toBe(0);
     expect(await readdir(dir)).toEqual(["hand-readings.json"]);
 
-    const route = createHandler({
+    const route = () => createHandler({
       logins: ["fixture"], origin: "https://dash.test", secret: "fixture", hub: fakeHub() as never,
       ch: { queryJSON: async () => [] }, vendors: async () => ({ error: "Vendor snapshot unavailable" }),
-      handReading: () => readHandReading(file),
+      path: join(home, "state.json"), agyQuota: async () => null, handReading: () => readHandReading(file),
     });
-    const request = () => route(new Request("https://dash.test/api/vendors", {
+    const request = async () => (await (await route()(new Request("https://dash.test/api/usage", {
       headers: { "Tailscale-User-Login": "fixture", "X-Tokenlayer-Refresh": "1" },
-    }));
-    expect(await (await request()).json()).toEqual({
-      error: "Vendor snapshot unavailable", hand_reading: await readHandReading(file),
-    });
+    }))).json()).labs.find((lab: { id: string }) => lab.id === "antigravity");
+    expect(await request()).toMatchObject({ source: "hand", read_at: at.toISOString(), used_pct: 100 });
     const badEntries = [
       { ...body.antigravity, read_at: "yesterday" },
       { ...body.antigravity, pools: { ...body.antigravity.pools, gemini: {} } },
@@ -61,7 +59,7 @@ test("the hand-reading command replaces a private file and rejects invalid write
       expect(await readHandReading(file)).toBeNull();
       expect(cli("--show").exitCode).toBe(1);
     }
-    expect(await (await request()).json()).toEqual({ error: "Vendor snapshot unavailable" });
+    expect(await request()).toMatchObject({ source: null, used_pct: null, stale: true });
   } finally {
     await rm(home, { recursive: true, force: true });
   }

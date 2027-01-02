@@ -5,11 +5,7 @@ import { ANTIGRAVITY_POOLS, VENDOR_IDS, envelope, poolWindows } from '../usage/v
 import { VENDOR_RETENTION_DAYS, type readVendorInbox } from '../usage/vendor-queue';
 import { readVendorSnapshot } from './vendors';
 import type { VendorReading } from '../usage/vendors';
-import { AGY_POOLS, type AgyFile } from '../usage/agy-quota';
-import { AGY_FRESH_MINUTES, FRESH_MINUTES, historyFrom, seasonalPath, type Observation } from '../forecast/seasonal';
-import { RESET_TOLERANCE_MS, roughPath } from '../forecast/rough';
-import { groupObservations, vendorLiveSQL, vendorObservation, type VendorRow } from '../forecast/history';
-import { measuredFor, readScores } from '../forecast/scores';
+import type { AgyFile } from '../usage/agy-quota';
 
 export { VENDOR_RETENTION_DAYS };
 // The providers with a quota reading. Kiro never had one, so it never had a recorded line either.
@@ -18,13 +14,9 @@ const poolKey = (id: typeof ANTIGRAVITY_POOLS[number]) => `antigravity-${id}` as
 /** agy usage --json (docs/agy-quota.md): one series per pool and window, so both meters keep their own line. */
 export const AGY_WINDOWS = [['weekly', '7d'], ['five_hour', '5h']] as const;
 const agyKey = (pool: string, window: string) => `antigravity-${pool}-${window === '7d' ? 'weekly' : '5h'}`;
-const agyIds = AGY_POOLS.flatMap(([pool]) => AGY_WINDOWS.map(([, window]) => agyKey(pool, window)));
 const cacheIds = [...ids, ...ANTIGRAVITY_POOLS.map(poolKey)];
-const seriesIds = [...cacheIds, ...cacheIds.map(id => `${id}-m1`), ...agyIds];
 type AgyRead = () => Promise<AgyFile | null>;
 const noAgy: AgyRead = async () => null;
-/** A window shared by allowances that reset at different times: whose meter a line would be cannot be known. */
-const AMBIGUOUS: unique symbol = Symbol('ambiguous-allowance');
 type Snapshot = Awaited<ReturnType<typeof readVendorSnapshot>>;
 type Pool = ReturnType<typeof poolWindows>[number];
 type Row = {vendor:string; observed_at:string; pct:number; window:string|null; reset_at:string|null; source?:'m1'|'m4'};
@@ -39,7 +31,6 @@ type Sources = {
   inbox?: InboxRead;
   publish?: (snapshot: VisibleSnapshot) => void;
 };
-type SeriesRow = {hour:string; read_at:string; pct:number; reset_at:string|null; window:string|null};
 const date = (t:string) => t.replace('T',' ').replace('Z','');
 
 /** Keep M4's recorded series names. An unverified M1 reading has its own series. */
@@ -184,166 +175,6 @@ export function vendorCollector(ch:Pick<ClickHouse,'queryJSON'|'insert'>,
    * one follows it, and callers that come meanwhile share that one. */
   const fresh = () => !active ? collect() : next ??= active.catch(() => {}).then(() => {next=undefined; return collect();});
   return Object.assign(collect, {fresh});
-}
-
-export const vendorHistorySQL = `SELECT vendor, hour, read_at,
- tupleElement(reading, 1) AS pct, toUnixTimestamp64Milli(tupleElement(reading, 2)) AS reset_at,
- tupleElement(reading, 3) AS window
- FROM (SELECT vendor, toUnixTimestamp64Milli(toDateTime64(toStartOfHour(observed_at), 3, 'UTC')) AS hour,
- toUnixTimestamp64Milli(max(observed_at)) AS read_at, argMax(tuple(pct, reset_at, window), observed_at) AS reading
- FROM tokenlayer.vendor_usage FINAL
- WHERE vendor IN (${seriesIds.map(id => `'${id}'`).join(', ')})
- AND observed_at > now64(3) - INTERVAL 30 DAY AND observed_at <= now64(3) + INTERVAL 60 SECOND
- GROUP BY vendor, hour)
- ORDER BY vendor, hour LIMIT ${seriesIds.length * (VENDOR_RETENTION_DAYS * 24 + 2)} SETTINGS max_execution_time=5`;
-
-/** Bounded hourly series with normalized timestamps matching the existing recorded() page model. */
-export async function vendorHistory(ch:Pick<ClickHouse,'queryJSON'>) {
-  const result = Object.fromEntries(seriesIds.map(id => [id, [] as SeriesRow[]])) as Record<typeof seriesIds[number],SeriesRow[]>;
-  const rows = await ch.queryJSON<{vendor:string;hour:number;read_at:number;pct:number;reset_at:number|null;window:string|null}>(vendorHistorySQL);
-  for (const r of rows) if (seriesIds.includes(r.vendor as typeof seriesIds[number])) {
-    result[r.vendor as typeof seriesIds[number]].push({hour:new Date(Number(r.hour)).toISOString(),
-      read_at:new Date(Number(r.read_at)).toISOString(),pct:r.pct,
-      reset_at:r.reset_at === null ? null : new Date(Number(r.reset_at)).toISOString(),window:r.window});
-  }
-  return result;
-}
-
-type CoverageRow = {
-  vendor: string; window: string | null; from: number; to: number;
-  from_pct: number; to_pct: number; from_reset: string | null; to_reset: string | null;
-};
-
-/** Keep only the two observations bracketing each outage, plus the last observation
- * per window so the browser can account for a fresh snapshot before it is collected. */
-async function vendorCoverage(ch: Pick<ClickHouse,'queryJSON'>, snapshot: VisibleSnapshot, file: AgyFile | null) {
-  const cutoffs = new Map<string, number>();
-  const cutoff = (id: string, t: string | null | undefined) => {
-    const at = Date.parse(t ?? '');
-    if (Number.isFinite(at)) cutoffs.set(id, at);
-  };
-  if (!('error' in snapshot)) {
-    for (const id of ids) cutoff(snapshot.series?.[id] ?? id, snapshot.vendors[id].observed_at);
-    for (const pool of ANTIGRAVITY_POOLS) {
-      const key = poolKey(pool);
-      cutoff(snapshot.series?.[key] ?? key, snapshot.vendors.antigravity.observed_at);
-    }
-  }
-  for (const id of agyIds) cutoff(id, file?.read_at);
-  if (!cutoffs.size) return {};
-  // Series names are fixed above. Cutoffs are numeric UTC milliseconds from the current snapshots.
-  const eligible = [...cutoffs].map(([id, at]) =>
-    `(vendor = '${id}' AND observed_at <= fromUnixTimestamp64Milli(${at}, 'UTC'))`).join(' OR ');
-  const limit = seriesIds.length * (VENDOR_RETENTION_DAYS * 24 + 2);
-  const rows = await ch.queryJSON<CoverageRow>(`
-    SELECT vendor, window, t AS from, next_t AS to, pct AS from_pct, next_pct AS to_pct,
-      toUnixTimestamp64Milli(reset_at) AS from_reset, toUnixTimestamp64Milli(next_reset) AS to_reset
-    FROM (
-      SELECT vendor, window, toUnixTimestamp64Milli(observed_at) AS t, pct, reset_at,
-        leadInFrame(t, 1, toInt64(0)) OVER series AS next_t,
-        leadInFrame(pct, 1) OVER series AS next_pct,
-        leadInFrame(reset_at, 1) OVER series AS next_reset
-      FROM tokenlayer.vendor_usage FINAL
-      WHERE observed_at > now64(3) - INTERVAL 30 DAY AND observed_at <= now64(3) + INTERVAL 60 SECOND
-        AND pct BETWEEN 0 AND 100 AND (${eligible})
-      WINDOW series AS (PARTITION BY vendor, window ORDER BY observed_at
-        ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)
-    )
-    WHERE next_t = 0 OR next_t - t > 7200000
-    ORDER BY vendor, t LIMIT ${limit + 1} SETTINGS max_execution_time=5`);
-  if (rows.length > limit) throw Error('Vendor coverage exceeded history bound');
-  const result: Record<string, Omit<CoverageRow, 'vendor'>[]> = {};
-  for (const id of cutoffs.keys()) result[id] = [];
-  for (const {vendor, from, to, from_reset, to_reset, ...row} of rows) {
-    if (!cutoffs.has(vendor) || !Number.isFinite(Number(from)) || !Number.isFinite(Number(to))) continue;
-    const iso = (t: string | null) => t === null ? null : new Date(Number(t)).toISOString();
-    result[vendor]!.push({...row, from:Number(from), to:Number(to), from_reset:iso(from_reset), to_reset:iso(to_reset)});
-  }
-  return result;
-}
-
-/** Each recorded series' readings (src/forecast/history.ts), keyed `<series>/<window>` as the weekly check keys them. */
-export async function vendorReadings(ch:Pick<ClickHouse,'queryJSON'>, now = Date.now()) {
-  const rows = await ch.queryJSON<VendorRow>(vendorLiveSQL(historyFrom(now), now + 1));
-  return groupObservations(rows, r => `${r.vendor}/${r.window ?? 'other'}`, vendorObservation);
-}
-/** The hour-of-week line for one series and window, from that window's own readings only, with its own measured
- * error. The same basis the weekly check replays (`seasonalPath` over `forecastBasis`). */
-export function vendorForecast(readings: Map<string, Observation[]> | null, key: string, window: string | null,
-  scores: ReturnType<typeof readScores>, now = Date.now(), currentReset?: number | null | typeof AMBIGUOUS) {
-  const id = `${key}/${window ?? 'other'}`;
-  const rows = readings?.get(id) ?? [];
-  const opts = { claude: false, horizonHours: 240, freshMinutes: key.startsWith('antigravity') ? AGY_FRESH_MINUTES : FRESH_MINUTES };
-  // Vendors are read on a timer, so a missing recent reading is never proof of idle: no held anchor here.
-  const measured = measuredFor(scores, id);
-  // Several allowances of this length reset at different times, and the stored readings (the binding allowance's, by
-  // length only) do not say whose they were: no line is said to be this meter's.
-  if (currentReset === AMBIGUOUS) {
-    const reason = 'several allowances of this length reset at different times, and the recorded readings do not say which one they came from';
-    return { method: 'hour-of-week' as const, points: null, cause: 'ambiguous-allowance' as const, reason, last_at: null, history_days: 0, hour_weeks: 0,
-      next: 'this allowance to be the binding one', current_reset: null,
-      rough: { method: 'recent-pace' as const, points: null, cause: 'ambiguous-allowance' as const, reason }, measured };
-  }
-  // The rough line must be in, and stop by, the reset the current snapshot shows for this same window. `current_reset`
-  // names that reset, so the page can tell whether the meter it shows (after its own rebind) is the one forecast.
-  return { ...seasonalPath(rows, now, opts), rough: roughPath(rows, now, { ...opts, ...(currentReset === undefined ? {} : { current: { reset: currentReset } }) }),
-    ...(currentReset === undefined ? {} : { current_reset: currentReset === null ? null : new Date(currentReset).toISOString() }), measured };
-}
-/** Codex and Grok Build: a line per window the feed reports, so the browser draws the one it binds at its own clock. */
-const windowForecasts = (readings: Map<string, Observation[]> | null, id: string, r: {window: string|null; resets_at?: unknown; windows?: unknown},
-  scores: ReturnType<typeof readScores>, now: number) => {
-  const listed = Array.isArray(r.windows) ? r.windows as {window?: string|null; resets_at?: unknown}[] : [];
-  const windows = new Set<string|null>([r.window, ...listed.map(w => w?.window ?? null)]);
-  return Object.fromEntries([...windows].map(w => [w ?? 'other', vendorForecast(readings, id, w, scores, now, currentFor(r, listed, w))]));
-};
-/** The reset of the meter a window's line is for. The binding window's is the binding allowance's own (whose readings
- * history stores). Another window is one allowance only when every allowance of that length resets together. */
-function currentFor(r: {window: string|null; resets_at?: unknown}, listed: {window?: string|null; resets_at?: unknown}[], w: string|null) {
-  if (w === r.window) return resetOf(r.resets_at);
-  const resets = [...new Set(listed.filter(x => (x?.window ?? null) === w).map(x => resetOf(x.resets_at)))];
-  if (resets.length === 1) return resets[0]!;
-  return resets.every(t => t !== null) && Math.max(...resets as number[]) - Math.min(...resets as number[]) <= RESET_TOLERANCE_MS
-    ? Math.min(...resets as number[]) : AMBIGUOUS;
-}
-/** A snapshot's reset time in ms, or null when it shows none. */
-const resetOf = (v: unknown) => { const t = typeof v === 'string' ? Date.parse(v) : NaN; return Number.isFinite(t) ? t : null; };
-const FORECAST_UNAVAILABLE = 'Forecast history unavailable';
-
-/** GETs only read history; a failed history query must not hide the latest snapshot. */
-export async function readVendorsWithHistory(ch:Pick<ClickHouse,'queryJSON'>, read:() => Promise<VisibleSnapshot> = readVendorSnapshot,
-  agy:AgyRead = noAgy, scores:() => ReturnType<typeof readScores> = () => readScores(), clock:() => number = Date.now) {
-  const [snapshot, file] = await Promise.all([read(), agy().catch(() => null)]);
-  const unavailable = {error:'Vendor history unavailable'};
-  // agy's reading is the M1's own file: it is served (with its four recorded lines) even when the M4 snapshot is missing.
-  const now = clock();
-  const [history, coverage, readings] = await Promise.all([
-    'error' in snapshot && !file ? null : vendorHistory(ch).catch(() => null),
-    vendorCoverage(ch, snapshot, file).catch(() => null),
-    'error' in snapshot && !file ? null : vendorReadings(ch, now).catch(() => null),
-  ]);
-  const agyHistory = (series: typeof history | typeof coverage, fallback: unknown) =>
-    Object.fromEntries(AGY_POOLS.map(([pool]) => [pool, Object.fromEntries(
-      AGY_WINDOWS.map(([meter, window]) => [meter, series?.[agyKey(pool, window)] ?? fallback]))]));
-  const scored = scores();
-  // The default prediction for each agy meter, from its own recorded series.
-  const agyForecast = () => file && readings ? Object.fromEntries(file.pools.map(p => [p.id, Object.fromEntries(AGY_WINDOWS.map(([meter, window]) =>
-    [meter, vendorForecast(readings, agyKey(p.id, window), window, scored, now, resetOf(p[meter]?.refreshes_at))]))])) : undefined;
-  // The readings were asked for and the read failed: say so (and when), not "no line" or "an older server".
-  const failed = readings === null && !('error' in snapshot && !file) ? {error:FORECAST_UNAVAILABLE, failed_at:new Date(now).toISOString()} : null;
-  const agy_quota = file ? {...file, history:agyHistory(history, unavailable),
-    ...(coverage ? {history_coverage:agyHistory(coverage, undefined)} : {}),
-    ...(readings ? {forecast:agyForecast()} : failed ? {forecast_error:failed} : {})} : null;
-  const agyPart = agy_quota ? {agy_quota} : {};
-  if ('error' in snapshot) return {error:'Vendor snapshot unavailable', ...agyPart};
-  const series = (id: CacheSeries) => snapshot.series?.[id] ?? id;
-  return {...snapshot,vendors:Object.fromEntries(ids.map(id => [id,{...snapshot.vendors[id],
-    history:history ? history[series(id)] : unavailable,
-    history_coverage:coverage?.[series(id)],
-    ...(readings ? {forecasts:windowForecasts(readings, series(id), snapshot.vendors[id], scored, now)} : failed ? {forecasts_error:failed} : {}),
-    ...(id === 'antigravity' ? {pool_history:Object.fromEntries(ANTIGRAVITY_POOLS.map(pool =>
-      [pool, history ? history[series(poolKey(pool))] : unavailable])),
-      pool_history_coverage:coverage && Object.fromEntries(ANTIGRAVITY_POOLS.map(pool => [pool, coverage[series(poolKey(pool))]]))
-    } : {})}])), ...agyPart};
 }
 
 /** The dashboard owns this timer; collection continues with no open browser. No separate launch job. */

@@ -58,7 +58,7 @@ async function page(p: Pass) {
   const handle = createHandler({ logins: ["owner"], origin: "https://dash.test", secret: "s", path, events: root + "/events.jsonl",
     hub: { observations: async () => structuredClone(p.obs), catalog: async () => [...models] } as any,
     m4: async () => ({ state: "missing", usage: null, fetched_at: null }), vendorSnapshot: async () => ({ error: "none" }) as any,
-    handReading: () => null as any, agyQuota: () => null as any, forecastScores: () => ({ error: "none" }) as any, t3Threads: () => null, m4Threads: (() => null) as any,
+    handReading: () => null as any, agyQuota: () => null as any, t3Threads: () => null, m4Threads: (() => null) as any,
     ch: { queryJSON: async (sql: string) => {
       const at = Date.now(), old = p.now - 6 * HOUR;
       if (sql.includes(" AS available")) return ["a", "b"].map(id => ({ credential: labelHash(id), meter: "weekly",
@@ -70,7 +70,7 @@ async function page(p: Pass) {
   const [overview, accounts, usage, tools, limits] = await Promise.all(["/api/overview", "/api/accounts", "/api/usage", "/api/tools", "/api/limits"].map(get));
   const mine = (rows: any[]) => rows.find(r => r.credential === labelHash(p.a.auth_index));
   return { limits: limits.cards[0].limits, a: mine(overview.accounts), outlook: mine(overview.burn).weekly.outlook, prediction: overview.prediction,
-    forecast: mine(overview.forecast.accounts).weekly, routing: accounts.find((c: any) => c.id === "a"),
+    routing: accounts.find((c: any) => c.id === "a"),
     usage: usage.claude.find((c: any) => c.account === "a").weekly, tool: tools.rows.find((r: any) => r.name === "Claude · a") };
 }
 
@@ -102,7 +102,6 @@ test("a cleared account whose week has not begun is free on the page and in the 
   for (const window of ["weekly", "fable"]) expect(seen.a[window]).toMatchObject({ state: "fresh", pct: 0, reset_at: null, basis: "measured" });
   expect(seen.a.stale).toBe(false);
   expect(seen.prediction.pool_empty_at).toBeNull();
-  expect(seen.forecast.points).toBeNull();
   expect(seen.routing).toMatchObject({ weekly: { utilization: 0, status: "allowed", reset: null, stale: false, idle: true }, fable: { utilization: 0, idle: true } });
   expect(seen.usage).toMatchObject({ used_pct: 0, left_pct: 100, resets_at: null, stale: false });
   expect(seen.tool.pct).toBeNull();
@@ -113,6 +112,7 @@ test("a cleared account whose week has not begun is free on the page and in the 
     expect(account.left).toBe(100 - seen.routing[window!].utilization * 100);
     expect(account.left).toBe(i ? file.a.fable_left_pct : file.a.left_pct);
     expect(account.reset).toBeNull();
+    expect(seen.limits[i].empty_at).toBeNull();
   }
   expect(file.a.status).not.toBe("rejected");
   expect(file.claude).toMatchObject({ left_pct_total: 100, pool_empty_at: null });
@@ -153,7 +153,8 @@ test("with no reading since the clear the account is unknown, never used up and 
   expect(seen.a.weekly).toMatchObject({ state: "none", pct: null, reset_at: null, words: "No reading yet" });
   expect(seen.outlook.kind).toBe("unknown");
   // The stored history still ends on the refused header, five minutes old.
-  expect(seen.forecast).toMatchObject({ points: null, cause: "no-readings" });
+  // An incomplete pool has no account rows, so there is no balance or reset to display.
+  expect(seen.limits[0]).toMatchObject({ id: "weekly", left: null, each: [] });
   expect(seen.routing.weekly).toMatchObject({ utilization: null, reset: null });
   const file = await written(p);
   expect(file.a).toMatchObject({ left_pct: null, basis: null, next_reset: null });

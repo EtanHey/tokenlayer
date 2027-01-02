@@ -2,10 +2,8 @@ import { overviewSource } from "../../src/dashboard/overview-source";
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
-import { vendorRows, vendorCollector, vendorHistory, startVendorCollection, VENDOR_RETENTION_DAYS } from '../../src/dashboard/vendor-history';
+import { vendorRows, vendorCollector, startVendorCollection, VENDOR_RETENTION_DAYS } from '../../src/dashboard/vendor-history';
 import { readVendorSnapshot } from '../../src/dashboard/vendors';
-import { createHandler } from '../../src/dashboard/server';
-import { fakeHub } from '../fable/fixtures';
 import { envelope } from '../../src/usage/vendor-transfer';
 
 const H = 3600000, now = Math.floor(Date.now()/H)*H;
@@ -40,13 +38,6 @@ test('collector serializes overlapping ticks, retries failures, and never insert
   expect(inserts).toBe(2);
 });
 
-test('history exposes UTC hour/read timestamps in the page series shape', async () => {
-  const rows = [{vendor:'codex',hour:now-H,read_at:now-H/2,pct:20,reset_at:now+24*H,window:'7d'}];
-  const result = await vendorHistory({queryJSON:async <T>() => rows as T[]});
-  expect(result.codex).toEqual([{hour:iso(now-H),read_at:iso(now-H/2),pct:20,reset_at:iso(now+24*H),window:'7d'}]);
-  expect(result).not.toHaveProperty('kiro'); // Kiro never had a reading, so it has no recorded line to ask for
-});
-
 test('vendor cards grow a recorded chart and project only with enough recent observations', async () => {
   const ctx = createContext({Intl,Date,Math,Number,String,Object,Array,Set,Map,JSON,isFinite});
   runInContext(overviewSource(readFileSync('src/dashboard/overview.js','utf8')),ctx);
@@ -64,29 +55,6 @@ test('vendor cards grow a recorded chart and project only with enough recent obs
   expect(full.chart.remaining.proj.length).toBeGreaterThan(1);
   expect(full.st.burn.value).not.toBe('Unknown');
   expect(lab({error:'History unavailable'}).compact).toContain('did not load');
-});
-
-
-test('GET vendors serves history without inserting; a failed history read preserves the latest number', async () => {
-  let fail = false, pct = 25;
-  const handler = () => createHandler({logins:['owner'], origin:'https://dash.test', secret:'test', hub:fakeHub() as never,
-    path:'/nonexistent-vendor-test/state.json', vendorSnapshot:() => snapshot(now, pct),
-    ch:{queryJSON:async <T>() => {if (fail) throw Error('private detail'); return [] as T[];}}});
-  const h = handler();
-  const get = (read = h, refresh = false) => read(new Request('https://dash.test/api/vendors', {
-    headers: {'Tailscale-User-Login':'owner', ...(refresh ? {'X-Tokenlayer-Refresh':'1'} : {})},
-  }));
-  const ok = await get();
-  expect(ok.headers.get('Cache-Control')).toBe('no-store');
-  expect((await ok.json()).vendors.codex).toMatchObject({pct:25,history:[]});
-  fail = true;
-  pct = 41;
-  const latest = await get(h, true);
-  const body = await latest.json();
-  expect(body.vendors.codex).toMatchObject({pct:41,history:{error:'Vendor history unavailable'}});
-  expect(latest.headers.get('X-Tokenlayer-Data-Stale')).toBeNull();
-  expect(await (await get()).json()).toEqual(body);
-  expect(JSON.stringify(body)).not.toContain('private detail');
 });
 
 test('all three vendors retain independent observation keys, and a window change keeps the card compact', async () => {

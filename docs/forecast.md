@@ -5,7 +5,8 @@ The **usual week** is the hour-of-week model from #294
 line by that hour's typical increase. The increase is learned only from that meter's own readings, and only from the
 same hour in at least two earlier weeks. If an hour has no such support, the line stops rather than guessing.
 
-`GET /api/overview` and `GET /api/vendors` still send these lines with their score, but no page draws them any more. The
+The weekly job still writes its scores. The dashboard no longer reads them. `GET /api/overview`
+keeps the shared Claude `prediction` and omits `forecast`. The server no longer handles `GET /api/vendors`. The
 Usage limits page has a forecast of its own (`src/limits/`): the pace of the last 24 hours, or of the last week when fewer
 than six of those hours count, carried ten days ahead. It has no Recent pace picker and shows no score
 ([what it draws](dashboard-data.md#usage-limits-get-apilimits)).
@@ -104,10 +105,6 @@ as unknown.
 A run succeeds only when the new score file is in place and its receipt line is appended to `runs.jsonl`. If any
 step fails, including that append after the file was replaced, the previous `scores.json` is put back (or the new one
 removed when there was none), `{at, ok:false, stage}` is appended when possible, and the job exits 1.
-
-The server reads the same readings the check replays (`src/forecast/history.ts`): at one hourly origin the
-served line and the replay's predictions are equal at 6 h, 24 h and the reset, or both abstain
-(`tests/forecast/api.test.ts`).
 
 `TOKENLAYER_FORECAST_DIR` overrides the directory (tests use temporary directories).
 

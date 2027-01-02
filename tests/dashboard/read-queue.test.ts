@@ -9,6 +9,7 @@ import * as handles from "../../src/lib/account-handle";
 import * as agents from "../../src/agents/answer";
 import * as limits from "../../src/limits/answer";
 import { ReadQueue } from "../../src/lib/read-queue";
+import { israelDay } from "../../src/usage-daily/types";
 import { ClickHouse } from "../../src/lib/clickhouse";
 
 test("start passes the handler queue to routing history and vendor collection", async () => {
@@ -41,7 +42,7 @@ test("start passes the handler queue to routing history and vendor collection", 
 
 function fixture() {
   const client = ClickHouse.fromEnv({});
-  const sent: string[] = [], gates = Array.from({ length: 10 }, () => Promise.withResolvers<string>());
+  const sent: string[] = [], gates = Array.from({ length: 13 }, () => Promise.withResolvers<string>());
   const calls: Parameters<ClickHouse["exec"]>[] = [];
   client.exec = (...args) => {
     calls.push(args);
@@ -110,14 +111,17 @@ test("running abort waits for settlement, rejection and synchronous throw both f
 
 test("start shares one queue across simultaneous handler requests and the collector client", async () => {
   const { fetch, ch, sent, gates } = fixture();
-  const collector = ch.queryJSON("collector");
-  const requests = ["a", "b"].flatMap(login => ["week", "lastweek"].map(span =>
-    fetch(new Request("https://dash.test/api/overview?section=spend&spend=" + span,
-      { headers: { "Tailscale-User-Login": login } }))));
-  await Promise.resolve(); // readCache dispatches each miss in a microtask
+  // Four collector reads leave just two places for three independent page spans.
+  const busy = Array.from({ length: 4 }, () => ch.queryJSON("collector"));
+  const requests = ["week", "30d", "90d"].map((span, i) =>
+    fetch(new Request("https://dash.test/api/spend-page?span=" + span,
+      { headers: { "Tailscale-User-Login": i === 0 ? "a" : "b" } })));
+  await Promise.resolve();
   expect(sent).toHaveLength(6);
-  gates.forEach((g, i) => g.resolve(i % 2 ? JSON.stringify({ now: Date.now() }) : ""));
-  await collector;
-  expect((await Promise.all(requests)).map(r => r.status)).toEqual([200, 200, 200, 200]);
-  expect(sent).toHaveLength(9);
+  const now = Date.now(), today = israelDay(now);
+  // Each span reads the store clock, then its rows and the Macs' heartbeats.
+  gates.forEach((g, i) => g.resolve(i >= 4 && i < 7 ? JSON.stringify({ now, today, first_day: today, updated: now }) : ""));
+  await Promise.all(busy);
+  expect((await Promise.all(requests)).map(r => r.status)).toEqual([200, 200, 200]);
+  expect(sent).toHaveLength(13);
 });

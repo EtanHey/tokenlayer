@@ -64,8 +64,9 @@ test('identity: default Usage reads, fallback tools, shared snapshot and history
   expect(JSON.stringify(transfer)).not.toContain('@');
   // History uses the allowlisted transfer, not a response from the reveal route.
   expect(JSON.stringify(vendorRows(transfer as any,Date.now()))).not.toContain('@');
-  for (const route of ['/','/api/overview','/api/vendors','/api/tools','/api/usage']) {
+  for (const route of ['/','/api/overview','/api/limits','/api/tools','/api/usage']) {
     const r=await h(new Request(ORIGIN+route,{headers:{'Tailscale-User-Login':'owner'}}));
+    expect(r.status).toBe(200);
     const text=await r.text();
     for(const c of hub.obs) expect(text.includes(c.email!)).toBe(false);
   }
