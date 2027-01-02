@@ -5,6 +5,12 @@ import { claudeReading, claudeSummary, type ClaudeReading } from '../../src/usag
 const H = 3600_000, WEEK = 168 * H;
 const now = Date.parse('2026-12-08T00:00:00Z');
 const iso = (t: number) => new Date(t).toISOString();
+
+test('Claude meter rejects a future observation even when its reset has passed', () => {
+  const d = meter({ utilization: 0.5, reset: now - H, status: 'allowed', observed_at: iso(now + H) }, now);
+  expect(d).toMatchObject({ pct: null, state: 'none' });
+});
+
 test('seeded Claude adapter and summary contract (720 distinct cases)', () => {
   let seed = 7411;
   const random = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) / (2 ** 32); };
