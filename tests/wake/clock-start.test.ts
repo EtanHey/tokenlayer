@@ -51,6 +51,9 @@ test("moving reset tells once, then every two hours with fresh evidence", async 
 for (const offset of [0, -1]) test(`standing reset, week began ${-offset} minutes before the first look`, async () => {
   for (const m of [0, 4, 8]) await look(m, codex(m, iso(week + offset)));
   expect(lines).toEqual([]);
+  // The last stationary reading cannot double as the first moving reading.
+  await look(12, codex(12, iso(week + offset + 4)));
+  expect(lines).toEqual([]);
   await look(week); await look(week + 4); expect(lines).toHaveLength(1);
 });
 test("a standing reset clears the reminder even when use still rounds to zero", async () => {
@@ -70,9 +73,17 @@ test("a reset must track the reading and stay within ten minutes of a week", asy
   await look(20, codex(20, iso(week + 30))); await look(25, codex(25, iso(week + 35)));
   expect(lines).toHaveLength(1);
 });
-test("no reset, independent weekly pools, safe labels and exact instructions", async () => {
+test("a Claude account alone gives no readable vendor usage or notice", async () => {
+  const log: string[] = [];
   for (const m of [0, 4]) await look(m, {
-    accounts: ["# A\n@bad", "B"].map(label => ({ label, weekly_observed_at: iso(m), stale: false, weekly_pct: 0, weekly_resets_at: null })),
+    accounts: [{ label: "A", weekly_observed_at: iso(m), stale: false, weekly_pct: 0, weekly_resets_at: null }],
+  }, { log: message => log.push(message) });
+  expect(lines).toEqual([]);
+  expect(log).toEqual(Array(2).fill("wake: usage.json has no readable usage"));
+  expect(existsSync(memory)).toBeFalse();
+});
+test("no reset, independent Antigravity weekly pools and exact instructions", async () => {
+  for (const m of [0, 4]) await look(m, {
     vendors: { cursor: codex(m).vendors.codex, antigravity: { observed_at: iso(m), stale: false,
       windows: ["gemini", "other"].flatMap(id => [
         { id, window: "5h", pct: 80, resets_at: iso(100) },
@@ -80,8 +91,6 @@ test("no reset, independent weekly pools, safe labels and exact instructions", a
       ]) } },
   });
   expect(lines.sort()).toEqual([
-    "Claude account A ＠bad. Only the hub chooses the account, so @tokenlayer-lead looks.",
-    "Claude account B. Only the hub chooses the account, so @tokenlayer-lead looks.",
     "Antigravity, Gemini models. One first message: Gemini Hydrogen, low effort, one word, no tools.",
     "Antigravity, Claude and GPT models. One first message: Claude Sonnet, low effort, one word, no tools.",
   ].map(s => header(4) + s + "\n").sort());
