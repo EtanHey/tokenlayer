@@ -2,7 +2,8 @@ import { afterAll, expect } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { beforeAll, test } from '../support/clickhouse-gate';
 import { startLocalClickHouse, type LocalClickHouse } from '../../src/lib/local-clickhouse';
-import { vendorCollector, vendorReadings } from '../../src/dashboard/vendor-history';
+import { vendorLiveSQL } from '../../src/forecast/history';
+import { vendorCollector } from '../../src/dashboard/vendor-history';
 import { readVendorSnapshot } from '../../src/dashboard/vendors';
 import { envelope } from '../../src/usage/vendor-transfer';
 import { parseVendorLogs, planVendorBackfill, insertVendorBackfill } from '../../src/lib/vendor-backfill';
@@ -43,8 +44,8 @@ test('a real reading replaces a backfilled one of the same time, once, and is no
   const state=async()=>({
     stored:await ch.queryJSON(`SELECT pct, source, toUnixTimestamp64Milli(reset_at) AS reset FROM tokenlayer.vendor_usage FINAL
       WHERE vendor='codex' AND observed_at=fromUnixTimestamp64Milli(${at})`),
-    forecast:(await vendorReadings(ch,now)).get('codex/7d')?.filter(r=>r.at===at),inserts,acks});
-  const real={stored:[{pct:75,source:'m4',reset}],forecast:[{at,available:at,pct:75,reset}],inserts:1};
+    live:await ch.queryJSON(vendorLiveSQL(at,at+1)),inserts,acks});
+  const real={stored:[{pct:75,source:'m4',reset}],live:[{vendor:'codex',window:'7d',at,pct:75,reset}],inserts:1};
   await poll();
   expect(await state()).toEqual({...real,acks:1});
   await poll();

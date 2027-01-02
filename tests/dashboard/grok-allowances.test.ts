@@ -15,7 +15,6 @@ import { readVendors } from "../../src/usage/vendors";
 import { envelope } from "../../src/usage/vendor-transfer";
 import { readVendorSnapshot } from "../../src/dashboard/vendors";
 import { usageSummary } from "../../src/dashboard/usage-api";
-import { readVendorsWithHistory } from "../../src/dashboard/vendor-history";
 
 const context: any = createContext({ Intl, Date, Math, Number, String, Object, Array, Set, Map, JSON, isFinite, Promise, Error, setTimeout, clearTimeout });
 runInContext(overviewSource(readFileSync("src/dashboard/overview.js", "utf8")), context);
@@ -127,55 +126,50 @@ test("a billing cycle's period comes from its length, never from the reader's fi
   expect(tiles(card(month).limits).map(([h]) => h)).toEqual(["Monthly limit, all models"]);
 });
 
-// #310 R1 B1. The server binds equal readings of one length to the LATER reset (bindingWindow), and serves that window's
-// line naming that reset. The card must give its statistics and line to that same allowance, not to the first equal tile.
-// Real chain: T3 caches → readVendors → envelope → readVendorSnapshot → readVendorsWithHistory → vendorLab → vendorLimits →
-// boundLimit → forecastFor, and the same snapshot → /api/usage.
+test("the snapshot binds the tightest Grok allowance until its reset, then selects the next", async () => {
+  for (const hours of [2, -1]) {
+    const v = await snapshotFrom([meter("totalPercentUsed", 23), meter("autoPercentUsed", 60, { resetsAt: iso(now + hours * H) })]);
+    expect(v.vendors.cursor).toMatchObject(hours > 0
+      ? { pct: 60, resets_at: iso(now + 2 * H) } : { pct: 23, resets_at: iso(cycleEnd) });
+  }
+});
+
+// Equal readings bind to the later reset in both the snapshot and the card.
 async function served(windows: unknown[]) {
-  const s = await snapshotFrom(windows);
-  const snap = { observed_at: iso(now - 30_000), vendors: s.vendors };
-  const v: any = await readVendorsWithHistory({ queryJSON: async () => [] as any } as any, async () => snap as any, async () => null as any,
-    () => ({ scores: null, last: null }) as any, () => now);
+  const v = await snapshotFrom(windows);
   const { lab, limits } = card(v);
   const bound = TL.boundLimit(lab, limits);
-  return { v, lab, limits, bound, f: TL.forecastFor(v.vendors.cursor.forecasts[lab.window], bound) };
+  return { v, lab, limits, bound };
 }
 const named = (b: any) => b && [b.head, [...b.ids]];
 
-test("B1: equal readings, different resets: the stats and line go to the allowance the server binds (the later reset)", async () => {
-  const { v, lab, bound, f } = await served([meter("totalPercentUsed", OWNER, { resetsAt: iso(now + 48 * H) }),
+test("B1: equal readings, different resets: the stats go to the allowance the server binds (the later reset)", async () => {
+  const { v, lab, bound } = await served([meter("totalPercentUsed", OWNER, { resetsAt: iso(now + 48 * H) }),
     meter("autoPercentUsed", OWNER, { resetsAt: iso(now + 72 * H) })]);
   expect(api({ vendors: v.vendors }).resets_at).toBe(iso(now + 72 * H));
   expect(lab.reset).toBe(now + 72 * H);
-  expect(v.vendors.cursor.forecasts["7d"].current_reset).toBe(iso(now + 72 * H));
   expect(named(bound)).toEqual(["Weekly limit, Grok, Composer & Auto", ["autoPercentUsed"]]);
-  expect(f?.cause).not.toBe("rebound");
 });
 
 test("B1 mirrored: the plan total resets later, so it is the bound allowance", async () => {
-  const { bound, f } = await served([meter("totalPercentUsed", OWNER, { resetsAt: iso(now + 96 * H) }),
+  const { bound } = await served([meter("totalPercentUsed", OWNER, { resetsAt: iso(now + 96 * H) }),
     meter("autoPercentUsed", OWNER, { resetsAt: iso(now + 72 * H) })]);
   expect(named(bound)).toEqual(["Weekly limit, all models", ["totalPercentUsed"]]);
-  expect(f?.cause).not.toBe("rebound");
 });
 
 test("B1 equal reset: the folded tile is bound and carries both source ids", async () => {
-  const { bound, f } = await served([meter("totalPercentUsed", OWNER), meter("autoPercentUsed", OWNER)]);
+  const { bound } = await served([meter("totalPercentUsed", OWNER), meter("autoPercentUsed", OWNER)]);
   expect(named(bound)).toEqual(["Weekly limit, Grok, Composer & Auto", ["autoPercentUsed", "totalPercentUsed"]]);
-  expect(f?.cause).not.toBe("rebound");
 });
 
-test("B1 missing reset: the one with a reset binds; with neither, the first equal tile binds and its line is served as is", async () => {
+test("B1 missing reset: the one with a reset binds; with neither, the first equal tile binds", async () => {
   const one = await served([meter("totalPercentUsed", OWNER, { resetsAt: null }), meter("autoPercentUsed", OWNER, { resetsAt: iso(now + 72 * H) })]);
   expect(named(one.bound)).toEqual(["Weekly limit, Grok, Composer & Auto", ["autoPercentUsed"]]);
-  expect(one.f?.cause).not.toBe("rebound");
   const one2 = await served([meter("totalPercentUsed", OWNER, { resetsAt: iso(now + 72 * H) }), meter("autoPercentUsed", OWNER, { resetsAt: null })]);
   expect(named(one2.bound)).toEqual(["Weekly limit, all models", ["totalPercentUsed"]]);
-  expect(one2.f?.cause).not.toBe("rebound");
   const neither = await served([meter("totalPercentUsed", OWNER, { resetsAt: null }), meter("autoPercentUsed", OWNER, { resetsAt: null })]);
   expect(neither.limits.length).toBe(2);
   expect(named(neither.bound)).toEqual(["Weekly limit, all models", ["totalPercentUsed"]]);
-  expect(neither.f?.cause).not.toBe("rebound");
 });
 
 test("B1: the chart legend names the bound allowance when two are shown; one limit keeps its period", async () => {
@@ -201,67 +195,11 @@ test("B1: the chart legend names the bound allowance when two are shown; one lim
       "Weekly limit, Grok, Composer & Auto", ["autoPercentUsed"]],
   ];
   for (const [why, windows, head, ids] of cases) test(`B1 sub-minute tie (${why}): the later reset binds, never the tile 30 s earlier`, async () => {
-    const { v, lab, limits, bound, f } = await served(windows);
+    const { v, lab, limits, bound } = await served(windows);
     expect([why, api({ vendors: v.vendors }).resets_at]).toEqual([why, iso(exact)]);
     expect([why, lab.reset]).toEqual([why, exact]);
     expect([why, limits.length]).toEqual([why, 2]);
     expect([why, named(bound)]).toEqual([why, [head, ids]]);
     expect([why, TL.chartLegend(lab, limits, bound)]).toEqual([why, `Tightest limit, ${head.replace(/^Weekly limit, /, "")}`]);
-    expect([why, f?.cause]).not.toEqual([why, "rebound"]);
-  });
-}
-
-// #310 R2 B2. The served line names the reset of the allowance the server bound. When that allowance expires before the
-// next read, the page rebinds to the next allowance at its own clock; the old line is that allowance's, even when the
-// two resets are under a minute apart, and is withheld until a line for the new one arrives.
-{
-  const totalReset = now + 10_000, autoReset = now + 40_000, later = now + 20_000;
-  const transition = [meter("totalPercentUsed", 90, { resetsAt: iso(totalReset) }), meter("autoPercentUsed", 60, { resetsAt: iso(autoReset) })];
-  const at = (v: any, t: number) => {
-    const lab = TL.vendorLab("cursor", "Grok Build", v, { ...rng, now: t });
-    const limits = TL.vendorLimits(lab, v.vendors.cursor, t);
-    return { lab, limits, bound: TL.boundLimit(lab, limits) };
-  };
-  const line = (reset: number | null) => ({ method: "hour-of-week", points: [{ at: iso(now), pct: 1 }], current_reset: reset === null ? null : iso(reset) });
-
-  test("B2: an allowance that resets 30 s before the next one keeps its line to itself after the page rebinds", async () => {
-    const { v, bound: first, f: servedLine } = await served(transition);
-    expect(v.vendors.cursor.forecasts["7d"].current_reset).toBe(iso(totalReset));
-    expect(named(first)).toEqual(["Weekly limit, all models", ["totalPercentUsed"]]);
-    expect(servedLine?.cause).not.toBe("rebound");
-    // Rerender at 03:00:20 with the same payload: the plan total has reset, auto (60%) is bound now.
-    const { lab, limits, bound } = at(v, later);
-    expect(lab.used).toBe(60);
-    expect(named(bound)).toEqual(["Weekly limit, Grok, Composer & Auto", ["autoPercentUsed"]]);
-    expect(bound.m.reset_at).toBe(iso(autoReset));
-    expect(TL.chartLegend(lab, limits, bound)).toBe("Tightest limit, Grok, Composer & Auto");
-    expect(TL.forecastFor(v.vendors.cursor.forecasts["7d"], bound)).toMatchObject({ points: null, cause: "rebound" });
-    // A prediction-shaped line made for the expired total is withheld too, not relabelled.
-    const old = line(totalReset);
-    const f = TL.forecastFor(old, bound);
-    expect(f).not.toBe(old);
-    expect(f).toMatchObject({ points: null, cause: "rebound" });
-  });
-
-  test("B2: a line made for the bound allowance's exact reset is served as is", async () => {
-    const { v } = await served(transition);
-    const { bound } = at(v, later);
-    const mine = line(autoReset);
-    expect(TL.forecastFor(mine, bound)).toBe(mine);
-    // One millisecond off is another reset.
-    expect(TL.forecastFor(line(autoReset - 1), bound)).toMatchObject({ points: null, cause: "rebound" });
-  });
-
-  test("B2: a line with no reset, or an older server's, is served as is; a bound meter with no reset cannot claim a line", async () => {
-    const { v } = await served(transition);
-    const { bound } = at(v, later);
-    const none = line(null);
-    expect(TL.forecastFor(none, bound)).toBe(none);
-    const older = { method: "hour-of-week", points: [{ at: iso(now), pct: 1 }] };
-    expect(TL.forecastFor(older, bound)).toBe(older);
-    expect(TL.forecastFor(null, bound)).toBe(null);
-    const unknown = { ...bound, m: { ...bound.m, reset_at: null } };
-    expect(TL.forecastFor(line(autoReset), unknown)).toMatchObject({ points: null, cause: "rebound", reason: expect.stringContaining("which of this card's allowances") });
-    expect(TL.forecastFor(line(autoReset), null)).toMatchObject({ points: null, cause: "rebound", reason: expect.stringContaining("cannot tell") });
   });
 }

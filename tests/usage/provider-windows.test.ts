@@ -1,4 +1,4 @@
-// Cut B: every limit a provider reports crosses from the M4's T3 caches to the M1's /api/vendors, the tools fallback and
+// Cut B: every limit a provider reports crosses from the M4's T3 caches to the M1's snapshot, the tools fallback and
 // /api/usage, under its own label; Kiro has no quota reading any more; Cursor is shown as Grok Build. Synthetic fixtures
 // shaped like T3 Code's own caches (codexUsageLimits.ts, provider-cursor usageLimits.ts), no live data.
 import { expect, test } from 'bun:test';
@@ -11,8 +11,6 @@ import { envelope, VENDOR_IDS } from '../../src/usage/vendor-transfer';
 import { readVendorSnapshot } from '../../src/dashboard/vendors';
 import { toolRows } from '../../src/dashboard/tools';
 import { usageSummary } from '../../src/dashboard/usage-api';
-import { createHandler } from '../../src/dashboard/server';
-import { fakeHub } from '../fable/fixtures';
 
 const now = Date.parse(`${recentDay(0)}T10:00:00Z`);
 const at = (delta = 0) => new Date(now + delta).toISOString();
@@ -100,19 +98,17 @@ test('an old single-window snapshot (and its kiro key) still reads, with no inve
   expect(result.vendors.cursor).toMatchObject({name:'Grok Build', pct:12, window:'30d', stale:false});
 });
 
-test('/api/vendors carries every window under Grok Build and rebinds past a window that has reset', async () => {
+test('the snapshot carries every window under Grok Build and rebinds past a window that has reset', async () => {
   const v = await m4Vendors();
   // The 5-hour window reset a minute ago; the weekly and monthly ones still hold.
   v.codex = {...v.codex, windows:v.codex.windows.map(w => w.id === 'primary' ? {...w, resets_at:at(-60_000)} : w), resets_at:at(-60_000)};
-  const h = createHandler({logins:['owner'], origin:'https://dash.test', secret:'fixture', hub:fakeHub() as never,
-    path:'/nonexistent-vendor-test/state.json', ch:{queryJSON:async () => {throw Error('must not query');}},
-    vendors:async () => snapshot(v)});
-  const body = await (await h(new Request('https://dash.test/api/vendors', {headers:{'Tailscale-User-Login':'owner'}}))).json();
+  const body = await snapshot(v);
+  if ('error' in body) throw Error(body.error);
   expect(Object.keys(body.vendors)).toEqual(['codex', 'cursor', 'antigravity']);
   expect(body.vendors.cursor.name).toBe('Grok Build');
   expect(body.vendors.cursor.windows).toHaveLength(3);
   expect(body.vendors.codex).toMatchObject({pct:12, window:'monthly', kind:'monthly', stale:false, stale_reason:null});
-  expect(body.vendors.codex.windows.map((w: any) => w.id)).toEqual(['primary', 'secondary', 'individual']);
+  expect(body.vendors.codex.windows?.map(w => w.id)).toEqual(['primary', 'secondary', 'individual']);
   expect(JSON.stringify(body)).not.toMatch(/kiro|Cursor/);
 });
 

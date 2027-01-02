@@ -27,10 +27,12 @@ function fixture(refresh: () => Promise<AgyRefresh>) {
   const post = (body: unknown, headers: Record<string, string> = {}) => h(new Request(ORIGIN + "/api/refresh", { method: "POST",
     headers: { "Tailscale-User-Login": "owner", Origin: ORIGIN, "Content-Type": "application/json", "X-CSRF-Token": CSRF, ...headers },
     body: JSON.stringify(body) }), server);
-  const vendors = async () => (await (await h(new Request(ORIGIN + "/api/vendors", { headers: { "Tailscale-User-Login": "owner" } }))).json()).agy_quota;
-  const usage = async () => (await h(new Request(ORIGIN + "/api/usage", { headers: { "Tailscale-User-Login": "owner" } }))).text();
+  const readAt = async () => {
+    const response = await h(new Request(ORIGIN + "/api/usage", { headers: { "Tailscale-User-Login": "owner" } }));
+    return (await response.json()).labs.find((lab: { id: string }) => lab.id === "antigravity").read_at;
+  };
   const latch = () => { let open!: () => void; hold = new Promise<void>(r => { open = r; }); return () => open(); };
-  return { h, post, vendors, usage, latch, timeouts, save: (f: AgyFile) => { saved = f; } };
+  return { h, post, readAt, latch, timeouts, save: (f: AgyFile) => { saved = f; } };
 }
 const result = (o: Partial<AgyRefresh> = {}): AgyRefresh => ({ provider: "antigravity", outcome: "read", joined: null,
   requested_at: at(5), attempted_at: at(5), read_at: at(5), error: null, ...o });
@@ -48,13 +50,12 @@ test("refresh requires the dashboard login, origin and CSRF token, and only take
 
 test("a refresh answers with the outcome, outlives the idle timeout, and the next read shows the new reading", async () => {
   const f = fixture(async () => { f.save(file(5, 20)); return result(); });
-  expect((await f.vendors()).read_at).toBe(at(0));
+  expect(await f.readAt()).toBe(at(0));
   const r = await f.post({ provider: "antigravity" });
   expect(r.headers.get("Cache-Control")).toBe("no-store");
   expect(await r.json()).toEqual(result());
   expect(f.timeouts).toEqual([60]);
-  // /api/vendors caches for 25 s; the refresh drops that copy so the card shows what agy just said.
-  expect((await f.vendors()).read_at).toBe(at(5));
+  expect(await f.readAt()).toBe(at(5));
 });
 
 test("overlapping refresh clicks share one read; a failure keeps the dated earlier reading", async () => {
@@ -81,22 +82,15 @@ test("a refresh that throws is a 503 and does not stick", async () => {
   expect((await f.post({ provider: "antigravity" })).status).toBe(200);
 });
 
-test("a read that left before a refresh neither refills either cache nor serves callers after it", async () => {
+test("a read that left before a refresh neither refills the usage cache nor serves callers after it", async () => {
   const f = fixture(async () => { f.save(file(5, 20)); return result(); });
-  for (const [name, read, fresh] of [
-    ["/api/vendors", async () => (await f.vendors()).read_at, at(5)],
-    ["/api/usage", async () => JSON.parse(await f.usage()).labs.find((l: { id: string }) => l.id === "antigravity").read_at, at(5)],
-  ] as const) {
-    f.save(file(0, 50));
-    const open = f.latch();
-    const early = read();
-    await Bun.sleep(5);
-    expect((await (await f.post({ provider: "antigravity" })).json()).outcome).toBe("read");
-    // A caller that arrives after the refresh does not join the held, older read.
-    expect(await read()).toBe(fresh);
-    open();
-    expect(await early).toBe(at(0));
-    expect(await read()).toBe(fresh);
-    expect(name).toBeTruthy();
-  }
+  const open = f.latch();
+  const early = f.readAt();
+  await Bun.sleep(5);
+  expect((await (await f.post({ provider: "antigravity" })).json()).outcome).toBe("read");
+  // A caller that arrives after the refresh does not join the held, older read.
+  expect(await f.readAt()).toBe(at(5));
+  open();
+  expect(await early).toBe(at(0));
+  expect(await f.readAt()).toBe(at(5));
 });

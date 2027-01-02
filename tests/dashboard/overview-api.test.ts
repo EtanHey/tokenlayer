@@ -1,4 +1,3 @@
-import {labelHash} from "../../src/lib/hash";
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,7 +11,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 writeFileSync(dir + "/state.json", JSON.stringify(state()));
 const queries: string[] = [];
 let handlerSerial = 0;
-function handler(hub = fakeHub(), options: { failSQL?: string; saved?: ReturnType<typeof state>; seasonalRows?: any[]; beats?: any[]; requestRows?: {credential: string; weekly_requests: number; fable_requests: number}[] } = {}) {
+function handler(hub = fakeHub(), options: { failSQL?: string; saved?: ReturnType<typeof state>; beats?: any[]; requestRows?: {credential: string; weekly_requests: number; fable_requests: number}[] } = {}) {
   const statePath = dir + `/state-${++handlerSerial}.json`;
   writeFileSync(statePath, JSON.stringify(options.saved ?? state()));
   return createHandler({ logins: ["owner"], origin: "https://dash.test", secret: "s", hub: hub as any,
@@ -21,7 +20,6 @@ function handler(hub = fakeHub(), options: { failSQL?: string; saved?: ReturnTyp
     ch: { queryJSON: async (sql: string) => {
       queries.push(sql);
       if (options.failSQL && sql.includes(options.failSQL)) throw Error("private dependency detail");
-      if (sql.includes(" AS available")) return options.seasonalRows ?? [];
       if (sql.includes("AS weekly_requests")) return (options.requestRows ?? []) as any;
       if (sql.includes("ship_heartbeat"))
         return options.beats ?? [{ machine: "m1", last_beat: now - 20_000, result: "ok", error_class: "", now },
@@ -36,6 +34,7 @@ const get = (h: ReturnType<typeof handler>, path: string, login = "owner") =>
 
 test("GET /api/vendors answers like an unknown address", async () => {
   const h = handler();
+  for (const login of ["", "stranger"]) expect((await get(h, "/api/vendors", login)).status).toBe(403);
   const unknown = await get(h, "/api/unknown");
   const retired = await get(h, "/api/vendors");
   expect(unknown.status).toBe(404);
@@ -109,12 +108,13 @@ test("overview window validation, aggregate shape and effective catalogs", async
     const r = await get(h, "/api/overview?window=" + window);
     expect(r.status).toBe(200);
     const body = await r.json();
-    expect(Object.keys(body).sort()).toEqual(["accounts", "agents", "as_of", "burn", "forecast", "history", "limits", "pace_span", "prediction", "routing", "spend", "window"]);
+    expect(Object.keys(body).sort()).toEqual(["accounts", "agents", "as_of", "burn", "history", "limits", "pace_span", "prediction", "routing", "spend", "window"]);
     expect(body.pace_span).toBe(window);
     expect(body.accounts[0].models).toEqual(["claude-fable-5-2"]);
     expect(body.accounts[0]).toHaveProperty("read_at");
     expect(body.accounts[0]).toHaveProperty("stale");
     expect(body.burn).toHaveLength(2);
+    expect(body.burn[0].weekly).toHaveProperty("per_hour");
     expect(body.agents.macs.map((m: any) => m.mac)).toEqual(["m1", "m4"]);
     expect(body.agents.macs[0]).toHaveProperty("last_day");
     expect(body.history).toBeArray();
@@ -196,6 +196,19 @@ test("overview burn carries a 24 h pace beside the chosen window, and a failed 2
   expect(partial.burn[0].weekly.pace_24h).toBeNull();
 });
 
+test("weekly and Fable meters keep their fresh and held states without a forecast", async () => {
+  for (const minutes of [1, 120]) {
+    const hub = fakeHub();
+    for (const c of hub.obs) {
+      c.quota!.observed_at = new Date(now - minutes * 60_000).toISOString();
+      for (const key of ["7d", "7d_oi"])
+        c.quota!.signals!["Anthropic-Ratelimit-Unified-" + key + "-Reset"] = String(Math.floor(now / 1000) + 3600);
+    }
+    const body = await (await get(handler(hub), "/api/overview")).json();
+    for (const key of ["weekly", "fable"]) expect(body.accounts[0][key].state).toBe(minutes === 1 ? "fresh" : "held");
+  }
+});
+
 // Separate model observations: other Claude traffic must not make a quiet Fable meter stale.
 for (const count of [0, 3, null]) test(`held API proof: Fable requests ${count}`, async () => {
   const hub = fakeHub();
@@ -268,27 +281,6 @@ test('newer adopted recovery meters reach overview and BrainBar while routing is
  }
  const summary = await (await get(h,'/api/usage')).json();
  expect(summary.claude.map((a:any)=>a.weekly)).toEqual([0,1].map(()=>expect.objectContaining({used_pct:0,left_pct:100,basis:'measured',inferred:false})));
-});
-
-test('inferred weekly and Fable forecasts survive the real GET path from full, with historical rates',async()=>{
- const {meter:historyMeter}=await import('../forecast/fixtures');
- const hub=fakeHub(),at=Math.floor((now-2*3600000)/1000)*1000;
- const history=historyMeter({from:now-29*86400000,to:at-1800000,firstReset:at,everyMin:10,rate:()=>.4});
- const rows=hub.obs.flatMap(c=>['weekly','fable'].flatMap(window=>history.map(r=>({credential:labelHash(c.auth_index),meter:window,
-  at:r.at,available:r.at,u:r.pct/100,reset:String(r.reset!/1000)}))));
- for(const c of hub.obs){
-  c.quota!.observed_at=new Date(now-3*3600000).toISOString();
-  for(const window of ['7d','7d_oi']) Object.assign(c.quota!.signals!,{
-   [`Anthropic-Ratelimit-Unified-${window}-Reset`]:String(at/1000),[`Anthropic-Ratelimit-Unified-${window}-Utilization`]:'1'});
- }
- const body=await(await get(handler(hub,{seasonalRows:rows}),'/api/overview')).json();
- for(const account of body.forecast.accounts) for(const window of ['weekly','fable']){
-  const f=account[window];
-  expect(f.points[0]).toEqual({t:at,v:0});
-  expect(f.inferred_from).toBe(at);
-  expect(f.rough.points[0]).toEqual({t:at,v:0});
-  expect(f.rough.anchor).toBe('inferred');
- }
 });
 
 test('overview exposes only a credential-wide cooling deadline for the fill-first forecast', async () => {

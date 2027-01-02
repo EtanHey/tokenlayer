@@ -12,15 +12,11 @@ import { usageSummary } from "./usage-api";
 import { assetResponse, textBody } from "./http-text";
 import { readCache, readHeaders } from "./read-cache";
 import { readVendorSnapshot } from "./vendors";
-import { readVendorsWithHistory, startVendorCollection, type Collected } from "./vendor-history";
+import { startVendorCollection, type Collected } from "./vendor-history";
 import { localVendorSource } from "./vendor-sources";
 import { creditsSource, type CreditsAnswer } from "./credits-source";
 import { readVendorInbox } from "../usage/vendor-queue";
-import { FRESH_MINUTES, seasonalPath, type Observation as Reading } from "../forecast/seasonal";
-import { RESET_TOLERANCE_MS, roughPath } from "../forecast/rough";
-import { liveClaudeHistory } from "../forecast/history";
 import { dashboardPrediction } from "./claude-prediction";
-import { measuredFor, readScores } from "../forecast/scores";
 import { LIMITS, PACE_WINDOW, agents, agentsBoth, agentsNowSQL, agentsSpanSQL, heartbeatSQL, clockSQL,
   paceSQL, paceRowsWithin, PACE_LOOKBACKS, lookbackKey, paceWindowWords, type PaceLookback, historySQL, history as quotaHistory, weeklyGaps, spendSpanSQL, spend, meter, pace, outlook, resetGain,
   samplesFrom, labeller, toMs, meterRequestsSQL, REQUEST_LOOKBACK_MS, TOKEN_SPANS, AGENT_SPANS, SPEND_SPANS,
@@ -196,13 +192,7 @@ export function createHandler(o: {
   /** Claude session id → T3 thread, read-only from this Mac's T3 state (tests inject a fixture). */
   m4Threads?: ReturnType<typeof m4ThreadSource>;
   t3Threads?: () => Map<string, T3Thread> | null;
-  /** The weekly forecast backtest's last result (src/forecast/weekly.ts); tests inject a fixture. */
-  forecastScores?: () => ReturnType<typeof readScores>;
 }) {
-  const forecastScores = o.forecastScores ?? (() => readScores());
-  // The hour-of-week history (src/forecast/history.ts): the weekly check's readings, read in full every 15 minutes and
-  // topped up with newly ingested rows on each overview, so the line served now is the one the check would replay.
-  const liveClaude = liveClaudeHistory(o.ch);
   const m4Threads = o.m4Threads ?? m4ThreadSource();
   const cache = readCache();
   const overviewCache = readCache();
@@ -361,8 +351,7 @@ export function createHandler(o: {
           return { ...result, stored };
         }).finally(() => {
           agyRefreshing = null;
-          // The next read of either route goes back to the file this run wrote.
-          cache.drop(key => JSON.parse(key)[1] === "/api/vendors");
+          // The next usage read goes back to the file this run wrote.
           usageGen++;
           usageLast = null;
         });
@@ -500,12 +489,8 @@ export function createHandler(o: {
             }) };
           });
         }
-        // Section reads have one span and no pace window. Keep ambiguous requests out of the cache.
-        const section = u.searchParams.get("section");
-        function matchesSection(spanKey: string) {
-          return u.searchParams.getAll("section").length === 1 &&
-            ["agents", "spend", "span", "window"].every(k => u.searchParams.getAll(k).length <= (k === spanKey ? 1 : 0));
-        }
+        if ((u.pathname === "/api/overview" || u.pathname === "/api/spend") && u.searchParams.has("section"))
+          return json({ error: "Invalid section" }, 400);
         if (u.pathname === "/api/overview") {
           const window = u.searchParams.get("window") ?? "3h";
           if (!Object.hasOwn(PACE_LOOKBACKS, window)) return json({ error: "Invalid window" }, 400);
@@ -513,20 +498,6 @@ export function createHandler(o: {
           const agentSpan = u.searchParams.get("agents") ?? "7d", spendSpan = u.searchParams.get("spend") ?? "week";
           if (!isSpan(Object.keys(AGENT_SPANS) as AgentSpan[], agentSpan) || !isSpan(SPEND_SPANS, spendSpan))
             return json({ error: "Invalid span" }, 400);
-          if (section !== null) {
-            if ((section !== "agents" && section !== "spend") || !matchesSection(section))
-              return json({ error: "Invalid section" }, 400);
-            if (section === "agents") return await cached(`agents|${agentSpan}`, 20_000, async () => {
-              const agents = await macs(true, agentSpan, true);
-              return { as_of: agents.as_of, agents };
-            });
-            return await cached(`spend|${spendSpan}`, 20_000, async () => {
-              const [clock, rows] = await Promise.all([o.ch.queryJSON<{ now: unknown }>(clockSQL),
-                o.ch.queryJSON<Parameters<typeof spend>[0][number]>(spendSpanSQL(spendSpan))]);
-              const now = storeTime(clock[0]?.now);
-              return { as_of: new Date(now).toISOString(), spend: spend(rows, now, spendSpan) };
-            });
-          }
           // The controller writes the state file outside this process; a changed file retires every cached overview.
           const sig = stateSignature();
           if (sig !== overviewState) { overviewCache.clear(); overviewState = sig; }
@@ -537,10 +508,6 @@ export function createHandler(o: {
           // Spend by project across every app, from the durable daily history (src/dashboard/spend.ts).
           const span = u.searchParams.get("span") ?? "week";
           if (!isSpan(SPEND_ALL_SPANS, span)) return json({ error: "Invalid span" }, 400);
-          if (section !== null) {
-            if (section !== "spend" || !matchesSection("span")) return json({ error: "Invalid section" }, 400);
-            return await cached(`spend|${span}`, 20_000, () => spendRead(span, true));
-          }
           return await cached(span, 20_000, () => spendRead(span));
         }
         if (u.pathname === "/api/agents") {
@@ -578,19 +545,6 @@ export function createHandler(o: {
             catch { return json({ error: "Usage source unavailable" }, 503); }
           }
           return textBody(usageLast.body)(r, jsonHeaders());
-        }
-        if (u.pathname === "/api/vendors") {
-          return await cached("", 25_000, async () => {
-            const agy = o.agyQuota ?? readAgyFile;
-            const [snapshot, hand_reading, agy_quota] = await Promise.all([
-              o.vendors ? o.vendors() : readVendorsWithHistory(o.ch, o.vendorSnapshot, agy, forecastScores),
-              (o.handReading ?? readHandReading)(),
-              // An injected snapshot reader (tests) carries no recorded agy lines; the file itself still shows.
-              o.vendors ? agy() : null,
-            ]);
-            const withAgy = agy_quota ? { ...snapshot, agy_quota } : snapshot;
-            return hand_reading ? { ...withAgy, hand_reading } : withAgy;
-          });
         }
         if (u.pathname === "/api/burn") return json(await burn());
         if (u.pathname === "/api/tools") return await cached("", 25_000, tools);
@@ -770,37 +724,24 @@ export function createHandler(o: {
         fetched_at: snap.fetched_at === null ? null : new Date(snap.fetched_at).toISOString() },
     };
   }
-  function storeTime(value: unknown) {
-    const now = Number(value);
-    if (!Number.isSafeInteger(now) || now <= 0) throw new Error("Missing store clock");
-    return now;
-  }
-  async function macs(withHours: boolean, span: AgentSpan = "7d", requireClock = false) {
+  async function macs(withHours: boolean, span: AgentSpan = "7d") {
     const [current, beats, clock, hourly] = await Promise.all([
       o.ch.queryJSON<any>(agentsNowSQL), o.ch.queryJSON<any>(heartbeatSQL),
       o.ch.queryJSON<any>(clockSQL), withHours ? o.ch.queryJSON<any>(agentsSpanSQL(span)) : Promise.resolve([]),
     ]);
-    const now = requireClock ? storeTime(clock[0]?.now) : Number(clock[0]?.now ?? Date.now());
+    const now = Number(clock[0]?.now ?? Date.now());
     const list = agents({ now, current, beats, hourly, span });
     return { as_of: new Date(now).toISOString(), limits: LIMITS, span, kept_days: SESSION_KEEP_DAYS,
       macs: list, both: agentsBoth({ now, current, hourly, span, macs: list }) };
   }
   /** One span of Spend across every app. A failed read is an explicit section error, never an empty success. */
-  async function spendRead(span: SpendAllSpan, sectionOnly = false) {
+  async function spendRead(span: SpendAllSpan) {
     try {
       const [meta] = await o.ch.queryJSON<SpendMeta>(spendMetaSQL);
       if (!meta) throw new Error("no clock");
-      if (sectionOnly) storeTime(meta.now);
       const { from, to } = spendDays(span, meta.today, meta.first_day || null);
-      const data = spendAll(await o.ch.queryJSON<SpendQueryRow>(spendRowsSQL(from, to, SPEND_BUCKET[span])), meta, span);
-      if (!sectionOnly) return data;
-      const { apps, families, updated_at, total, locations, periods, rows, ...page } = data;
-      return { ...page, total: { tokens: total.tokens, cost: total.cost, unpriced_tokens: total.unpriced_tokens },
-        locations: locations.map(({ ran_as, ran_as_source, ...location }) => location),
-        periods: periods.map(({ apps, families, ...period }) => period),
-        rows: rows.map(({ apps, families, messages, ...row }) => row) };
-    } catch (error) {
-      if (sectionOnly) throw error; // The cache can retain the last good answer.
+      return spendAll(await o.ch.queryJSON<SpendQueryRow>(spendRowsSQL(from, to, SPEND_BUCKET[span])), meta, span);
+    } catch {
       return { source: "apps", span, error: "Spend source unavailable" };
     }
   }
@@ -813,8 +754,7 @@ export function createHandler(o: {
     const state = load();
     const observations = o.hub.observations().then(all => all.map(raw => {
       const own = currentReadings(state.recovery?.[raw.id], raw, Date.now());
-      return { ...own, c: own.shown, gone: { weekly: !!raw.quota && !own.shown.quota,
-        fable: !!raw.model_quotas?.[FABLE_MODEL] && !own.shown.model_quotas?.[FABLE_MODEL] } };
+      return { ...own, c: own.shown };
     }));
     const accountData = async () => {
       const obs = await observations;
@@ -837,7 +777,6 @@ export function createHandler(o: {
     ]);
     const clockNow = Number(clock?.[0]?.now);
     const now = agentData ? Date.parse(agentData.as_of) : Number.isFinite(clockNow) ? clockNow : Date.now();
-    const seasonal = lean ? null : await liveClaude(now);
     // Freeze the observation/clock cutoffs before the aggregate so requests after each reading are counted.
     const cutoffs = accountReads?.map(({c}) => ({ credential: labelHash(c.auth_index),
       weekly: toMs(c.quota?.observed_at), fable: toMs(c.model_quotas?.[FABLE_MODEL]?.observed_at) })) ?? [];
@@ -906,26 +845,6 @@ export function createHandler(o: {
           ...r, pct: Math.round(r.pct * 10) / 10, reset: r.reset || null,
         })),
       })), state, now, rows24 !== null) }),
-      // The default prediction: each account meter's own hour-of-week line and its own measured error (additive field).
-      ...(lean ? {} : { forecast: current === null || seasonal === null ? { error: "Forecast history unavailable" } : (() => {
-        const scores = forecastScores();
-        return { method: "hour-of-week", accounts: current.map(c => ({ credential: c.credential,
-          ...Object.fromEntries((["weekly", "fable"] as const).map(window => {
-            const live = c[window], at = toMs(live.observed_at);
-            // No line starts from a reading that a clear superseded. With none since, all the history is from before the clear.
-            const gone = live.state === "none" && accountReads!.some(a => labelHash(a.c.auth_index) === c.credential && a.gone[window]);
-            const rows = gone ? [] : (seasonal.get(`${c.credential}/${window}`) ?? []).filter(r => live.source !== "usage" || live.reset_at !== null || r.at < at);
-            if (live.source === "usage" && live.basis === "measured" && live.pct !== null && at <= now && at > (rows.at(-1)?.at ?? -Infinity))
-              rows.push({at, available:at, pct:live.pct, reset:Number.isFinite(toMs(live.reset_at)) ? toMs(live.reset_at) : null});
-            const inferred = live.state === "inferred-full" ? {at:toMs(live.inferred_from),reset:toMs(live.reset_at)} : undefined;
-            const opts = { claude: true, freshMinutes: FRESH_MINUTES, horizonHours: 240, inferred };
-            return [window, { ...seasonalPath(rows, now, opts),
-              // The rough line beside it. Held means the hub proved no request since the reading this history ends on.
-              // Bounded by, and only valid in, the reset cycle the hub reports for this same account and meter now.
-              rough: roughPath(rows, now, { ...opts, held: heldAt(c[window], rows), current: { reset: Number.isFinite(toMs(c[window].reset_at)) ? toMs(c[window].reset_at) : null } }),
-              measured: measuredFor(scores, `claude/${window}/${c.credential}`) }];
-          })) })) };
-      })() }),
       history: recorded === null ? { error: "History source unavailable" }
         : quotaHistory(recorded).map(r => ({ ...r, label: labels.get(r.credential) ?? "Unknown account" })),
       agents: agentData ?? { error: "Agent source unavailable" },
@@ -1085,13 +1004,4 @@ export function resolveSession(id: string) {
     }
   } catch {}
   return null;
-}
-
-/** A meter's "held" proof applies to its recorded history only when that history ends on the reading it was proven from. */
-export function heldAt(m: { state: string; observed_at: string | null; pct: number | null; reset_at?: string | null }, rows: Reading[]) {
-  const last = rows.at(-1), observed = toMs(m.observed_at), reset = toMs(m.reset_at);
-  // Same reading (time and value) AND the same reset: a proof about another reset cycle authorizes nothing here.
-  // Reset headers are whole seconds and can differ by a second between requests; anything further is another reset.
-  return m.state === "held" && !!last && m.pct !== null && Math.abs(last.at - observed) <= 60_000 && Math.abs(last.pct - m.pct) < 0.1 &&
-    Number.isFinite(reset) && last.reset !== null && Math.abs(last.reset - reset) <= RESET_TOLERANCE_MS;
 }
