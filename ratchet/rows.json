@@ -14,7 +14,7 @@
       "command": "exec node \"$RATCHET_SUITE_RUNNER\"",
       "timeout_s": 660
     },
-    { "id": "unit-tests-count", "metric": "Bun passing test count", "kind": "unit", "runner": "ci", "direction": "min", "ceiling": 303, "command": "node ratchet/measure.mjs unit", "timeout_s": 240, "maxRegression": 0.02 },
+    { "id": "unit-tests-count", "metric": "Bun passing test count", "kind": "unit", "runner": "ci", "direction": "min", "ceiling": 303, "command": "node ratchet/measure.mjs unit", "timeout_s": 240, "maxRegression": 0 },
     {
       "id": "typecheck-pass",
       "metric": "TypeScript passes",
@@ -33,8 +33,7 @@
       "direction": "min",
       "ceiling": 11,
       "command": "node ratchet/measure.mjs integration",
-      "timeout_s": 240,
-      "maxRegression": 0.01
+      "timeout_s": 240
     },
     {
       "id": "redactor-throughput-mbps",
