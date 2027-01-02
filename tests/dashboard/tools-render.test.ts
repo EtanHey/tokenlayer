@@ -729,7 +729,7 @@ agentsTest("other days slide in for a pointer, and are just there by keyboard an
 const SPEND_NOW = SATURDAY - 2 * 864e5 + 37 * 60_000, spendToday = israelDay(SPEND_NOW), spendWeek = spendMonday(spendToday); // a Thursday, 17:37
 function serveSpend(scene: SpendScene = "usual") {
   type Gate = ReturnType<typeof Promise.withResolvers<void>>;
-  const state = { paths: [] as string[], asked: [] as string[], anew: 0, fail: false, old: false, gates: new Map<string, Gate>(), login: "fixture" };
+  const state = { paths: [] as string[], asked: [] as string[], anew: 0, fail: false as boolean | string, old: false, gates: new Map<string, Gate>(), login: "fixture" }; // `fail`: every question, or the one named
   let at = SPEND_NOW;
   setSystemTime(new Date(at)); // the server's clock and the store's are one: a store that is behind has its numbers marked as old
   const server = serve(async (r) => {
@@ -738,7 +738,7 @@ function serveSpend(scene: SpendScene = "usual") {
     if (mine) {
       state.asked.push(search);
       if (r.headers.get("X-Tokenlayer-Refresh") === "1") state.anew++;
-      const gate = state.gates.get(search), fail = state.fail;
+      const gate = state.gates.get(search), fail = state.fail === true || state.fail === search;
       const headers = new Headers(r.headers);
       headers.set("Tailscale-User-Login", state.login);
       const answer = fail ? Response.json({ error: "Spend source unavailable" }, { status: 503 }) : await dashboard.handler(new Request(r, { headers }));
@@ -1802,6 +1802,54 @@ spendTest("a project that began this week stays chosen on a day it rested, when 
       expect([name, m, s.state.asked]).toMatchObject([name, { project, day, title: project ?? spendName(day) }, ["?day=" + day, "?span=week"]]);
     }
   } finally { for (const identifier of identifiers) await shared.send("Page.removeScriptToEvaluateOnNewDocument", { identifier }); }
+});
+
+for (const name of ["new", "nobody"]) spendTest(`the day taken off while this week is still on its way: Monday's kept copy does not judge the name "${name}", this week's answer does`, async (s) => {
+  const { usage } = await import("./fixtures/spend"), day = spendDay(9), monday = israelDayStartUtcMs(spendDay(7)) + 12 * 36e5 - SPEND_NOW, wednesday = monday + 2 * 864e5;
+  const rows = [usage(spendDay(7), "old", "claude-code", "claude-opus-5-5", 90e6), usage(spendDay(8), "new", "claude-code", "claude-opus-5-5", 43e6), usage(day, "other", "claude-code", "claude-opus-5-5", 50e6)];
+  const at = async (ms: number, more: number) => { s.swap("usual", more); s.store.rows = rows; s.store.hours = () => true; return (await shared.send("Page.addScriptToEvaluateOnNewDocument", { source: `Date.now = () => ${SPEND_NOW + ms};` })).identifier as string; };
+  const clocks = [await at(monday, monday)];
+  try {
+    await shared.goto(s.url);
+    await spendSees((x) => x.rows.length > 0);
+    clocks.push(await at(wednesday, wednesday - monday));
+    s.hold("?span=week"); s.state.asked.length = 0;
+    await shared.goto(`${s.url}?project=${name}&day=${day}`);
+    await spendHours((x) => !x.busy && x.rows.length > 0);
+    await keyPress(shared, "Escape", 27);
+    expect(await spendHours((x) => x.day === null)).toMatchObject({ project: name, title: name });
+    s.release();
+    const end = await spendHours((x) => !x.busy && x.rows.length === 3);
+    expect([end, s.state.asked]).toMatchObject([name === "new" ? { project: "new", title: "new", bars: 1 } : { project: null, title: "This week", bars: 3 }, ["?day=" + day, "?span=week"]]);
+  } finally { for (const identifier of clocks) await shared.send("Page.removeScriptToEvaluateOnNewDocument", { identifier }); }
+});
+
+for (const name of ["new", "nobody"]) spendTest(`on a day closed long ago the page's minute asks the range until it has an answer, over midnight on Sunday too, and then no more: "${name}"`, async (s) => {
+  const { usage } = await import("./fixtures/spend"), day = spendDay(0), midnight = israelDayStartUtcMs(spendDay(7));
+  const rows = [usage(day, "old", "claude-code", "claude-opus-5-5", 90e6), usage(spendDay(7), "new", "claude-code", "claude-opus-5-5", 43e6)];
+  let time = SPEND_NOW;
+  const at = (ms: number) => { s.swap("usual", ms - time); s.store.rows = rows; s.store.hours = () => true; time = ms; };
+  const minute = (ms: number) => { at(ms); s.state.asked.length = 0; return shared.evaluate(`Date.now = () => ${ms}; window.minute(); true`); };
+  at(midnight - 90e3);
+  const { identifier } = await shared.send("Page.addScriptToEvaluateOnNewDocument", { source: `Date.now = () => ${time};` });
+  try {
+    await shared.goto(s.url); // a copy of last week stays in the browser
+    await spendSees((x) => x.rows.length > 0);
+    s.state.fail = "?span=week"; s.state.asked.length = 0;
+    await shared.goto(`${s.url}?project=${name}&day=${day}`);
+    const settled = () => until(shared, `JSON.stringify({ n: performance.getEntriesByType("resource").filter((e) => e.name.includes("?span=week")).length })`, (x) => x.n > 0);
+    await spendHours((x) => !x.busy && x.title === name); await settled(); await twoFrames();
+    expect(s.state.asked).toEqual(["?day=" + day, "?span=week"]);
+    await minute(midnight - 30e3); await twoFrames();
+    expect([(await spendHours((x) => !x.busy)).project, s.state.asked]).toEqual([name, ["?span=week"]]); // failed again: nothing is judged
+    s.state.fail = false;
+    await minute(midnight + 30e3);
+    const known = name === "new";
+    expect(await spendHours((x) => known ? x.title === name : x.project === null)).toMatchObject({ day, project: known ? name : null, title: known ? name : spendName(day) });
+    await twoFrames();
+    expect(s.state.asked).toEqual(["?span=week"]);
+    for (const later of [90e3, 150e3]) { await minute(midnight + later); await twoFrames(); expect(s.state.asked).toEqual([]); }
+  } finally { await shared.send("Page.removeScriptToEvaluateOnNewDocument", { identifier }); }
 });
 
 spendTest("a device a day behind still opens the link to today; a day ahead that the server refuses falls away", async (s) => {
