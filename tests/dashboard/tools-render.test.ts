@@ -1471,7 +1471,7 @@ async function spendBar(i: number, n = 7) {
   for (const type of ["mousePressed", "mouseReleased"]) await shared.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
 }
 const spendName = (day: string) => new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }).format(Date.parse(day)).replace(",", "").replace("Sept", "Sep");
-const spendBig = (tokens: number) => tokens >= 999.5e6 ? (tokens / 1e9).toFixed(1) + " B" : (tokens / 1e6).toFixed(0) + " M";
+const spendBig = (tokens: number) => { const m = tokens / 1e6; return m >= 999.5 ? (m / 1000).toFixed(1) + " B" : m.toFixed(0) + " M"; };
 /** The server's own answer, without counting as a question of the page. */
 async function spendAnswerOf(s: ReturnType<typeof serveSpend>, query: string) {
   const a = await (await fetch(s.url.replace("/spend", "/api/spend-page" + query))).json() as { total: { tokens: number }; periods: { start: string; tokens: number }[]; rows: { project: string; tokens: number }[] };
@@ -1623,7 +1623,7 @@ spendTest("the address holds the day: a reload, Back, Forward; a day without hou
   await shared.goto(s.url + "?day=" + day);
   const bare = await spendHours((x) => x.bars === 1);
   expect(bare).toMatchObject({ title: spendName(day), hours: [], doubt: "", stale: false });
-  expect(Math.abs(parseFloat(bare.big) * (bare.big.endsWith("B") ? 1e9 : 1e6) / total.tokens - 1)).toBeLessThan(0.05);
+  expect(bare.big).toBe(spendBig(total.tokens));
   await spendPoint(0, 1);
   expect(await spendHours((x) => x.at !== null)).toMatchObject({ at: spendName(day), pointer: "crosshair" });
   // Before the first record there is nothing to draw, and that is said.
