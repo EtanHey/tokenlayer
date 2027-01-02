@@ -1,7 +1,7 @@
 // One project alone on Spend by project: before and after without a choice, the chosen states, a recording, and how long a
 // click takes to be painted. Invented history only (tests/dashboard/fixtures/spend.ts). From the repo root, first unpack
 // the base into the git-ignored .local folder:
-//   mkdir -p .local/proof-base && git archive c24eb33b60fb4cfffef5771115f2888d2bc2c392 | tar -x -C .local/proof-base
+//   mkdir -p .local/proof-main && git archive a5d27d43b589011a04e821132cd3e0acdf94dcbe | tar -x -C .local/proof-main
 // then: bun docs/proof/spend-project/capture.ts <path of an installed playwright module> <path of a Chrome>
 import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, unlinkSync } from "node:fs";
@@ -15,7 +15,7 @@ const dir = import.meta.dir, at = SATURDAY - 2 * 864e5 + 37 * 60_000, video = re
 Date.now = () => at; // one time for the server, the store and the page: a Thursday
 const browser = await chromium.launch({ executablePath: process.argv[3] });
 async function open(side: "before" | "after", width: number, height: number, path = "/spend", o: { rows?: Usage[]; record?: boolean } = {}) {
-  const root = resolve(side === "before" ? ".local/proof-base" : ".", "src/dashboard");
+  const root = resolve(side === "before" ? ".local/proof-main" : ".", "src/dashboard");
   const { createHandler } = await import(root + "/server.ts"), { page } = await import(root + "/page.ts");
   const d = spendDashboard({ now: () => at, createHandler, page, rows: o.rows }), phone = width < 600;
   const context = await browser.newContext({ viewport: { width, height }, colorScheme: "dark", hasTouch: phone, isMobile: phone, ...(o.record ? { recordVideo: { dir: video, size: { width, height } } } : {}) }), tab = await context.newPage();
